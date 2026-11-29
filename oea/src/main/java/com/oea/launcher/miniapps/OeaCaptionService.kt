@@ -194,13 +194,21 @@ class OeaCaptionService : Service() {
                 val resumeAt = OeaCaptionQueue.resumeFrom(kept)
                 val fresh = if (kept.isEmpty()) result.cues else result.cues.filter { it.startMs >= resumeAt }
                 val all = OeaCaptions.pace(kept + fresh)
-                val file = OeaCaptionQueue.store(this, job.key, job.language, all, OeaCaptionQueue.titleOf(job))
-                if (file == null) {
+                // Saved, then read back: the number the row shows is the number of
+                // cues the file really holds, not the number held in memory.
+                val written = OeaCaptionQueue.storeVerified(
+                    this,
+                    job.key,
+                    job.language,
+                    all,
+                    OeaCaptionQueue.titleOf(job)
+                )
+                if (written == null) {
                     OeaCaptionQueue.update(
                         this,
                         job.key,
                         state = OeaCaptionQueue.State.FAILED,
-                        note = "The cues could not be saved"
+                        note = "The cues could not be saved, or the file does not read back as subtitles"
                     )
                 } else {
                     val read = if (result.onDevice) {
@@ -215,14 +223,22 @@ class OeaCaptionService : Service() {
                     } else {
                         null
                     }
+                    // The row states the artefact: how many lines are in the file,
+                    // and the span they cover. A subtitle that says "written" and
+                    // shows nothing is the worst kind of wrong, so this is read back.
+                    val span = "${clock(written.firstMs)}–${clock(written.lastMs)}"
                     OeaCaptionQueue.update(
                         this,
                         job.key,
                         state = OeaCaptionQueue.State.DONE,
-                        cues = result.cues.size,
-                        total = result.cues.size,
-                        done = result.cues.size,
-                        note = if (translated != null) "$read, translated into ${target?.english}" else read
+                        cues = written.cues,
+                        total = written.cues,
+                        done = written.cues,
+                        note = if (translated != null) {
+                            "$read • ${written.cues} lines, $span • translated into ${target?.english}"
+                        } else {
+                            "$read • ${written.cues} lines, $span"
+                        }
                     )
                 }
             }
@@ -273,6 +289,19 @@ class OeaCaptionService : Service() {
             OeaCaptionQueue.titleOf(job),
             translated = true
         )
+    }
+
+    /** `1:02:03` for a cue time, for a row that has one line to say it in. */
+    private fun clock(ms: Long): String {
+        val at = ms.coerceAtLeast(0L)
+        val hours = at / 3_600_000L
+        val minutes = (at / 60_000L) % 60L
+        val seconds = (at / 1_000L) % 60L
+        return if (hours > 0L) {
+            String.format(java.util.Locale.ROOT, "%d:%02d:%02d", hours, minutes, seconds)
+        } else {
+            String.format(java.util.Locale.ROOT, "%d:%02d", minutes, seconds)
+        }
     }
 
     // ------------------------------------------------------------------- the shade

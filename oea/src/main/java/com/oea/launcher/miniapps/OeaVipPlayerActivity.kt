@@ -114,6 +114,15 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
     private var brightness = -1f
     private var previewSeq = 0
     private var subtitleSeq = 0
+
+    /**
+     * When this clip's transcripts last changed on disk.
+     *
+     * A run in the queue finishes while the player is sitting in the background;
+     * coming back to a film that has subtitles and showing none of them is the
+     * player telling the user a lie by omission, so a changed stamp reloads them.
+     */
+    private var transcriptStamp = 0L
     private var lastPaintedMs = -1L
 
     // One brightness/volume slide. The value is read ONCE, when the slide
@@ -1061,7 +1070,12 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
             // earlier run of the sheet — is a track like any other. Finding it
             // here is what makes a film that has already been transcribed open
             // instantly instead of being transcribed again.
-            OeaCaptionQueue.tracks(app, OeaCaptionQueue.key(entry.uri.toString(), clip?.absolutePath)).forEach { track ->
+            // Whichever identity this player holds — a content URI from the
+            // library, a path from a file manager, neither — the queue wrote the
+            // transcript under what *it* had. `tracksFor` tries them all, including
+            // through the job rows that remember both. A finished transcript that
+            // showed nothing was, in practice, filed under the other one.
+            OeaCaptionQueue.tracksFor(app, entry.uri.toString(), clip?.absolutePath).forEach { track ->
                 loaded.removeAll { it.name == track.name }
                 loaded.add(track)
             }
@@ -1082,6 +1096,7 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
                 // the previous clip's cues were painted over the one now playing.
                 if (isDestroyed || sequence != subtitleSeq) return@post
                 subtitleTracks = loaded
+                transcriptStamp = OeaCaptionQueue.stamp(app, entry.uri.toString(), clip?.absolutePath)
                 val rememberedTrack = remembered?.let { uri -> loaded.firstOrNull { it.origin == uri.toString() } }
                 val open = rememberedTrack
                     ?: loaded.firstOrNull { preferred != null && it.language?.tag == preferred.tag && !it.forced }
@@ -2646,6 +2661,14 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
                     panel.dismiss()
                     openQueuedFilm(job.uri)
                 })
+                // The question this answers is "it says written — is it true?".
+                panel.row(
+                    group, R.drawable.oic_check, "Check the file", "What is on disk, and whether the player finds it",
+                    onClick = {
+                        panel.dismiss()
+                        showTranscriptCheck(job)
+                    }
+                )
             } else {
                 panel.row(group, R.drawable.oic_schedule, "Write it now", "Moves it to the front of the queue", onClick = {
                     panel.dismiss()
@@ -2721,6 +2744,66 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
                         toast("Stop the run first, then change its language")
                     }
                 }
+            }
+        }
+    }
+
+    /**
+     * What was actually written, read back from the disk.
+     *
+     * "Written" is a claim about a file, so the file is opened and parsed again
+     * here: its name, its size, how many cues it holds, the span they cover — and
+     * whether the player, holding this film's URI and no path at all, would find it.
+     * That last line is the one that was silently "no" when a finished subtitle
+     * showed nothing.
+     */
+    private fun showTranscriptCheck(job: OeaCaptionQueue.Job) {
+        val file = OeaCaptionQueue.transcript(this, job.key, job.language)
+        val found = OeaCaptionQueue.tracksFor(this, job.uri, job.path)
+        val origin = Uri.fromFile(file).toString()
+        val mine = found.firstOrNull { it.origin == origin }
+        val kib = if (file.isFile) (file.length() + 1023L) / 1024L else 0L
+        sheet("Written subtitles", OeaCaptionQueue.titleOf(job)) { panel ->
+            val group = panel.group()
+            if (mine == null) {
+                panel.note(
+                    if (!file.isFile) {
+                        "There is no transcript file for this film in VIP's folder. Whatever the row says, " +
+                            "nothing was kept — run it again, and the reason will be in the row."
+                    } else {
+                        "The file exists (${kib} KB) but the player cannot read it as subtitles for this film. " +
+                            "That is a fault in VIP, not in the film: the file is at " + file.name + "."
+                    }
+                )
+            } else {
+                panel.row(
+                    group, R.drawable.oic_subtitles, "${mine.cues.size} lines",
+                    "From ${clock(mine.cues.first().startMs)} to ${clock(mine.cues.last().endMs)}",
+                    value = mine.language?.badge ?: "CC"
+                )
+                panel.row(group, R.drawable.oic_public, "The player finds it", "It will show when this film plays")
+            }
+            panel.row(
+                group, R.drawable.oic_folder, file.name, "$kib KB in VIP's subtitle folder"
+            )
+            if (mine != null) {
+                panel.row(
+                    group, R.drawable.oic_play_arrow, "Open the film now",
+                    "Subtitles switch on with it", onClick = {
+                        panel.dismiss()
+                        openQueuedFilm(job.uri)
+                    }
+                )
+            } else {
+                panel.row(
+                    group, R.drawable.oic_schedule, "Run it again",
+                    "The file is checked as it is written", onClick = {
+                        panel.dismiss()
+                        OeaCaptionQueue.requeue(this, job.key, "Second attempt")
+                        OeaCaptionService.start(this)
+                        toast("Writing again")
+                    }
+                )
             }
         }
     }
@@ -3362,6 +3445,12 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
         super.onResume()
         handler.post(ticker)
         setChrome(true)
+        // A background run may have finished while this screen was away.
+        val entry = current() ?: return
+        val fresh = OeaCaptionQueue.stamp(this, entry.uri.toString(), localClipAt(index)?.absolutePath)
+        // `0` means nothing has been loaded yet; the first load is already on its
+        // way and a second one would only walk the folder twice.
+        if (transcriptStamp != 0L && fresh != transcriptStamp) loadSubtitles()
     }
 
     override fun onPause() {
