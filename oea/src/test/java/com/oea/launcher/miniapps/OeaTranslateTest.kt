@@ -91,6 +91,35 @@ class OeaTranslateTest {
         assertTrue(translated.name, translated.name.contains("ES"))
     }
 
+    @Test fun aHindiFilmCanBeWrittenIntoEnglish() {
+        // The pipeline a Hindi film takes: heard in Hindi, written into English.
+        assertTrue(OeaTranslate.canTranslate("hi", "en"))
+        assertTrue(OeaTranslate.canTranslate("hi-IN", "en-GB"))
+        assertTrue(OeaTranslate.canTranslate("en", "hi"))
+    }
+
+    @Test fun theIndianAndAsianLanguagesMLKitHasNoModelForAreNotClaimed() {
+        // Named honestly rather than offered and then failing: ML Kit has no
+        // Malayalam, Punjabi, Sinhala, Nepali, Khmer, Burmese, Lao, Odia, Assamese
+        // or Cantonese model, so a film in those cannot be machine-translated
+        // on the phone.
+        listOf("ml", "pa", "si", "ne", "km", "my", "lo", "or", "as", "yue").forEach { tag ->
+            assertFalse(tag, OeaTranslate.canTranslate(tag, "en"))
+            assertFalse(tag, OeaTranslate.supports(tag))
+        }
+        // The ones it does have models for.
+        listOf("hi", "bn", "gu", "kn", "mr", "ta", "te", "ur", "th", "vi", "id", "ms", "ja", "ko", "zh", "tl")
+            .forEach { tag -> assertTrue(tag, OeaTranslate.canTranslate(tag, "en")) }
+    }
+
+    @Test fun translatingIntoItselfIsNotATranslation() {
+        assertFalse(OeaTranslate.canTranslate("hi", "hi"))
+        assertFalse(OeaTranslate.canTranslate("hi", "hi-IN"))
+        assertFalse(OeaTranslate.canTranslate("", "en"))
+        assertFalse(OeaTranslate.canTranslate(null, "en"))
+        assertFalse(OeaTranslate.canTranslate("hi", null))
+    }
+
     @Test fun translatingIntoTheSameLanguageIsRefusedRatherThanDuplicated() {
         val english = OeaSubtitleLanguages.byTag("en")!!
         assertNull(OeaTranslate.translate(track("Hello."), english))

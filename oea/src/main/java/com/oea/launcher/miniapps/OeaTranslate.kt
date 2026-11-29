@@ -72,6 +72,19 @@ object OeaTranslate {
     /** True when VIP can translate [tag] on this phone. */
     fun supports(tag: String?): Boolean = code(tag) != null
 
+    /**
+     * True when a track spoken in [fromTag] can be put into [toTag] here.
+     *
+     * Both ends have to have a model, and translating a language into itself is
+     * not a translation. This is the question the queue asks before it spends
+     * minutes on a translation nobody asked for.
+     */
+    fun canTranslate(fromTag: String?, toTag: String?): Boolean {
+        val from = code(fromTag) ?: return false
+        val to = code(toTag) ?: return false
+        return from != to
+    }
+
     /** The language rows to show for a track in [source]: everything it is not. */
     fun targets(source: OeaSubtitleLanguages.Language?): List<OeaSubtitleLanguages.Language> {
         val from = code(source?.tag)

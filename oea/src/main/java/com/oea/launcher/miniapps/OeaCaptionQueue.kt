@@ -199,12 +199,23 @@ object OeaCaptionQueue {
         return "c${identity.hashCode().toUInt().toString(16)}-${identity.length}"
     }
 
-    /** Where the transcript for a clip in a language is kept. */
-    fun transcript(context: Context, key: String, language: String): File =
-        File(folder(context), "$key.${safe(language)}.srt")
+    /**
+     * The file name a transcript for a clip has.
+     *
+     * `written` is `<key>.<language>.srt`, a transcript of the film's own
+     * dialogue; `translated` is `<key>.<language>.tr.srt`, the same cues put into
+     * another language on the phone. They are different claims about the words,
+     * so they are different files — and the player names them differently.
+     */
+    fun name(key: String, language: String, translated: Boolean = false): String =
+        "$key.${safe(language)}${if (translated) ".tr" else ""}.srt"
 
-    fun hasTranscript(context: Context, key: String, language: String): Boolean =
-        transcript(context, key, language).let { it.isFile && it.length() > 0 }
+    /** Where the transcript for a clip in a language is kept. */
+    fun transcript(context: Context, key: String, language: String, translated: Boolean = false): File =
+        File(folder(context), name(key, language, translated))
+
+    fun hasTranscript(context: Context, key: String, language: String, translated: Boolean = false): Boolean =
+        transcript(context, key, language, translated).let { it.isFile && it.length() > 0 }
 
     /** Every transcript already written for a clip, in any language. */
     fun transcripts(context: Context, key: String): List<File> {
@@ -222,14 +233,18 @@ object OeaCaptionQueue {
     fun tracks(context: Context, key: String): List<OeaSubtitles.Track> {
         val generated = mutableListOf<OeaSubtitles.Track>()
         transcripts(context, key).forEach { file ->
-            val tag = file.name.removePrefix("$key.").removeSuffix(".srt")
+            val rest = file.name.removePrefix("$key.").removeSuffix(".srt")
+            val translated = rest.endsWith(".tr")
+            val tag = rest.removeSuffix(".tr")
+            val language = OeaSubtitleLanguages.resolve(tag)
             val text = runCatching { file.readText() }.getOrNull().orEmpty()
             if (text.isBlank()) return@forEach
-            OeaSubtitles.parse("generated.$tag.srt", text, OeaSubtitleLanguages.resolve(tag))?.let { track ->
+            OeaSubtitles.parse("generated.$tag.srt", text, language)?.let { track ->
+                val named = language?.english ?: tag
                 generated.add(
                     track.copy(
                         origin = Uri.fromFile(file).toString(),
-                        name = "Written from the sound (${OeaSubtitleLanguages.resolve(tag)?.english ?: tag})"
+                        name = if (translated) "Translated on the phone ($named)" else "Written from the sound ($named)"
                     )
                 )
             }
@@ -238,9 +253,16 @@ object OeaCaptionQueue {
     }
 
     /** Writes a finished transcript and returns the file, or null if it could not be saved. */
-    fun store(context: Context, key: String, language: String, cues: List<OeaSubtitles.Cue>, trackName: String): File? {
+    fun store(
+        context: Context,
+        key: String,
+        language: String,
+        cues: List<OeaSubtitles.Cue>,
+        trackName: String,
+        translated: Boolean = false
+    ): File? {
         if (cues.isEmpty()) return null
-        val file = transcript(context, key, language)
+        val file = transcript(context, key, language, translated)
         val text = OeaSubtitles.toSrt(
             OeaSubtitles.Track(trackName, cues, OeaSubtitleLanguages.resolve(language))
         )

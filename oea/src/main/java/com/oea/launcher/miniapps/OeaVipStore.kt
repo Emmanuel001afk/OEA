@@ -29,6 +29,7 @@ object OeaVipStore {
     private const val KEY_SUB_LANGUAGE = "subtitle_language"
     private const val KEY_SUB_SECOND = "subtitle_second_language"
     private const val KEY_CAPTION_LANGUAGE = "caption_language"
+    private const val KEY_CAPTION_TARGET = "caption_target"
 
     /** "the phone's own language" and "no second line" are real choices, not blanks. */
     const val LANGUAGE_AUTO = "auto"
@@ -224,6 +225,24 @@ object OeaVipStore {
         if (tag == LANGUAGE_AUTO) return OeaSubtitleLanguages.deviceDefault()
         return OeaSubtitleLanguages.byTag(tag)
     }
+
+    /**
+     * The language a finished transcript should also be translated into, or
+     * blank for "leave it in the spoken language".
+     *
+     * This is what makes a Hindi film watchable with English subtitles without
+     * waiting: the film is transcribed in Hindi in the queue, and the English is
+     * written straight after it, on the phone, keeping the timings it was
+     * measured with.
+     */
+    fun captionTargetTag(context: Context): String =
+        prefs(context).getString(KEY_CAPTION_TARGET, "") ?: ""
+
+    fun setCaptionTargetTag(context: Context, tag: String) =
+        prefs(context).edit().putString(KEY_CAPTION_TARGET, tag.trim()).apply()
+
+    fun captionTarget(context: Context): OeaSubtitleLanguages.Language? =
+        captionTargetTag(context).takeIf { it.isNotBlank() }?.let { OeaSubtitleLanguages.resolve(it) }
 
     // ------------------------------------------------------------------ history
 
