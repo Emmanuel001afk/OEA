@@ -127,4 +127,18 @@ class OeaSubtitleFilesTest {
         assertEquals("Language not named", unnamed.label)
         assertNull(unnamed.badge)
     }
+
+    @Test fun anAssFileNamedAfterTheFilmIsFoundAndItsLanguageRead() {
+        // Fansubs are almost all ASS or SSA; not looking for them meant finding
+        // nothing beside a film that had a perfect subtitle file.
+        assertTrue(OeaSubtitleFiles.isSubtitle("Film.ass"))
+        assertTrue(OeaSubtitleFiles.isSubtitle("Film.en.SSA"))
+        val found = OeaSubtitleFiles.candidates(
+            "Film.mkv",
+            listOf("Film.ass", "Film.en.ass", "Film.fr.ssa", "Film.Trailer.ass", "Film.nfo")
+        )
+        assertEquals(3, found.size)
+        assertEquals("en", found.first { it.name == "Film.en.ass" }.language?.tag)
+        assertEquals("fr", found.first { it.name == "Film.fr.ssa" }.language?.tag)
+    }
 }

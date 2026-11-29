@@ -54,7 +54,10 @@ class OeaCaptionsTest {
         )
         assertEquals(2, cues.size)
         assertEquals(1000L, cues[0].startMs)
-        assertEquals(2200L, cues[0].endMs)
+        // Measured to 2200 ms, but "Nobody tells me anything." needs 1250 ms to be
+        // read at 20 columns a second: pacing takes the missing 50 ms from the
+        // silence after the cue, which is only 50 ms, and no more.
+        assertEquals(2250L, cues[0].endMs)
         assertEquals(3000L, cues[1].startMs)
         // A recognizer reports the words, not the intent: what it gives back is a
         // statement unless the service punctuated it itself.
@@ -144,6 +147,54 @@ class OeaCaptionsTest {
         )
         assertEquals(1, cues.size)
         assertTrue(cues[0].text, cues[0].text.split("\n").size <= OeaCaptions.LINES)
+    }
+
+    @Test fun ideographsAreTwiceAsWideAsLetters() {
+        assertEquals(4, OeaCaptions.columns("你好"))
+        assertEquals(2, OeaCaptions.columns("ab"))
+        assertEquals(3, OeaCaptions.columns("a你"))
+    }
+
+    @Test fun aChineseLineBreaksAtHalfTheCharactersBecauseTheyDrawTwiceAsWide() {
+        val text = "今天天气很好我们一起去看电影吧今天天气很好我们一起去看电影吧"
+        val lines = OeaCaptions.wrap(text).split("\n")
+        assertEquals(2, lines.size)
+        lines.forEach { line -> assertTrue(line, OeaCaptions.columns(line) <= OeaCaptions.LINE_CHARS) }
+    }
+
+    @Test fun aCueTooFastToReadIsGivenTheSilenceAfterIt() {
+        val cues = OeaCaptions.cues(
+            listOf(region(0, 1_000), region(9_000, 10_000)),
+            listOf("This line is far too long to read in one second", "Fine."),
+            60_000
+        )
+        assertEquals(2, cues.size)
+        assertTrue("${cues[0].endMs}", cues[0].endMs > 1_000L)
+        // Never over the next cue.
+        assertTrue("${cues[0].endMs}", cues[0].endMs < 9_000L)
+        assertEquals(0L, cues[0].startMs)
+    }
+
+    @Test fun aCueThatIsAlreadyReadableIsNotTouched() {
+        val cue = OeaSubtitles.Cue(1_000L, 3_000L, "Short.")
+        assertEquals(cue, OeaCaptions.pace(listOf(cue), 60_000).single())
+    }
+
+    @Test fun pacingStopsAtTheEndOfTheFilm() {
+        val late = OeaSubtitles.Cue(59_000L, 59_500L, "This line cannot be read in half a second, not even close.")
+        assertTrue(OeaCaptions.pace(listOf(late), 60_000).single().endMs <= 60_000L)
+    }
+
+    @Test fun pacingNeverHoldsACueOnScreenForEver() {
+        val late = OeaSubtitles.Cue(0L, 100L, "word ".repeat(400).trim())
+        assertTrue(OeaCaptions.pace(listOf(late)).single().endMs <= OeaCaptions.MAX_READING_MS)
+    }
+
+    @Test fun readingTimeFollowsTheTwentyColumnCeiling() {
+        // 40 columns is two seconds at 20 columns a second.
+        assertEquals(2_000L, OeaCaptions.readingMs("a".repeat(40)))
+        // A very short line still gets the floor, not nothing.
+        assertEquals(OeaCaptions.MIN_READING_MS, OeaCaptions.readingMs("Hi."))
     }
 
     @Test fun theCuesSayWhoWroteThemAndWhetherTheAudioLeftThePhone() {

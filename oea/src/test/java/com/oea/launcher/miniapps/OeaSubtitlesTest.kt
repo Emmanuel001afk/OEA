@@ -120,6 +120,48 @@ class OeaSubtitlesTest {
         assertNull(OeaSubtitles.parse("noise.srt", "this file has no timings at all"))
     }
 
+    @Test fun theDialogueOfAnAssFileIsReadAndItsStylingIsNot() {
+        val ass = listOf(
+            "[Script Info]",
+            "ScriptType: v4.00+",
+            "",
+            "[V4+ Styles]",
+            "Format: Name, Fontname, Fontsize",
+            "Style: Default,Arial,20",
+            "",
+            "[Events]",
+            "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+            "Dialogue: 0,0:00:01.00,0:00:03.50,Default,,0,0,0,,{\\an8}Bonsoir, mon ami.",
+            "Dialogue: 0,0:00:04.00,0:00:06.00,Default,,0,0,0,,Deux lignes\\Nsur deux rangs",
+            "Comment: 0,0:00:07.00,0:00:08.00,Default,,0,0,0,,This is a note, not dialogue"
+        ).joinToString("\n")
+        val track = OeaSubtitles.parse("Film.fr.ass", ass)!!
+        assertEquals(2, track.cues.size)
+        assertEquals("Bonsoir, mon ami.", track.cues[0].text)
+        assertEquals(1_000L, track.cues[0].startMs)
+        assertEquals(3_500L, track.cues[0].endMs)
+        assertEquals("Deux lignes\nsur deux rangs", track.cues[1].text)
+        assertEquals("fr", track.language?.tag)
+    }
+
+    @Test fun anAssScriptIsReadByItsContentWhenTheNameSaysSomethingElse() {
+        val ass = listOf(
+            "[Script Info]",
+            "[Events]",
+            "Format: Marked, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+            "Dialogue: Marked=0,0:00:02.00,0:00:04.00,Default,,0,0,0,,A line from an SSA script"
+        ).joinToString("\n")
+        val track = OeaSubtitles.parse("movie.srt", ass)!!
+        assertEquals("A line from an SSA script", track.cues.single().text)
+        assertEquals(2_000L, track.cues.single().startMs)
+    }
+
+    @Test fun assMarkupIsNotDialogue() {
+        assertEquals("Line one\nLine two", OeaSubtitles.cleanAss("{\\an8}Line one\\NLine two{\\fad(100,200)}"))
+        assertEquals("Tom & Jerry", OeaSubtitles.cleanAss("Tom &amp; Jerry"))
+        assertEquals("a b", OeaSubtitles.cleanAss("a\\hb"))
+    }
+
     // ------------------------------------------------------------ multi-language
 
     @Test fun theTrackKnowsItsLanguageFromTheFileName() {

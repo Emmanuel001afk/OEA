@@ -23,8 +23,15 @@ import java.util.Locale
  */
 object OeaSubtitleFiles {
 
-    /** The formats VIP renders itself. ASS/SSA stay out: their dialogue is styled. */
-    val EXTENSIONS = listOf("srt", "vtt")
+    /**
+     * The formats VIP reads itself.
+     *
+     * `.ass` and `.ssa` are here for their *dialogue*, which is plain text inside
+     * a styling wrapper: the wrapper is dropped, the words and their timings are
+     * kept. Fansubs for Asian films are almost all ASS, so leaving it out meant
+     * finding nothing beside a film that had a perfect subtitle file.
+     */
+    val EXTENSIONS = listOf("srt", "vtt", "ass", "ssa")
 
     /**
      * One file that belongs to a clip.
@@ -72,7 +79,7 @@ object OeaSubtitleFiles {
         "forced", "foreign", "und", "unknown", "multi", "multisub", "multilang"
     )
 
-    /** True for a file VIP could read: `.srt` or `.vtt`, in any case. */
+    /** True for a file VIP could read: `.srt`, `.vtt`, `.ass` or `.ssa`, in any case. */
     fun isSubtitle(name: String): Boolean = EXTENSIONS.any { name.endsWith(".$it", ignoreCase = true) }
 
     /** The name without its extension — `Movie.en.srt` becomes `Movie.en`. */
