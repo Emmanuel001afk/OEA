@@ -667,7 +667,6 @@ jobs:
           grep -Fq 'fun decode(fromMs: Long, toMs: Long, sink: (ShortArray) -> Unit): Long' "$CAPTION"
           grep -Fq 'MediaExtractor.SEEK_TO_PREVIOUS_SYNC' "$CAPTION"
           grep -Fq 'if (written >= wantedBytes) outputDone = true' "$CAPTION"
-          grep -Fq 'EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS' "$CAPTION"
           # Stopping keeps the work: checkpoints in the queue, resume from the last line.
           grep -Fq 'const val CHECKPOINT_EVERY' "$CAPTION"
           grep -Fq 'private fun checkpoint(' "$CAPTION"
@@ -687,6 +686,28 @@ jobs:
           grep -Fq 'fun shouldPauseForHeat(status: Int): Boolean' "$GUARD"
           grep -Fq 'OeaCaptionGuard.shouldPauseForHeat(status)' "$CAPTION"
           grep -Fq 'private fun waitForCooling(' "$CAPTION"
+          # Working audio is not cache: cache is emptied, and a third of a gigabyte
+          # of PCM per film is exactly what gets emptied.
+          grep -Fq 'private fun workFolder(): File' "$CAPTION"
+          grep -Fq 'private fun sweepLeftovers()' "$CAPTION"
+          grep -Fq 'return NO_ROOM' "$CAPTION"
+          grep -Fq 'if (!temp.isFile || temp.length() < 2L)' "$CAPTION"
+          if grep -Fq 'context.cacheDir' "$CAPTION"; then
+            echo '::error::the working audio is back in the cache directory, which Android and OEA both empty'
+            exit 1
+          fi
+          # A failure says what happened and what to do, not a path and an errno.
+          grep -Fq 'fun friendlyFailure(error: Throwable): String' "$GUARD"
+          grep -Fq 'OeaCaptionGuard.friendlyFailure(error)' "$CAPTION"
+          # A failure that could have changed by itself is retried once, by itself.
+          grep -Fq 'fun isTransient(reason: String): Boolean' "$GUARD"
+          grep -Fq 'OeaCaptionGuard.isTransient(result.reason)' "$JOBSVC"
+          # The endpointer hints were tried and caused "heard nothing"; they must not
+          # come back as a "speed" optimisation.
+          if grep -Fq 'EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS' "$CAPTION"; then
+            echo '::error::endpointer hints are back: they ended sessions before the audio arrived'
+            exit 1
+          fi
           # The permission the recognizer insists on is asked for at the button, and
           # the phone's own language packs are asked about before the film starts.
           SUPPORT=$SRC/OeaSpeechSupport.kt

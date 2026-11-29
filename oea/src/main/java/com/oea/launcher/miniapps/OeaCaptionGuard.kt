@@ -31,6 +31,53 @@ object OeaCaptionGuard {
     fun shouldPauseForHeat(status: Int): Boolean = status >= HEAT_PAUSE_STATUS
 
     /**
+     * Is this failure worth one more attempt on its own?
+     *
+     * A run can fail for a reason that has already changed by the time anybody
+     * reads the row: the phone reclaimed storage mid-decode, the recognizer was
+     * started while another app held it, the network dropped for the online
+     * engine. Those deserve a second attempt from the checkpoint without the user
+     * hunting for a button. A failure that is a property of the phone does not:
+     * retrying "needs Android 13" or "no speech recognizer" a hundred times is
+     * just noise, and a film with no dialogue in it will not grow any.
+     */
+    fun isTransient(reason: String): Boolean {
+        val why = reason.lowercase(java.util.Locale.ROOT)
+        val permanent = listOf(
+            "android 13",
+            "no speech recognizer",
+            "microphone permission",
+            "has no sound to read",
+            "not enough free space"
+        )
+        return permanent.none { why.contains(it) }
+    }
+
+    /**
+     * One sentence for the queue row when a run dies with an exception.
+     *
+     * The row said things like
+     * `/data/user/0/com.oea.launcher/cache/vip-caption-…pcm: open failed: ENOENT
+     * (No such file or directory)`, which is a stack trace wearing a subtitle's
+     * clothes: it names no cause a viewer can act on and no action they can take.
+     * Each common failure gets its cause and its sentence; the rare one keeps its
+     * type, which is at least honest.
+     */
+    fun friendlyFailure(error: Throwable): String {
+        val message = (error.message ?: "").lowercase(java.util.Locale.ROOT)
+        return when {
+            error is java.io.FileNotFoundException || message.contains("enoent") ->
+                "The working audio went missing while it was being read — the phone reclaims storage under " +
+                    "pressure. Free some space and run it again; anything already written is kept."
+            message.contains("enospc") || message.contains("no space left") ->
+                "The phone ran out of space while reading the film's audio. Free some space and run it again."
+            error is SecurityException ->
+                "Android refused access to the clip's file. Open the film again from VIP and retry."
+            else -> "The soundtrack could not be read (${error.javaClass.simpleName})."
+        }
+    }
+
+    /**
      * Why subtitles cannot be written here, or null when they can.
      *
      * Deliberately about *capability*, not permission: the microphone permission
