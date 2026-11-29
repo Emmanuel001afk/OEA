@@ -2081,6 +2081,17 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
                     queueCurrent()
                 }
             )
+            val captionTarget = OeaVipStore.captionTarget(this)
+            panel.row(
+                sound, R.drawable.oic_public,
+                "Also write it in another language",
+                captionTarget?.let { "Into ${it.english}, in the same background run" }
+                    ?: "Off — the transcript stays in the language spoken",
+                onClick = {
+                    panel.dismiss()
+                    showCaptionTargetSheet()
+                }
+            )
             val queuedCount = OeaCaptionQueue.jobs(this).size
             if (queuedCount > 0) {
                 panel.row(
@@ -2385,6 +2396,35 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
         showCaptionQueue()
     }
 
+    /**
+     * The language a finished transcript is also written into.
+     *
+     * This is the Hindi-film question answered in one screen: transcribe the
+     * dialogue in Hindi, and have VIP write the English in the same background
+     * run, on the phone, so opening the film needs nothing at all.
+     */
+    private fun showCaptionTargetSheet() {
+        val spoken = OeaVipStore.captionLanguage(this)
+        val options: List<OeaSubtitleLanguages.Language?> = listOf(null) + OeaTranslate.targets(spoken)
+        val current = OeaVipStore.captionTarget(this)?.tag
+        sheet("Translate when it finishes", "On the phone • the measured timings are kept") { panel ->
+            panel.heading("Also write the transcript in")
+            val labels = options.map { it?.english ?: "No translation" }
+            val selected = options.indexOfFirst { it?.tag == current }.coerceAtLeast(0)
+            panel.chips(panel.panel, labels, selected) { pick ->
+                val chosen = options.getOrNull(pick)
+                OeaVipStore.setCaptionTargetTag(this, chosen?.tag.orEmpty())
+                toast(if (chosen == null) "The transcript stays as spoken" else "Also writing ${chosen.english}")
+            }
+            panel.note(
+                "A film heard in ${spoken?.english ?: "its own language"} is transcribed from the sound, then translated cue by cue " +
+                    "with ML Kit's on-device model, so the words arrive in each cue's measured moment. " +
+                    "ML Kit has models for ${OeaTranslate.TAGS.size} languages; one it has no model for is not offered, rather than " +
+                    "being translated badly."
+            )
+        }
+    }
+
     /** What is waiting, how far along it is, and the way to start or stop it. */
     private fun showCaptionQueue() {
         val jobs = OeaCaptionQueue.jobs(this)
@@ -2620,6 +2660,18 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
                 if (translated == null) {
                     toast("That translation could not be done on this phone")
                     return@post
+                }
+                // Kept where the player looks for generated tracks: a language
+                // that was translated once is not translated again.
+                current()?.let { entry ->
+                    OeaCaptionQueue.store(
+                        this,
+                        OeaCaptionQueue.key(entry.uri.toString(), localClipAt(index)?.absolutePath),
+                        target.tag,
+                        translated.cues,
+                        title.substringBeforeLast('.'),
+                        translated = true
+                    )
                 }
                 applySubtitles(translated)
                 toast("Translated into ${target.english}")

@@ -161,20 +161,49 @@ class OeaAutoCaption(
                 finish(Outcome.Failed("No speech was found in that part of the clip."))
                 return
             }
-            val onDevice = SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
-            val told = transcribe(regions, temp, onDevice)
+            var onDevice = SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+            var told = transcribe(regions, temp, onDevice)
+            var heard = told.count { !it.isNullOrBlank() }
             if (stopped.get()) {
                 finish(Outcome.Cancelled)
                 return
             }
+            // The offline engine found nothing at all. In practice that is a
+            // missing language pack — a Hindi film on a phone that only has the
+            // English pack — and it is the one failure worth a second pass,
+            // because the phone's online recognizer covers far more languages.
+            // It costs another pass over the film, it sends the audio off the
+            // phone, and the result says so: [Outcome.Done.onDevice] is false and
+            // the sheet prints the provenance.
+            var fellBack = false
+            if (heard == 0 && onDevice && !refusals.contains(ERROR_NO_PERMISSION)) {
+                fellBack = true
+                onDevice = false
+                report(
+                    Progress(
+                        0,
+                        regions.size,
+                        0,
+                        "The offline recognizer heard nothing — asking the online one",
+                        0.01f
+                    )
+                )
+                told = transcribe(regions, temp, false)
+                heard = told.count { !it.isNullOrBlank() }
+                if (stopped.get()) {
+                    finish(Outcome.Cancelled)
+                    return
+                }
+            }
             val cues = OeaCaptions.cues(regions, told, clipMs, minOf(toMs, clipMs))
-            val heard = told.count { !it.isNullOrBlank() }
             if (cues.isEmpty()) {
                 finish(
                     Outcome.Failed(
                         when {
                             refusals.contains(ERROR_NO_PERMISSION) ->
                                 "The recognizer refused to run: it wants the microphone permission even though VIP hands it the clip's own audio. Grant it in OEA's app permissions and try again."
+                            fellBack ->
+                                "Neither the offline nor the online recognizer found words in this language. Install its offline language pack (Settings → System → Languages → Voice input) or check that the phone is online, then try again."
                             onDevice ->
                                 "The phone's offline recognizer found no words. Its language pack may not be installed for this language."
                             else -> "The recognizer heard nothing it could transcribe."

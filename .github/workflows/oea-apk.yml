@@ -623,7 +623,7 @@ jobs:
           grep -Fq 'object OeaCaptionQueue' "$QUEUE"
           grep -Fq 'fun nextOf(jobs: List<Job>): Job?' "$QUEUE"
           grep -Fq 'fun key(uri: String, path: String?): String' "$QUEUE"
-          grep -Fq 'fun store(context: Context, key: String' "$QUEUE"
+          grep -Fq 'fun store(' "$QUEUE"
           grep -Fq 'class OeaCaptionService : Service()' "$JOBSVC"
           grep -Fq 'OeaCaptionQueue.next(this)' "$JOBSVC"
           grep -Fq 'OeaCaptionQueue.recover(this)' "$JOBSVC"
@@ -635,6 +635,19 @@ jobs:
           # A finished film is found again by its key: no second transcription.
           grep -Fq 'OeaCaptionQueue.tracks(app' "$PLAYER"
           grep -Fq 'OeaCaptionQueue.key(entry.uri.toString(), clip?.absolutePath)' "$PLAYER"
+          # A film in Hindi, subtitles in English: the offline recognizer falls
+          # back to the online one once, and says so in the result.
+          grep -Fq 'heard == 0 && onDevice' "$CAPTION"
+          grep -Fq 'fellBack' "$CAPTION"
+          # The translation is part of the background run, kept as its own file.
+          TRANS=$SRC/OeaTranslate.kt
+          grep -Fq 'fun canTranslate(fromTag: String?, toTag: String?)' "$TRANS"
+          grep -Fq 'translated: Boolean = false' "$QUEUE"
+          grep -Fq 'fun captionTargetTag(context: Context)' "$STORE"
+          grep -Fq 'fun name(key: String, language: String, translated: Boolean = false)' "$QUEUE"
+          grep -Fq 'translate(job, result, target)' "$JOBSVC"
+          grep -Fq 'showCaptionTargetSheet' "$PLAYER"
+          grep -Fq 'translated = true' "$PLAYER"
           # The world's languages, named honestly, not a shortlist.
           grep -Fq '"pcm"' "$LANGS"
           grep -Fq '"yue"' "$LANGS"

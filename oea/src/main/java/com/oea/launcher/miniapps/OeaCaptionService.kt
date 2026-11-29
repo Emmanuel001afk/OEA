@@ -10,6 +10,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.IBinder
 import android.os.PowerManager
+import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -169,6 +170,17 @@ class OeaCaptionService : Service() {
                         note = "The cues could not be saved"
                     )
                 } else {
+                    val read = if (result.onDevice) {
+                        "Read on this phone"
+                    } else {
+                        "Read with the phone's online recognizer"
+                    }
+                    val target = OeaVipStore.captionTarget(this)
+                    val translated = if (target != null && OeaTranslate.canTranslate(job.language, target.tag)) {
+                        translate(job, result, target)
+                    } else {
+                        null
+                    }
                     OeaCaptionQueue.update(
                         this,
                         job.key,
@@ -176,7 +188,7 @@ class OeaCaptionService : Service() {
                         cues = result.cues.size,
                         total = result.cues.size,
                         done = result.cues.size,
-                        note = if (result.onDevice) "Read on this phone" else "Read with the phone's online recognizer"
+                        note = if (translated != null) "$read, translated into ${target?.english}" else read
                     )
                 }
             }
@@ -192,6 +204,30 @@ class OeaCaptionService : Service() {
                     note = "The run ended without an answer"
                 )
         }
+    }
+
+    /**
+     * Puts a finished transcript into the language the viewer reads, on the phone,
+     * keeping the cues' measured timings — and keeps the result, so the next time
+     * this film opens there is nothing left to do.
+     */
+    private fun translate(
+        job: OeaCaptionQueue.Job,
+        result: OeaAutoCaption.Outcome.Done,
+        target: OeaSubtitleLanguages.Language
+    ): File? {
+        notify(headline(), "${OeaCaptionQueue.titleOf(job)} — translating into ${target.english}", 99, true)
+        val spoken = OeaSubtitleLanguages.resolve(job.language) ?: return null
+        val written = OeaSubtitles.Track(OeaCaptionQueue.titleOf(job), result.cues, spoken)
+        val translated = OeaTranslate.translate(written, target) ?: return null
+        return OeaCaptionQueue.store(
+            this,
+            job.key,
+            target.tag,
+            translated.cues,
+            OeaCaptionQueue.titleOf(job),
+            translated = true
+        )
     }
 
     // ------------------------------------------------------------------- the shade

@@ -123,6 +123,18 @@ class OeaCaptionQueueTest {
         assertTrue(key, key.matches(Regex("[a-z0-9-]+")))
     }
 
+    @Test fun aTranscriptAndATranslationOfItAreDifferentFiles() {
+        val key = OeaCaptionQueue.key("content://media/external/video/42", "/storage/emulated/0/Movies/Film.mkv")
+        val written = OeaCaptionQueue.name(key, "hi")
+        val translated = OeaCaptionQueue.name(key, "en", translated = true)
+        // What the film says in Hindi, and what it was put into on the phone, are
+        // different claims: they must not overwrite each other.
+        assertTrue(written, written.endsWith(".hi.srt"))
+        assertTrue(translated, translated.endsWith(".en.tr.srt"))
+        assertNotEquals(written, translated)
+        assertTrue(OeaCaptionQueue.name(key, "zh-Hans"), OeaCaptionQueue.name(key, "zh-Hans").endsWith(".zh-hans.srt"))
+    }
+
     @Test fun theFractionIsBoundedEvenWhenTheCountsAreNonsense() {
         assertEquals(0f, job().fraction, 0.0001f)
         assertEquals(0.5f, job(state = OeaCaptionQueue.State.RUNNING, done = 5, total = 10).fraction, 0.0001f)

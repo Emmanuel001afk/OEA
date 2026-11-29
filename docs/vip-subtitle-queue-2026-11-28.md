@@ -172,6 +172,56 @@ being able to hear it:
 
 ---
 
+## 5b. A film in Hindi, subtitles in English
+
+This is the case worth spelling out, because it is the one people ask for.
+
+**The pipeline:** the dialogue is measured and *heard in Hindi* by the phone's
+recognizer, each cue is then *written into English* by ML Kit's on-device
+translation model, and the two hang off the same measured timings. Nothing in
+the timing comes from either model.
+
+**Two changes this round made it work out of the box:**
+
+1. **The offline recognizer no longer decides the outcome.** VIP prefers the
+   on-device recognizer (nothing leaves the phone). On a phone that has the
+   English pack but not the Hindi one, every region came back empty and the run
+   failed. Now, when a run hears *nothing at all* from the offline engine and the
+   microphone permission was not refused, VIP asks the **online** recognizer once
+   for a second pass — and says so: the finished track is labelled as one whose
+   audio left the phone, and the failure message (when both come back empty) names
+   the language pack to install.
+2. **The translation is part of the queue.** *Also write it in another language*
+   (subtitles → From the sound) is remembered, and the background service writes
+   the translated track straight after the transcript, cue by cue. Opening the
+   film afterwards needs nothing at all — not the transcript, not the
+   translation. A translated track is stored as `<key>.<language>.tr.srt`, beside
+   the transcript rather than on top of it, and every translated track is kept for
+   the next playback.
+
+**What the phone can actually do, by language** (this is the honest matrix; it is
+asserted in `OeaTranslateTest`, not estimated):
+
+| Language | Heard by the recognizer | Written into English on the phone |
+| --- | --- | --- |
+| Hindi `hi` | yes (offline pack, or online) | **yes** |
+| Bengali `bn`, Gujarati `gu`, Kannada `kn`, Marathi `mr`, Tamil `ta`, Telugu `te`, Urdu `ur` | yes (online; packs vary) | **yes** |
+| Punjabi `pa`, Malayalam `ml`, Odia `or`, Assamese `as`, Sinhala `si`, Nepali `ne`, Khmer `km`, Burmese `my`, Lao `lo` | depends on the phone's recognizer | **no** — ML Kit has no model, so VIP does not offer it |
+| Cantonese `yue`, Min Nan `nan`, Hakka `hak`, Wu `wuu` | the recognizer may treat them as Chinese | **no** as Cantonese (Chinese `zh` is offered) |
+| Japanese `ja`, Korean `ko`, Thai `th`, Vietnamese `vi`, Indonesian `id`, Malay `ms`, Chinese `zh`, Filipino `tl` | yes | **yes** |
+
+For a language in the third and fourth rows, VIP still transcribes the film if the
+phone's recognizer can hear it — the cues are simply in that language, exported as
+`.srt`, and can be translated elsewhere. That is a real answer, not a silent
+downgrade.
+
+**A note on quality, since the question is about wanting correct subtitles.**
+Hindi-to-English machine translation of film dialogue is good enough to follow a
+plot and to catch most of the sense of a line; it will lose idioms, songs,
+wordplay and honorifics, and it will not read like a professional subtitle. The
+timings, on the other hand, are exact, because they were measured from the audio
+rather than guessed by a model.
+
 ## 6. Files
 
 | File | What it is |
@@ -189,9 +239,11 @@ being able to hear it:
 
 ## 7. Tests
 
-Thirteen new unit tests in `OeaCaptionQueueTest`, five in `OeaCaptionsTest` and
-four in `OeaSubtitleLanguagesTest` — **20 new**, taking the subtitle suite to
-**119** tests:
+The queue round added **20** tests — `OeaCaptionQueueTest` 11, `OeaCaptionsTest`
+5, `OeaSubtitleLanguagesTest` 4 — taking the subtitle suite to **119**. The Hindi
+round adds four more (`OeaTranslateTest` ×3, `OeaCaptionQueueTest` ×1) for
+**123**, including every cell of the matrix in section 5b and the rule that a
+transcript and a translation of it are different files:
 
 * the queue round-trips through storage, including a title with a newline;
 * the next film is the oldest one still waiting, and a finished queue has no next;
@@ -206,7 +258,7 @@ four in `OeaSubtitleLanguagesTest` — **20 new**, taking the subtitle suite to
 * the catalogue has at least 200 entries, no entry is unreachable, no two share a
   tag, and new right-to-left languages read right-to-left.
 
-The CI guard step for the VIP work runs **122 checks (26 new)**, including:
+The CI guard step for the VIP work runs **130 checks**, including:
 
 * `class OeaCaptionEngine`, `run.forget()` — the engine is reused, and replaced
   only when a session ended badly;
@@ -220,7 +272,12 @@ The CI guard step for the VIP work runs **122 checks (26 new)**, including:
 * `OeaCaptionQueue.tracks(app` in the player and
   `OeaCaptionQueue.key(entry.uri, clip?.absolutePath)` — a stored transcript is
   found again;
-* `"pcm"`, `"yue"`, `"ceb"` in the catalogue — the world, not a shortlist.
+* `"pcm"`, `"yue"`, `"ceb"` in the catalogue — the world, not a shortlist;
+* `heard == 0 && onDevice` and `fellBack` — the offline recognizer's one online
+  second pass exists and is recorded;
+* `fun canTranslate(`, `fun captionTargetTag(`, `fun name(key: String, language:
+  String, translated: Boolean = false)`, `translate(job, result, target)` — the
+  Hindi pipeline: transcribe, translate, keep both.
 
 ---
 
