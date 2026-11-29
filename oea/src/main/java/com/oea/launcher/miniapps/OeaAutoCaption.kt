@@ -1,6 +1,6 @@
 package com.oea.launcher.miniapps
 
-import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.media.AudioFormat
 import android.media.MediaCodec
@@ -28,11 +28,15 @@ import java.util.concurrent.atomic.AtomicReference
  * Writes subtitles for a clip that has none, from the sound of the clip.
  *
  * The division of labour is deliberate. [OeaSpeechRegions] decides *when*
- * somebody speaks, by measuring the audio; [OeaCaptionSession] asks the phone's
+ * somebody speaks, by measuring the audio; [OeaCaptionEngine] asks the phone's
  * own recognizer *what* was said, one measured stretch at a time; [OeaCaptions]
  * makes the answer presentable. Nothing about the timing depends on the
  * recognizer — which is what makes generated cues line up with the picture
  * instead of drifting behind it.
+ *
+ * It takes a `Context`, not an `Activity`, so the same code runs inside the
+ * player (where progress is on screen) and inside [OeaCaptionService] (where a
+ * whole queue of films is transcribed with the player closed).
  *
  * Two honest limits are built into the shape of this class rather than hidden
  * in a comment. Handing a recognizer audio instead of a microphone needs
@@ -43,7 +47,7 @@ import java.util.concurrent.atomic.AtomicReference
  * says out loud before it starts.
  */
 class OeaAutoCaption(
-    private val activity: Activity,
+    private val context: Context,
     private val clip: Uri,
     private val languageTag: String
 ) {
@@ -71,7 +75,20 @@ class OeaAutoCaption(
     /** Which errors the recognizer reported, so a refusal can be named. */
     private val refusals = ConcurrentLinkedQueue<Int>()
     private var worker: Thread? = null
-    private var session: OeaCaptionSession? = null
+
+    /**
+     * The recognizer for the whole run.
+     *
+     * Creating and destroying a `SpeechRecognizer` per measured region cost
+     * several hundred milliseconds each, and a feature-length film has
+     * thousands of regions — most of the old run's wall clock was spent making
+     * engines rather than listening. One engine is kept alive and handed one
+     * measured stretch at a time instead. It is dropped and made again whenever
+     * a session ends abnormally, because a recognizer that was cancelled
+     * mid-utterance is not fit for the next one.
+     */
+    @Volatile
+    private var engine: OeaCaptionEngine? = null
     private var progressSink: ((Progress) -> Unit)? = null
     private var doneSink: ((Outcome) -> Unit)? = null
 
@@ -108,7 +125,7 @@ class OeaAutoCaption(
      */
     fun stop() {
         stopped.set(true)
-        main.post { runCatching { session?.cancel() } }
+        runCatching { engine?.cancel() }
     }
 
     // -------------------------------------------------------------------- worker
@@ -118,11 +135,11 @@ class OeaAutoCaption(
             finish(Outcome.Failed("Writing subtitles from the sound needs Android 13 or newer."))
             return
         }
-        if (!SpeechRecognizer.isRecognitionAvailable(activity)) {
+        if (!SpeechRecognizer.isRecognitionAvailable(context)) {
             finish(Outcome.Failed("This phone has no speech recognizer installed."))
             return
         }
-        val temp = File(activity.cacheDir, "vip-caption-${System.nanoTime()}.pcm")
+        val temp = File(context.cacheDir, "vip-caption-${System.nanoTime()}.pcm")
         audio.set(temp)
         try {
             report(Progress(0, 0, 0, "Listening to the sound", 0.02f))
@@ -144,7 +161,7 @@ class OeaAutoCaption(
                 finish(Outcome.Failed("No speech was found in that part of the clip."))
                 return
             }
-            val onDevice = SpeechRecognizer.isOnDeviceRecognitionAvailable(activity)
+            val onDevice = SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
             val told = transcribe(regions, temp, onDevice)
             if (stopped.get()) {
                 finish(Outcome.Cancelled)
@@ -170,18 +187,22 @@ class OeaAutoCaption(
         } catch (error: Throwable) {
             finish(Outcome.Failed("The soundtrack could not be read: ${error.message ?: "unknown reason"}"))
         } finally {
+            runCatching { engine?.close() }
+            engine = null
             runCatching { temp.delete() }
             audio.set(null)
         }
     }
 
     /**
-     * One recognizer session per measured region, in order.
+     * Asks the recognizer what was said in each measured region, in order.
      *
-     * Sessions are created and destroyed for each region rather than reused:
-     * a recognizer that is finishing one utterance while being handed the next
-     * answers ERROR_RECOGNIZER_BUSY, and a busy error in the middle of a film is
-     * a cue that silently disappears.
+     * One engine is reused for the whole film (see [engine]); sessions run one
+     * after another because the recognizer is a single shared service on the
+     * phone. A region that comes back empty is asked once more — a recognizer
+     * that drops one utterance in the middle of a film is a cue that silently
+     * disappears, so it is worth a second attempt, but not worth retrying every
+     * quiet stretch of a soundtrack: only [MAX_RETRIES] regions per run get one.
      */
     private fun transcribe(
         regions: List<OeaSpeechRegions.Region>,
@@ -189,75 +210,77 @@ class OeaAutoCaption(
         onDevice: Boolean
     ): List<String?> {
         val out = ArrayList<String?>(regions.size)
-        RandomAccessFile(audioFile, "r").use { reader ->
-            regions.forEachIndexed { index, region ->
-                if (stopped.get()) return@forEachIndexed
-                val from = region.startMs * OeaAudio.CAPTION_BYTES_PER_SECOND / 1000L
-                val to = region.endMs * OeaAudio.CAPTION_BYTES_PER_SECOND / 1000L
-                val available = (reader.length() - from).coerceAtLeast(0L)
-                val length = minOf(to - from, available, MAX_BYTES_PER_REGION).toInt()
-                if (length < 2) {
-                    out.add(null)
-                    return@forEachIndexed
-                }
-                val pcm = ByteArray(length)
-                val read = runCatching {
-                    reader.seek(from)
-                    reader.readFully(pcm)
-                    true
-                }.getOrDefault(false)
-                if (!read) {
-                    out.add(null)
-                    return@forEachIndexed
-                }
-                val heard = listen(pcm, region.lengthMs + SESSION_EXTRA_MS, onDevice)
-                out.add(heard)
-                report(
-                    Progress(
-                        index + 1,
-                        regions.size,
-                        out.count { !it.isNullOrBlank() },
-                        heard?.take(80) ?: "…",
-                        (index + 1).toFloat() / regions.size
+        var retries = 0
+        val run = OeaCaptionEngine(context, languageTag, onDevice)
+        engine = run
+        try {
+            RandomAccessFile(audioFile, "r").use { reader ->
+                regions.forEachIndexed { index, region ->
+                    if (stopped.get()) return@forEachIndexed
+                    val from = region.startMs * OeaAudio.CAPTION_BYTES_PER_SECOND / 1000L
+                    val to = region.endMs * OeaAudio.CAPTION_BYTES_PER_SECOND / 1000L
+                    val available = (reader.length() - from).coerceAtLeast(0L)
+                    val length = minOf(to - from, available, MAX_BYTES_PER_REGION).toInt()
+                    if (length < 2) {
+                        out.add(null)
+                        return@forEachIndexed
+                    }
+                    val pcm = ByteArray(length)
+                    val read = runCatching {
+                        reader.seek(from)
+                        reader.readFully(pcm)
+                        true
+                    }.getOrDefault(false)
+                    if (!read) {
+                        out.add(null)
+                        return@forEachIndexed
+                    }
+                    var heard = listen(run, pcm, region.lengthMs + SESSION_EXTRA_MS)
+                    if (heard.isNullOrBlank() && !stopped.get() && region.lengthMs >= MIN_RETRY_MS && retries < MAX_RETRIES) {
+                        retries++
+                        // A fresh engine for the second attempt: the first one has
+                        // just reported a failure, and a recognizer that failed is
+                        // not the one to ask again.
+                        run.forget()
+                        heard = listen(run, pcm, region.lengthMs + SESSION_EXTRA_MS + RETRY_EXTRA_MS)
+                    }
+                    out.add(heard)
+                    report(
+                        Progress(
+                            index + 1,
+                            regions.size,
+                            out.count { !it.isNullOrBlank() },
+                            heard?.take(80) ?: "…",
+                            (index + 1).toFloat() / regions.size
+                        )
                     )
-                )
+                }
             }
+        } finally {
+            run.close()
         }
         return out
     }
 
     /** Runs one session and blocks the worker until it answers or gives up. */
-    private fun listen(pcm: ByteArray, budgetMs: Long, onDevice: Boolean): String? {
+    private fun listen(run: OeaCaptionEngine, pcm: ByteArray, budgetMs: Long): String? {
         val latch = CountDownLatch(1)
         val heard = AtomicReference<String?>(null)
-        val started = AtomicBoolean(false)
         main.post {
-            val live = OeaCaptionSession(
-                activity = activity,
-                pcm = pcm,
-                languageTag = languageTag,
-                onDevice = onDevice,
-                budgetMs = budgetMs
-            ) { text, error ->
-                heard.set(text)
-                if (error != 0) refusals.add(error)
-                session = null
-                latch.countDown()
-            }
             if (stopped.get()) {
                 latch.countDown()
                 return@post
             }
-            session = live
-            started.set(live.start())
-            if (!started.get()) {
-                session = null
+            val started = run.start(pcm, budgetMs) { text, error ->
+                heard.set(text)
+                if (error != 0) refusals.add(error)
                 latch.countDown()
             }
+            if (!started) latch.countDown()
         }
         val waited = runCatching { latch.await(budgetMs + SESSION_EXTRA_MS * 2, TimeUnit.MILLISECONDS) }
             .getOrDefault(false)
-        if (!waited) main.post { runCatching { session?.cancel() } }
+        if (!waited) run.cancel()
         return heard.get()
     }
 
@@ -277,7 +300,7 @@ class OeaAutoCaption(
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
         try {
-            extractor.setDataSource(activity, clip, null)
+            extractor.setDataSource(context, clip, null)
             var trackIndex = -1
             var format: MediaFormat? = null
             for (index in 0 until extractor.trackCount) {
@@ -399,7 +422,6 @@ class OeaAutoCaption(
     private fun finish(outcome: Outcome) {
         val sink = doneSink ?: return
         main.post {
-            session = null
             runCatching { sink(outcome) }
         }
     }
@@ -421,122 +443,189 @@ class OeaAutoCaption(
 
         /** SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS. */
         private const val ERROR_NO_PERMISSION = 9
+
+        /** Below this a region is a syllable, not an utterance worth re-asking. */
+        private const val MIN_RETRY_MS = 320L
+
+        /** How many empty regions per run may be asked a second time. */
+        private const val MAX_RETRIES = 60
+
+        /** The extra patience a second attempt gets. */
+        private const val RETRY_EXTRA_MS = 6_000L
     }
 }
 
 /**
- * One recognizer session, over one stretch of audio, on the main thread.
+ * The recognizer for one run, kept alive across every region of the film, plus
+ * whichever session is running on it.
  *
- * The audio is written into a pipe rather than a file so nothing has to be
- * flushed and reopened between regions; closing the write end is the recognizer's
- * signal that the utterance is over, which is the only "end of input" this API
- * offers.
+ * Everything here happens on the main thread, because the speech API is
+ * main-thread only; the caller sits on a latch in its worker thread until a
+ * session reports back.
  */
-private class OeaCaptionSession(
-    private val activity: Activity,
-    private val pcm: ByteArray,
+private class OeaCaptionEngine(
+    private val context: Context,
     private val languageTag: String,
-    private val onDevice: Boolean,
-    private val budgetMs: Long,
-    private val completed: (String?, Int) -> Unit
-) : RecognitionListener {
+    private val onDevice: Boolean
+) {
 
     private val main = Handler(Looper.getMainLooper())
-    private val closed = AtomicBoolean(false)
-    private var engine: SpeechRecognizer? = null
-    private var read: ParcelFileDescriptor? = null
-    private var timeout: Runnable? = null
+    private var recognizer: SpeechRecognizer? = null
+    private var live: Session? = null
 
-    /** Returns false when the phone cannot start a session at all. */
-    fun start(): Boolean {
-        val recognizer = runCatching {
-            if (onDevice && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                SpeechRecognizer.createOnDeviceSpeechRecognizer(activity)
-            } else {
-                SpeechRecognizer.createSpeechRecognizer(activity)
-            }
-        }.getOrNull() ?: return false
-        engine = recognizer
-        val pipe = runCatching { ParcelFileDescriptor.createPipe() }.getOrNull()
-        if (pipe == null) {
-            runCatching { recognizer.destroy() }
-            engine = null
+    /** Starts a session over [pcm]. False when no session could be started at all. */
+    fun start(pcm: ByteArray, budgetMs: Long, completed: (String?, Int) -> Unit): Boolean {
+        val engine = own() ?: return false
+        val session = Session(engine, pcm, budgetMs) { text, error, clean ->
+            live = null
+            if (!clean) forget()
+            completed(text, error)
+        }
+        live = session
+        if (!session.begin()) {
+            live = null
+            forget()
             return false
         }
-        val input = pipe[0]
-        val output = pipe[1]
-        read = input
-        recognizer.setRecognitionListener(this)
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, activity.packageName)
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, onDevice)
-            if (languageTag.isNotBlank()) putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageTag)
-            // Android 13: this is what tells a recognizer to read our audio
-            // instead of opening the microphone.
-            putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, input)
-            putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
-            putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, OeaAudio.CAPTION_RATE)
-            putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
-        }
-        val started = runCatching { recognizer.startListening(intent) }.isSuccess
-        if (!started) {
-            finish(null)
-            return false
-        }
-        val feeder = Thread({
-            runCatching {
-                ParcelFileDescriptor.AutoCloseOutputStream(output).use { stream ->
-                    stream.write(pcm)
-                    stream.flush()
-                }
-            }
-        }, "OeaVipCaptionAudio")
-        feeder.isDaemon = true
-        feeder.start()
-        val guard = Runnable { finish(null) }
-        timeout = guard
-        main.postDelayed(guard, budgetMs)
         return true
     }
 
-    /** Called from the worker when the run is stopped, or when it is late. */
+    /** Cancels the live session, which reports back so the caller can unblock. */
     fun cancel() {
-        runCatching { engine?.cancel() }
-        finish(null)
+        val running = live ?: return
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            running.cancel()
+        } else {
+            main.post { running.cancel() }
+        }
     }
 
-    private fun finish(text: String?, error: Int = 0) {
-        if (!closed.compareAndSet(false, true)) return
-        timeout?.let { main.removeCallbacks(it) }
-        timeout = null
-        runCatching { engine?.destroy() }
-        engine = null
-        runCatching { read?.close() }
-        read = null
-        completed(text, error)
+    /** Throws the recognizer away; the next [start] makes a fresh one. */
+    fun forget() {
+        live = null
+        runCatching { recognizer?.cancel() }
+        runCatching { recognizer?.destroy() }
+        recognizer = null
     }
 
-    private fun best(results: Bundle?): String? =
-        results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+    fun close() = forget()
 
-    override fun onResults(results: Bundle?) = finish(best(results))
+    private fun own(): SpeechRecognizer? {
+        recognizer?.let { return it }
+        val created = runCatching {
+            if (onDevice && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+            } else {
+                SpeechRecognizer.createSpeechRecognizer(context)
+            }
+        }.getOrNull() ?: return null
+        recognizer = created
+        return created
+    }
 
-    override fun onPartialResults(partialResults: Bundle?) = Unit
+    /**
+     * One stretch of audio on the engine.
+     *
+     * The audio is written into a pipe rather than a file: closing the write end
+     * is the recognizer's signal that the utterance is over, which is the only
+     * "end of input" this API offers.
+     */
+    private inner class Session(
+        private val engine: SpeechRecognizer,
+        private val pcm: ByteArray,
+        private val budgetMs: Long,
+        private val completed: (String?, Int, Boolean) -> Unit
+    ) : RecognitionListener {
 
-    override fun onError(error: Int) = finish(null, error)
+        private val closed = AtomicBoolean(false)
+        private var read: ParcelFileDescriptor? = null
+        private var timeout: Runnable? = null
 
-    override fun onReadyForSpeech(params: Bundle?) = Unit
+        fun begin(): Boolean {
+            val pipe = runCatching { ParcelFileDescriptor.createPipe() }.getOrNull() ?: return false
+            val input = pipe[0]
+            read = input
+            engine.setRecognitionListener(this)
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, onDevice)
+                if (languageTag.isNotBlank()) putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageTag)
+                // Android 13: this is what tells a recognizer to read our audio
+                // instead of opening the microphone.
+                putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, input)
+                putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
+                putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, OeaAudio.CAPTION_RATE)
+                putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
+            }
+            if (runCatching { engine.startListening(intent) }.isFailure) {
+                finish(null, 0, true)
+                return false
+            }
+            val feeder = Thread({
+                runCatching {
+                    ParcelFileDescriptor.AutoCloseOutputStream(pipe[1]).use { stream ->
+                        stream.write(pcm)
+                        stream.flush()
+                    }
+                }
+            }, "OeaVipCaptionAudio")
+            feeder.isDaemon = true
+            feeder.start()
+            val guard = Runnable { finish(null, 0, false) }
+            timeout = guard
+            main.postDelayed(guard, budgetMs)
+            return true
+        }
 
-    override fun onBeginningOfSpeech() = Unit
+        /** Called from the worker when the run is stopped, or when a session is late. */
+        fun cancel() = finish(null, 0, false)
 
-    override fun onRmsChanged(rmsdB: Float) = Unit
+        /**
+         * Answers once. [clean] says the recognizer finished on its own terms, so
+         * the engine can be reused; anything else — a timeout, a cancel, a busy
+         * or client error — means it should be replaced before the next region.
+         */
+        private fun finish(text: String?, error: Int, clean: Boolean) {
+            if (!closed.compareAndSet(false, true)) return
+            timeout?.let { main.removeCallbacks(it) }
+            timeout = null
+            runCatching { read?.close() }
+            read = null
+            if (!clean) runCatching { engine.cancel() }
+            completed(text, error, clean)
+        }
 
-    override fun onBufferReceived(buffer: ByteArray?) = Unit
+        private fun best(results: Bundle?): String? =
+            results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
 
-    override fun onEndOfSpeech() = Unit
+        override fun onResults(results: Bundle?) = finish(best(results), 0, true)
 
-    override fun onEvent(eventType: Int, params: Bundle?) = Unit
+        override fun onPartialResults(partialResults: Bundle?) = Unit
+
+        override fun onError(error: Int) =
+            finish(null, error, clean = error != ERROR_CLIENT && error != ERROR_BUSY)
+
+        override fun onReadyForSpeech(params: Bundle?) = Unit
+
+        override fun onBeginningOfSpeech() = Unit
+
+        override fun onRmsChanged(rmsdB: Float) = Unit
+
+        override fun onBufferReceived(buffer: ByteArray?) = Unit
+
+        override fun onEndOfSpeech() = Unit
+
+        override fun onEvent(eventType: Int, params: Bundle?) = Unit
+    }
+
+    private companion object {
+        /** SpeechRecognizer.ERROR_CLIENT — the session was abandoned, so the engine is suspect. */
+        const val ERROR_CLIENT = 5
+
+        /** SpeechRecognizer.ERROR_RECOGNIZER_BUSY — it never took the audio. */
+        const val ERROR_BUSY = 8
+    }
 }

@@ -1049,6 +1049,14 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
                     if (loaded.none { other -> other.origin == track.origin }) loaded.add(track)
                 }
             }
+            // A transcript written earlier — in the background queue, or by an
+            // earlier run of the sheet — is a track like any other. Finding it
+            // here is what makes a film that has already been transcribed open
+            // instantly instead of being transcribed again.
+            OeaCaptionQueue.tracks(app, OeaCaptionQueue.key(entry.uri.toString(), clip?.absolutePath)).forEach { track ->
+                loaded.removeAll { it.name == track.name }
+                loaded.add(track)
+            }
             remembered?.let { uri ->
                 // An embedded track has no file to reopen: it is found again by
                 // walking the container, which has just happened above.
@@ -2059,6 +2067,31 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
                     showCaptionSheet()
                 }
             )
+            val captionKey = current()?.let { entry ->
+                OeaCaptionQueue.key(entry.uri.toString(), localClipAt(index)?.absolutePath)
+            }
+            val queued = captionKey?.let { OeaCaptionQueue.job(this, it) }
+            panel.row(
+                sound, R.drawable.oic_schedule,
+                if (queued == null) "Write it for later, in the background" else "In the subtitle queue",
+                queued?.let { OeaCaptionQueue.progressText(it) }
+                    ?: "Runs while you watch something else, so it never delays this film",
+                onClick = {
+                    panel.dismiss()
+                    queueCurrent()
+                }
+            )
+            val queuedCount = OeaCaptionQueue.jobs(this).size
+            if (queuedCount > 0) {
+                panel.row(
+                    sound, R.drawable.oic_view_list, "Subtitle queue",
+                    if (queuedCount == 1) "1 clip" else "$queuedCount clips",
+                    onClick = {
+                        panel.dismiss()
+                        showCaptionQueue()
+                    }
+                )
+            }
             val translatable = subtitleTrack?.takeIf { OeaTranslate.supports(it.language?.tag) }
             if (translatable != null) {
                 panel.row(
@@ -2319,6 +2352,166 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
         )
     }
 
+    /**
+     * Hands the film on screen to the background queue.
+     *
+     * Writing a feature's subtitles takes minutes, and doing it in the player
+     * means watching a progress sheet instead of the film. The queue does the
+     * same work with the player closed, so this is the button that makes a
+     * film "already done" the next time it is opened.
+     */
+    private fun queueCurrent() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            toast("Writing subtitles from the sound needs Android 13 or newer")
+            return
+        }
+        val entry = current() ?: return
+        val language = OeaVipStore.captionLanguage(this)
+        val added = OeaCaptionQueue.enqueue(
+            this,
+            entry.uri.toString(),
+            entry.title,
+            localClipAt(index)?.absolutePath,
+            language?.tag.orEmpty()
+        )
+        OeaCaptionService.start(this)
+        toast(
+            if (added) {
+                "Queued for ${language?.english ?: "the phone's language"} — the film is not delayed"
+            } else {
+                "Already in the subtitle queue"
+            }
+        )
+        showCaptionQueue()
+    }
+
+    /** What is waiting, how far along it is, and the way to start or stop it. */
+    private fun showCaptionQueue() {
+        val jobs = OeaCaptionQueue.jobs(this)
+        val running = OeaCaptionQueue.running(this)
+        sheet(
+            "Subtitle queue",
+            when {
+                jobs.isEmpty() -> "Nothing waiting"
+                running != null -> "Writing ${OeaCaptionQueue.titleOf(running)}"
+                else -> if (jobs.size == 1) "1 clip" else "${jobs.size} clips"
+            }
+        ) { panel ->
+            if (jobs.isEmpty()) {
+                panel.note(
+                    "Add a film here and VIP writes its subtitles while you watch something else, or with the player closed. " +
+                        "A film that has been transcribed opens instantly afterwards — it is never transcribed twice."
+                )
+            } else {
+                val group = panel.group()
+                jobs.forEach { job ->
+                    panel.row(
+                        group,
+                        R.drawable.oic_subtitles,
+                        OeaCaptionQueue.titleOf(job),
+                        OeaCaptionQueue.progressText(job),
+                        value = job.language.uppercase(Locale.getDefault()).ifBlank { "CC" },
+                        onClick = {
+                            panel.dismiss()
+                            captionJobActions(job)
+                        }
+                    )
+                }
+                panel.buttons(
+                    "Write now" to {
+                        panel.dismiss()
+                        OeaCaptionService.start(this)
+                        toast("Writing in the background")
+                    },
+                    "Stop" to {
+                        panel.dismiss()
+                        OeaCaptionService.stop(this)
+                        toast("Stopping after this line")
+                    },
+                    "Clear finished" to {
+                        panel.dismiss()
+                        OeaCaptionQueue.clearFinished(this)
+                    }
+                )
+            }
+            if (entries.size > 1) {
+                panel.heading("This list")
+                val list = panel.group()
+                panel.row(
+                    list, R.drawable.oic_playlist, "Queue every film in this list",
+                    if (entries.size == 1) "Nothing else to add" else "${entries.size} films, in the order they play",
+                    onClick = {
+                        panel.dismiss()
+                        queueWholeList()
+                    }
+                )
+            }
+            panel.note(
+                "The queue runs one film at a time — the phone's recognizer is a single shared engine, so two at once would " +
+                    "make both slower and both wrong. Progress is in the shade, and it keeps going when the player is closed."
+            )
+        }
+    }
+
+    /** Adds every clip in the current list, so "three films before I sit down" is one tap. */
+    private fun queueWholeList() {
+        val language = OeaVipStore.captionLanguage(this)
+        var added = 0
+        entries.forEachIndexed { position, entry ->
+            val path = queuePaths.getOrNull(position)?.takeIf { it.isNotBlank() }
+            if (OeaCaptionQueue.enqueue(this, entry.uri.toString(), entry.title, path, language?.tag.orEmpty())) {
+                added++
+            }
+        }
+        if (added == 0) {
+            toast("Everything here is already in the queue")
+            return
+        }
+        OeaCaptionService.start(this)
+        toast(if (added == 1) "1 film queued" else "$added films queued")
+    }
+
+    /** One queued film: what can be done with it. */
+    private fun captionJobActions(job: OeaCaptionQueue.Job) {
+        sheet(OeaCaptionQueue.titleOf(job), OeaCaptionQueue.progressText(job)) { panel ->
+            val group = panel.group()
+            if (job.state == OeaCaptionQueue.State.DONE) {
+                panel.row(group, R.drawable.oic_play_arrow, "Play with these subtitles", "Opens this film", onClick = {
+                    panel.dismiss()
+                    openQueuedFilm(job.uri)
+                })
+            } else {
+                panel.row(group, R.drawable.oic_schedule, "Write it now", "Moves it to the front of the queue", onClick = {
+                    panel.dismiss()
+                    OeaCaptionQueue.requeue(this, job.key, "")
+                    OeaCaptionService.start(this)
+                    toast("Queued again")
+                })
+            }
+            if (job.state == OeaCaptionQueue.State.RUNNING) {
+                panel.row(group, R.drawable.oic_mic_off, "Stop writing", "It goes back to waiting", onClick = {
+                    panel.dismiss()
+                    OeaCaptionService.stop(this)
+                })
+            }
+            panel.row(group, R.drawable.oic_delete, "Remove from the queue", job.note.ifBlank { null }, destructive = true, onClick = {
+                panel.dismiss()
+                OeaCaptionQueue.remove(this, job.key)
+                toast("Removed from the queue")
+            })
+        }
+    }
+
+    /** Opens a clip that is already in the player's list, by its URI. */
+    private fun openQueuedFilm(uri: String) {
+        val at = entries.indexOfFirst { it.uri.toString() == uri }
+        if (at < 0) {
+            toast("Open it from the video library")
+            return
+        }
+        openEntry(at, 0L)
+    }
+
     private fun finishCaption(outcome: OeaAutoCaption.Outcome) {
         captionJob = null
         captionSheet?.dismiss()
@@ -2326,6 +2519,18 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
         when (outcome) {
             is OeaAutoCaption.Outcome.Done -> {
                 val language = OeaVipStore.captionLanguage(this)
+                // Keep what was just written, exactly where the queue keeps its
+                // own transcripts: a film transcribed once is instant the next
+                // time whether it was written in the player or in the background.
+                current()?.let { entry ->
+                    OeaCaptionQueue.store(
+                        this,
+                        OeaCaptionQueue.key(entry.uri.toString(), localClipAt(index)?.absolutePath),
+                        language?.tag.orEmpty(),
+                        outcome.cues,
+                        title.substringBeforeLast('.')
+                    )
+                }
                 val track = OeaSubtitles.Track(
                     name = "${title.substringBeforeLast('.')} • ${language?.badge ?: "CC"} written",
                     cues = outcome.cues,

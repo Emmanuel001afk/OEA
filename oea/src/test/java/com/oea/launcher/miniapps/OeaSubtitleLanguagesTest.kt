@@ -132,6 +132,41 @@ class OeaSubtitleLanguagesTest {
         assertEquals("zh-Hans", OeaSubtitleLanguages.scriptOf("你好，世界")?.tag)
     }
 
+    @Test fun theCatalogueCoversTheWorldRatherThanAShortlist() {
+        // Every ISO 639-1 language plus the majors that only have a 639-3 code:
+        // a film in Kabyle, Cantonese, Cebuano or Nigerian Pidgin can be named.
+        assertTrue("catalogue is only ${OeaSubtitleLanguages.all.size}", OeaSubtitleLanguages.all.size >= 200)
+        listOf("pcm", "yue", "ceb", "kab", "haw", "nso", "ti", "ckb", "ilo", "wuu", "scn", "tpi", "syr", "prs", "arz")
+            .forEach { tag -> assertEquals(tag, OeaSubtitleLanguages.resolve(tag)?.tag) }
+    }
+
+    @Test fun noEntryIsUnreachableAndNoTwoShareATag() {
+        val tags = OeaSubtitleLanguages.all.map { it.tag }
+        assertEquals(tags.size, tags.toSet().size)
+        OeaSubtitleLanguages.all.forEach { language ->
+            assertEquals(language.tag, OeaSubtitleLanguages.resolve(language.tag)?.tag)
+            language.aliases.forEach { alias ->
+                assertEquals(language.tag, OeaSubtitleLanguages.resolve(alias)?.tag)
+            }
+            // "pt-BR" and "zh-Hans" carry a region or a script subtag; every
+            // tag is a language code first.
+            assertTrue(language.tag, language.tag.matches(Regex("[a-z]{2,3}(-[A-Za-z]{2,4})*")))
+            assertTrue(language.tag, language.label.isNotBlank())
+        }
+    }
+
+    @Test fun theWorldsScriptsAreRegisteredForWidth() {
+        assertTrue(OeaSubtitleLanguages.resolve("yue")?.wideGlyphs == true)
+        assertTrue(OeaSubtitleLanguages.resolve("ja")?.wideGlyphs == true)
+        assertFalse(OeaSubtitleLanguages.resolve("pcm")?.wideGlyphs == true)
+    }
+
+    @Test fun theNewRightToLeftLanguagesReadRightToLeft() {
+        assertTrue(OeaSubtitleLanguages.resolve("ks")?.rightToLeft == true)
+        assertTrue(OeaSubtitleLanguages.resolve("prs")?.rightToLeft == true)
+        assertTrue(OeaSubtitleLanguages.resolve("ary")?.rightToLeft == true)
+    }
+
     @Test fun latinLettersAreNotALanguage() {
         // English, Yoruba, French and eighty others share these letters. Naming
         // one of them would be a guess, and VIP does not guess.
