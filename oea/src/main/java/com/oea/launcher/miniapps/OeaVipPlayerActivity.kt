@@ -1053,7 +1053,7 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
             // earlier run of the sheet — is a track like any other. Finding it
             // here is what makes a film that has already been transcribed open
             // instantly instead of being transcribed again.
-            OeaCaptionQueue.tracks(app, OeaCaptionQueue.key(entry.uri, clip?.absolutePath)).forEach { track ->
+            OeaCaptionQueue.tracks(app, OeaCaptionQueue.key(entry.uri.toString(), clip?.absolutePath)).forEach { track ->
                 loaded.removeAll { it.name == track.name }
                 loaded.add(track)
             }
@@ -2068,7 +2068,7 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
                 }
             )
             val captionKey = current()?.let { entry ->
-                OeaCaptionQueue.key(entry.uri, localClipAt(index)?.absolutePath)
+                OeaCaptionQueue.key(entry.uri.toString(), localClipAt(index)?.absolutePath)
             }
             val queued = captionKey?.let { OeaCaptionQueue.job(this, it) }
             panel.row(
@@ -2525,7 +2525,7 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
                 current()?.let { entry ->
                     OeaCaptionQueue.store(
                         this,
-                        OeaCaptionQueue.key(entry.uri, localClipAt(index)?.absolutePath),
+                        OeaCaptionQueue.key(entry.uri.toString(), localClipAt(index)?.absolutePath),
                         language?.tag.orEmpty(),
                         outcome.cues,
                         title.substringBeforeLast('.')

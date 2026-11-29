@@ -735,7 +735,10 @@ internal class VipScreen(val host: Activity, val palette: OeaPalette) {
 
     /** The identity a queued clip is remembered by — the path when there is one. */
     private fun captionKeyOf(item: Item): String =
-        OeaCaptionQueue.key(OeaMediaLibrary.externalUri(host, item)?.toString() ?: item.uri, item.localPath)
+        OeaCaptionQueue.key(
+            OeaMediaLibrary.externalUri(host, item)?.toString() ?: item.uri.toString(),
+            item.localPath
+        )
 
     /**
      * Puts clips in the subtitle queue and starts the service.
@@ -749,7 +752,7 @@ internal class VipScreen(val host: Activity, val palette: OeaPalette) {
         val language = OeaVipStore.captionLanguageTag(host)
         var added = 0
         items.forEach { item ->
-            val uri = OeaMediaLibrary.externalUri(host, item)?.toString() ?: item.uri
+            val uri = OeaMediaLibrary.externalUri(host, item)?.toString() ?: item.uri.toString()
             if (OeaCaptionQueue.enqueue(host, uri, item.name, item.localPath, language)) added++
         }
         if (added == 0) {

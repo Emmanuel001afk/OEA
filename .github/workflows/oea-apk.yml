@@ -634,7 +634,7 @@ jobs:
           grep -Fq 'OeaCaptionService.start(host)' "$VIDEO"
           # A finished film is found again by its key: no second transcription.
           grep -Fq 'OeaCaptionQueue.tracks(app' "$PLAYER"
-          grep -Fq 'OeaCaptionQueue.key(entry.uri, clip?.absolutePath)' "$PLAYER"
+          grep -Fq 'OeaCaptionQueue.key(entry.uri.toString(), clip?.absolutePath)' "$PLAYER"
           # The world's languages, named honestly, not a shortlist.
           grep -Fq '"pcm"' "$LANGS"
           grep -Fq '"yue"' "$LANGS"
