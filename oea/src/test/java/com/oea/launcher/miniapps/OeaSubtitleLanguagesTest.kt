@@ -148,7 +148,9 @@ class OeaSubtitleLanguagesTest {
             language.aliases.forEach { alias ->
                 assertEquals(language.tag, OeaSubtitleLanguages.resolve(alias)?.tag)
             }
-            assertTrue(language.tag, language.tag == language.tag.lowercase(java.util.Locale.ROOT))
+            // "pt-BR" and "zh-Hans" carry a region or a script subtag; every
+            // tag is a language code first.
+            assertTrue(language.tag, language.tag.matches(Regex("[a-z]{2,3}(-[A-Za-z]{2,4})*")))
             assertTrue(language.tag, language.label.isNotBlank())
         }
     }
