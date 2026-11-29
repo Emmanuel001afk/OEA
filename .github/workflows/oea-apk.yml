@@ -687,6 +687,21 @@ jobs:
           grep -Fq 'fun shouldPauseForHeat(status: Int): Boolean' "$GUARD"
           grep -Fq 'OeaCaptionGuard.shouldPauseForHeat(status)' "$CAPTION"
           grep -Fq 'private fun waitForCooling(' "$CAPTION"
+          # The permission the recognizer insists on is asked for at the button, and
+          # the phone's own language packs are asked about before the film starts.
+          SUPPORT=$SRC/OeaSpeechSupport.kt
+          grep -Fq 'object OeaSpeechSupport' "$SUPPORT"
+          grep -Fq 'checkRecognitionSupport(' "$SUPPORT"
+          grep -Fq 'fun summary(report: Report, language: String): String' "$SUPPORT"
+          grep -Fq 'fun downloadPack(context: Context, languageTag: String, onStarted: (Boolean) -> Unit)' "$SUPPORT"
+          grep -Fq 'recognizer.triggerModelDownload(intent)' "$SUPPORT"
+          grep -Fq 'OeaSpeechSupport.downloadPack(this, report.tag)' "$PLAYER"
+          grep -Fq 'private fun withMicPermission(action: () -> Unit)' "$PLAYER"
+          grep -Fq 'override fun onRequestPermissionsResult(' "$PLAYER"
+          grep -Fq 'Manifest.permission.RECORD_AUDIO), REQUEST_MIC' "$PLAYER"
+          grep -Fq 'OeaSpeechSupport.granted(this)' "$PLAYER"
+          grep -Fq 'OeaSpeechSupport.ask(this, askedTag)' "$PLAYER"
+          grep -Fq 'OeaSpeechSupport.granted(host)' "$VIDEO"
           # The run survives VIP being closed, and refuses early when it cannot run.
           grep -Fq 'return START_STICKY' "$JOBSVC"
           grep -Fq 'fun blocker(context: Context): String?' "$CAPTION"

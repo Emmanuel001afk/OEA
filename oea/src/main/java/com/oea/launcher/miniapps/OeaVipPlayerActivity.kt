@@ -151,6 +151,9 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
 
     /** True when the run on screen is the whole clip, not a twenty-minute slice. */
     private var captionWholeFilm = true
+
+    /** What to do once the recognizer's microphone permission has been answered. */
+    private var afterMic: (() -> Unit)? = null
     private var captionSheet: OeaVipSheet? = null
     private var subtitleOffset = 0L
     private var subtitleScale = 1f
@@ -1642,6 +1645,50 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
         }
     }
 
+    /**
+     * Runs [action] once the recognizer has the permission it insists on.
+     *
+     * A phone's speech service refuses to run without `RECORD_AUDIO` even when it
+     * is handed a file's audio instead of a microphone — it checks the permission
+     * when the recognizer is created. Asking for it here, at the moment the button
+     * is tapped, is the difference between "it works" and "it failed an hour later
+     * with a message about permissions". Nothing is recorded from the room.
+     */
+    private fun withMicPermission(action: () -> Unit) {
+        if (OeaSpeechSupport.granted(this)) {
+            action()
+            return
+        }
+        afterMic = action
+        val asked = runCatching {
+            requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), REQUEST_MIC)
+            true
+        }.getOrDefault(false)
+        if (!asked) {
+            afterMic = null
+            toast("Android will not ask for the microphone permission; grant it in OEA's app settings")
+        }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != REQUEST_MIC) return
+        val action = afterMic
+        afterMic = null
+        if (grantResults.firstOrNull() == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            action?.invoke()
+        } else {
+            toast(
+                "The recognizer needs the microphone permission before it will read a film's own audio — " +
+                    "nothing is recorded from the room, and the film does not have to be playing"
+            )
+        }
+    }
+
     /** Android's own PiP: a system task this phone may simply not have. */
     private fun platformPipAvailable(): Boolean =
         runCatching {
@@ -2272,11 +2319,44 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
         ) { panel ->
             panel.note(
                 if (onDevice) {
-                    "VIP measures where somebody is speaking, then asks the phone's offline recognizer what was said in each stretch. The clip's audio never leaves the phone. The words are only as good as the language pack installed on it."
+                    "VIP measures where somebody is speaking, then asks the phone's offline recognizer what was said in each stretch. The clip's audio never leaves the phone. The words are only as good as the language pack installed on it. " +
+                        "The film does not have to be playing: VIP reads its audio track itself, and with the queue it does not even have to be open."
                 } else {
-                    "This phone has no offline recognizer OEA can use, so the words come from an online one and the clip's audio is sent to it. The timing is still measured here, from the sound itself."
+                    "This phone has no offline recognizer OEA can use, so the words come from an online one and the clip's audio is sent to it. The timing is still measured here, from the sound itself. " +
+                        "The film does not have to be playing: VIP reads its audio track itself."
                 }
             )
+            // What this phone can actually do with this language, said before a
+            // three-hour job rather than discovered by it. Filled in a moment later
+            // by the phone's own speech service.
+            val health = panel.status("Checking this phone's recognizer…")
+            // The answer is a sentence or two, and a pack download hint is a third.
+            health.maxLines = 8
+            val askedTag = spoken?.tag?.takeIf { it.isNotBlank() }
+                ?: OeaSubtitleLanguages.deviceDefault()?.tag.orEmpty()
+            OeaSpeechSupport.ask(this, askedTag) { report ->
+                val label = spoken?.english
+                    ?: OeaSubtitleLanguages.deviceDefault()?.english
+                    ?: "the phone's language"
+                health.text = OeaSpeechSupport.summary(report, label)
+                // A pack the phone supports but has not downloaded is one tap away:
+                // Android 13 can start that download for the app, so the sheet offers
+                // to, instead of describing a path through Settings.
+                if (report.permission && report.answered && report.supportedOffline &&
+                    !report.installed && !report.pending
+                ) {
+                    health.text = "${health.text}\nTap here to download the $label pack now."
+                    health.setOnClickListener {
+                        OeaSpeechSupport.downloadPack(this, report.tag) { sent ->
+                            health.text = if (sent) {
+                                "Android is downloading the $label pack. VIP uses it as soon as it is installed."
+                            } else {
+                                "Android would not start the download — install it in Settings → System → Languages → Voice input."
+                            }
+                        }
+                    }
+                }
+            }
             val language = panel.group()
             panel.row(
                 language, R.drawable.oic_mic,
@@ -2342,6 +2422,10 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
             toast("Writing subtitles from the sound needs Android 13 or newer")
             return
         }
+        if (!OeaSpeechSupport.granted(this)) {
+            withMicPermission { startCaption(fromMs, toMs) }
+            return
+        }
         captionJob?.stop()
         val spokenTag = OeaVipStore.captionLanguage(this)?.tag.orEmpty()
         val job = OeaAutoCaption(this, uri, spokenTag)
@@ -2403,6 +2487,10 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
         val entry = current() ?: return
         OeaAutoCaption.blocker(this)?.let { reason ->
             toast(reason)
+            return
+        }
+        if (!OeaSpeechSupport.granted(this)) {
+            withMicPermission { queueCurrent() }
             return
         }
         val language = OeaVipStore.captionLanguage(this)
@@ -2527,6 +2615,10 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
     private fun queueWholeList() {
         OeaAutoCaption.blocker(this)?.let { reason ->
             toast(reason)
+            return
+        }
+        if (!OeaSpeechSupport.granted(this)) {
+            withMicPermission { queueWholeList() }
             return
         }
         val language = OeaVipStore.captionLanguage(this)
@@ -3379,6 +3471,7 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
         private const val REQUEST_SUBTITLE = 4321
         private const val REQUEST_EXPORT_SUBTITLE = 4323
         private const val REQUEST_NOTIFICATIONS = 4322
+        private const val REQUEST_MIC = 4324
 
         /** Big enough for the shade and a lock screen, small enough to be free. */
         private const val ARTWORK_SIZE = 512
