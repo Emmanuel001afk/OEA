@@ -44,21 +44,13 @@ object OeaMatroska {
             } else {
                 raw
             }
-            return body
-                .replace("\\N", "\n")
-                .replace("\\n", "\n")
-                .replace(TAGS, "")
-                .replace("&amp;", "&")
-                .replace("&lt;", "<")
-                .replace("&gt;", ">")
-                .replace("&nbsp;", " ")
-                .trim()
+            // The same cleaner the file reader uses: `{\an8}` styling, `\N` breaks
+            // and `&amp;` entities are handled in one place rather than two.
+            return OeaSubtitles.cleanAss(body)
         }
     }
 
     private class Raw(val ticks: Long, val durationTicks: Long?, val text: String)
-
-    private val TAGS = Regex("""<[^>]*>|\{[^}]*\}""")
 
     private const val ID_SEGMENT = 0x18538067L
     private const val ID_TRACKS = 0x1654AE6BL

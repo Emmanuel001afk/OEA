@@ -648,6 +648,26 @@ jobs:
           grep -Fq 'translate(job, result, target)' "$JOBSVC"
           grep -Fq 'showCaptionTargetSheet' "$PLAYER"
           grep -Fq 'translated = true' "$PLAYER"
+          # ASS/SSA is read for its dialogue: field order from the script's own
+          # Format: line, styling dropped, Comment: lines ignored.
+          grep -Fq 'fun parseAss(text: String)' "$SUBS"
+          grep -Fq 'fun cleanAss(raw: String)' "$SUBS"
+          grep -Fq 'private fun looksAss(text: String)' "$SUBS"
+          SUBMKV=$SRC/OeaMatroska.kt
+          grep -Fq 'OeaSubtitles.cleanAss(body)' "$SUBMKV"
+          grep -Fq '"ass", "ssa"' "$FILES"
+          # A subtitle file is not always UTF-8: the bytes are decoded, not assumed.
+          DECODE=$SRC/OeaTextDecoding.kt
+          grep -Fq 'object OeaTextDecoding' "$DECODE"
+          grep -Fq 'fun decode(bytes: ByteArray): String' "$DECODE"
+          grep -Fq 'CodingErrorAction.REPORT' "$DECODE"
+          grep -Fq 'OeaTextDecoding.decode(bytes)' "$SUBS"
+          grep -Fq 'OeaTextDecoding.decode(file.readBytes())' "$SUBS"
+          # Wide scripts wrap in columns, and a cue gets the time it needs to be read.
+          grep -Fq 'fun columns(text: String): Int' "$CAPTIONS"
+          grep -Fq 'fun pace(cues: List<OeaSubtitles.Cue>' "$CAPTIONS"
+          grep -Fq 'const val CHARS_PER_SECOND = 20' "$CAPTIONS"
+          grep -Fq 'return pace(out' "$CAPTIONS"
           # The world's languages, named honestly, not a shortlist.
           grep -Fq '"pcm"' "$LANGS"
           grep -Fq '"yue"' "$LANGS"

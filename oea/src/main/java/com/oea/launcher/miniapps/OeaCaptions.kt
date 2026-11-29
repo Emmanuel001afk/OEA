@@ -47,6 +47,19 @@ object OeaCaptions {
         return if (spaced.last().isLetterOrDigit()) "$spaced." else spaced
     }
 
+    /**
+     * How fast a line can be read, in columns per second. Twenty is the usual
+     * ceiling for adult audiences (subtitling practice runs 17–21); below it a
+     * cue that is on screen for a second and a half is comfortable.
+     */
+    const val CHARS_PER_SECOND = 20
+
+    /** No cue is held on screen longer than this just to be read. */
+    const val MAX_READING_MS = 7_000L
+
+    /** A short line still needs a moment on screen. */
+    const val MIN_READING_MS = 800L
+
     /** A pause longer than this is a new utterance, not a sentence in progress. */
     const val CONTINUATION_GAP_MS = 400L
 
@@ -114,7 +127,8 @@ object OeaCaptions {
             lastText = text
             joinable = !endsSentence(raw)
         }
-        return out
+        // Timing measured from the audio, then given the room it needs to be read.
+        return pace(out, if (durationMs > 0L) minOf(durationMs, limitMs) else limitMs)
     }
 
     /** True when [raw] stops mid-sentence and the next region opens a new word. */
@@ -131,25 +145,102 @@ object OeaCaptions {
     /** One cue, not a paragraph: at most [LINES] lines of about [LINE_CHARS]. */
     private fun looksLikeOneCue(text: String): Boolean {
         val lines = text.split('\n')
-        return lines.size <= LINES && lines.all { it.length <= LINE_CHARS * 2 }
+        return lines.size <= LINES && lines.all { columns(it) <= LINE_CHARS * 2 }
     }
 
-    /** Breaks one line into at most [LINES] balanced lines of about [maxChars]. */
+    /**
+     * Breaks one line into at most [LINES] balanced lines of about [maxChars]
+     * *columns*.
+     *
+     * Columns rather than characters, because a Chinese, Japanese or Korean
+     * character is drawn twice as wide as a Latin one: a line of 42 ideographs is
+     * twice the line of 42 letters, and wrapping both at 42 would put a wall of
+     * text across a third of the picture. A run with no spaces to break at — which
+     * is what Chinese dialogue is — is broken by width instead.
+     */
     fun wrap(text: String, maxChars: Int = LINE_CHARS): String {
-        val words = text.split(' ').filter { it.isNotEmpty() }
-        if (words.size < 2 || text.length <= maxChars) return text
+        if (columns(text) <= maxChars) return text
         val lines = ArrayList<String>(LINES)
-        var current = StringBuilder()
-        for (word in words) {
-            if (current.isNotEmpty() && current.length + 1 + word.length > maxChars && lines.size < LINES - 1) {
+        val current = StringBuilder()
+        var width = 0
+        fun push() {
+            if (current.isNotEmpty()) {
                 lines.add(current.toString())
-                current = StringBuilder()
+                current.setLength(0)
+                width = 0
             }
-            if (current.isNotEmpty()) current.append(' ')
-            current.append(word)
         }
-        if (current.isNotEmpty()) lines.add(current.toString())
+        text.split(' ').filter { it.isNotEmpty() }.forEach { word ->
+            val wordWidth = columns(word)
+            if (width > 0 && width + 1 + wordWidth > maxChars && lines.size < LINES - 1) push()
+            if (width > 0 && current.isNotEmpty() && current.last() != ' ') {
+                current.append(' ')
+                width++
+            }
+            if (wordWidth > maxChars) {
+                word.forEach { ch ->
+                    val cell = cellWidth(ch)
+                    // At most [LINES] lines: what still does not fit stays on the
+                    // last one, exactly as the word path already does.
+                    if (width + cell > maxChars && lines.size < LINES - 1) push()
+                    current.append(ch)
+                    width += cell
+                }
+            } else {
+                current.append(word)
+                width += wordWidth
+            }
+        }
+        push()
         return lines.joinToString("\n")
+    }
+
+    /**
+     * How wide [text] is drawn, in columns: a Latin letter is one, an ideograph or
+     * a full-width kana is two.
+     */
+    fun columns(text: String): Int {
+        var total = 0
+        for (ch in text) total += cellWidth(ch)
+        return total
+    }
+
+    /** The Unicode East Asian Wide/Fullwidth ranges that subtitles actually use. */
+    private fun cellWidth(ch: Char): Int = when (ch.code) {
+        in 0x1100..0x115F, in 0x2E80..0x303E, in 0x3041..0x33FF,
+        in 0x3400..0x4DBF, in 0x4E00..0x9FFF, in 0xA000..0xA4CF,
+        in 0xAC00..0xD7A3, in 0xF900..0xFAFF, in 0xFE30..0xFE4F,
+        in 0xFF00..0xFF60, in 0xFFE0..0xFFE6 -> 2
+        else -> 1
+    }
+
+    /**
+     * Gives a cue the time a viewer needs to read it.
+     *
+     * The measured region says how long somebody was speaking; it does not say
+     * whether the line can be read that fast. A cue whose text needs longer than
+     * it is on screen is extended into the silence *after* it — never before it,
+     * never over the next cue, never past the end of the film, and never beyond
+     * seven seconds. Nothing is moved: a cue that is already readable is untouched,
+     * and no cue ever gets shorter.
+     */
+    fun pace(cues: List<OeaSubtitles.Cue>, ceilingMs: Long = Long.MAX_VALUE): List<OeaSubtitles.Cue> {
+        if (cues.isEmpty()) return cues
+        return cues.mapIndexed { index, cue ->
+            val needed = readingMs(cue.text)
+            val duration = cue.endMs - cue.startMs
+            if (duration >= needed) return@mapIndexed cue
+            val next = cues.getOrNull(index + 1)?.startMs ?: Long.MAX_VALUE
+            val limit = minOf(cue.startMs + needed, cue.startMs + MAX_READING_MS, ceilingMs, next - 1)
+            if (limit <= cue.endMs) cue else cue.copy(endMs = limit)
+        }
+    }
+
+    /** How long [text] takes to read at a comfortable speed, with a floor. */
+    fun readingMs(text: String): Long {
+        val cells = columns(text.replace("\n", " "))
+        val bySpeed = cells * 1000L / CHARS_PER_SECOND
+        return maxOf(bySpeed, MIN_READING_MS)
     }
 
     /** What a generated track says about itself, for the sheet. */

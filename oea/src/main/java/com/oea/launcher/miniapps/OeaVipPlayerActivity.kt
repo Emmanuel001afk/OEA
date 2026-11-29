@@ -64,8 +64,9 @@ import kotlin.math.roundToInt
  *    "play the rest when this one ends" and repeat-all are real;
  *  * resume — a clip you stopped is reopened at the second you left it, with the
  *    choice to start over;
- *  * subtitles in every language a clip has beside it: `.srt` and `.vtt` found by
- *    name, a language named from the file name (or the script of its words), a
+ *  * subtitles in every language a clip has beside it: `.srt`, `.vtt` and the
+ *    dialogue of `.ass`/`.ssa`, found by name and read in whatever encoding they
+ *    were written in, a language named from the file name (or the script of its words), a
  *    preferred language remembered per clip, a second language under the first,
  *    text size, delay, right-to-left lines and a copy written out as `.srt`;
  *  * speed 0.25×–4×, five aspect modes, three repeat modes, a sleep timer, and the
@@ -1027,8 +1028,9 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
             }
             val loaded = ArrayList<OeaSubtitles.Track>(files.size + 1)
             files.forEach { file ->
-                // A .ass beside the film is not read: its dialogue is styled, and
-                // guessing at it would put the wrong words under the picture.
+                // ASS/SSA is read for its dialogue; the styling is dropped. Fansubs
+                // are almost always ASS, and finding nothing beside a film that has
+                // a perfect subtitle file was its own kind of wrong.
                 runCatching { OeaSubtitles.loadFile(file) }.getOrNull()
                     ?.takeIf { !it.isEmpty }
                     ?.let { track -> if (loaded.none { other -> other.name == track.name }) loaded.add(track) }
@@ -1950,7 +1952,7 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
 
             if (found.isEmpty()) {
                 panel.heading("No subtitles in this clip")
-                panel.note("VIP looks beside the clip and one folder down — Subs, Subtitles, Captions — for .srt and .vtt files named after it, and inside an MKV for tracks muxed into it. One that lives somewhere else can be picked below, and one that does not exist at all can be written from the sound.")
+                panel.note("VIP looks beside the clip and one folder down — Subs, Subtitles, Captions — for .srt, .vtt, .ass and .ssa files named after it, and inside an MKV or MP4 for tracks muxed into it. One that lives somewhere else can be picked below, and one that does not exist at all can be written from the sound.")
             } else {
                 panel.heading(if (found.size == 1) "The file beside this clip" else "${found.size} subtitle files")
                 val list = panel.group()
@@ -2115,7 +2117,7 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
                     }
                 )
             }
-            panel.note("VIP reads .srt and .vtt itself and the text tracks muxed into an MKV, so the size, the delay and which language sits under which are yours. What it cannot find it can write from the soundtrack on Android 13 or newer — timed from the audio, worded by the phone's recognizer — and any track it has can be translated on the device.")
+            panel.note("VIP reads .srt, .vtt and the dialogue of .ass/.ssa itself, plus the text tracks muxed into an MKV or MP4, so the size, the delay and which language sits under which are yours. What it cannot find it can write from the soundtrack on Android 13 or newer — timed from the audio, worded by the phone's recognizer — and any track it has can be translated on the device.")
         }
     }
 

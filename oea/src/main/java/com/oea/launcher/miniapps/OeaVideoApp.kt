@@ -45,7 +45,8 @@ import java.util.Locale
  *  * selection with share, favourite, delete and "add to playlist";
  *  * long-press on a tile, real details from the file's own track table, and
  *    multi-language subtitles: the player is handed the path of every clip, so it
- *    finds each one's `.srt`/`.vtt` files and the language their names announce.
+ *    finds each one's `.srt`/`.vtt`/`.ass`/`.ssa` files and the language their names
+ *    announce.
  */
 object OeaVideoApp {
 

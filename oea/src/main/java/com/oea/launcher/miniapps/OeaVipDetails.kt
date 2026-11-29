@@ -133,7 +133,7 @@ internal object OeaVipDetails {
         kit.row(
             file, R.drawable.oic_subtitles, "Subtitles beside it",
             when {
-                subtitles.isEmpty() -> "none — VIP looks for .srt and .vtt named after the clip, here and in Subs, Subtitles or Captions"
+                subtitles.isEmpty() -> "none — VIP looks for .srt, .vtt, .ass and .ssa named after the clip, here and in Subs, Subtitles or Captions"
                 else -> subtitles.joinToString(" • ") { candidate ->
                     val name = candidate.language?.english ?: candidate.name
                     if (candidate.note.isBlank()) name else "$name, ${candidate.note}"

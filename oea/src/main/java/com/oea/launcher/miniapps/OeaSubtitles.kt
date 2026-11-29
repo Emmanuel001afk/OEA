@@ -10,10 +10,12 @@ import java.util.regex.Pattern
  * Subtitles VIP can actually render, in every language it is handed.
  *
  * The player used to say "detect sidecar .srt … show placeholder". A placeholder
- * in a video player is the worst kind of promise, so this parses the two formats
- * people really have next to their files — SubRip (`.srt`) and WebVTT (`.vtt`) —
- * into cues the player draws, with the inline tags stripped and a timing offset
- * the user can dial in while watching.
+ * in a video player is the worst kind of promise, so this parses the formats
+ * people really have next to their files — SubRip (`.srt`), WebVTT (`.vtt`) and
+ * the `[Events]` dialogue of ASS/SSA scripts, which is what most Asian film
+ * releases ship — into cues the player draws, with the inline tags and ASS styling
+ * stripped and a timing offset the user can dial in while watching. The bytes are
+ * decoded (`OeaTextDecoding`), because not every file is UTF-8.
  *
  * It is also where a track learns what language it is: from its file name when
  * that says so ([OeaSubtitleFiles.languageIn]), from the words themselves when it
@@ -91,24 +93,29 @@ object OeaSubtitles {
     fun load(context: Context, uri: Uri, name: String): Track? = runCatching {
         val file = if (uri.scheme == "file") uri.path?.let(::File)?.takeIf { it.isFile } else null
         val stream = if (file != null) file.inputStream() else context.contentResolver.openInputStream(uri)
-        val text = stream?.bufferedReader()?.use { it.readText() } ?: return@runCatching null
-        parse(name, text)?.copy(origin = uri.toString())
+        val bytes = stream?.use { it.readBytes() } ?: return@runCatching null
+        // The bytes are decoded, not assumed to be UTF-8: a Windows-1251 file read
+        // as UTF-8 is a whole film of `Ïðèâåò`.
+        parse(name, OeaTextDecoding.decode(bytes))?.copy(origin = uri.toString())
     }.getOrNull()
 
     fun loadFile(file: File): Track? = try {
         // A file that cannot be read is simply no subtitles, the same quiet answer
         // [load] gives, because VIP asks about this one in passing and a dialog in the
         // middle of a film would be worse than none at all.
-        parse(file.name, file.readText())?.copy(origin = Uri.fromFile(file).toString())
+        parse(file.name, OeaTextDecoding.decode(file.readBytes()))?.copy(origin = Uri.fromFile(file).toString())
     } catch (error: Throwable) {
         null
     }
 
     /**
-     * Parses SRT/VTT (and only strips the tags SSA/ASS would need, refusing those
-     * two formats outright), naming the language from [language] when a caller
-     * already knows it, from the file name otherwise, and from the script of the
-     * text as a last resort.
+     * Parses a subtitle file: SRT, WebVTT, or the `[Events]` dialogue of an
+     * ASS/SSA script (whose styling is dropped and whose words are kept).
+     *
+     * The language is taken from [language] when a caller already knows it, from
+     * the file name otherwise, and from the script of the text as a last resort.
+     * The format is decided by the name first and by the content when the name
+     * cannot say — a fansub renamed to `.srt` is still an ASS script.
      */
     fun parse(
         name: String,
@@ -122,13 +129,13 @@ object OeaSubtitles {
         // The cue list and the track have to be built in one place: the old shape put
         // `?.let` on the last branch only, so a WebVTT file returned a bare cue list
         // and the caller never saw a track at all.
-        val cues = if (name.lowercase(Locale.getDefault()).endsWith(".vtt") || normalised.startsWith("WEBVTT")) {
-            parseVtt(normalised)
-        } else if (name.lowercase(Locale.getDefault()).endsWith(".ass") || name.lowercase(Locale.getDefault()).endsWith(".ssa")) {
-            // VIP says plainly that styled ASS is not supported, rather than guessing.
-            null
-        } else {
-            parseSrt(normalised)
+        val lower = name.lowercase(Locale.getDefault())
+        val cues = when {
+            lower.endsWith(".vtt") || normalised.startsWith("WEBVTT") -> parseVtt(normalised)
+            // ASS/SSA: the styling is dropped, the dialogue is kept. Its timings are
+            // in the file's own `[Events]` table, so nothing here is guessed either.
+            lower.endsWith(".ass") || lower.endsWith(".ssa") || looksAss(normalised) -> parseAss(normalised)
+            else -> parseSrt(normalised)
         } ?: return null
         if (cues.isEmpty()) return null
         val named = language
@@ -142,6 +149,9 @@ object OeaSubtitles {
             sdh = OeaSubtitleFiles.sdhIn(name)
         )
     }
+
+    /** ASS's own dialogue fields, used until the script's `Format:` line says otherwise. */
+    private val ASS_FIELDS = listOf("layer", "start", "end", "style", "name", "marginl", "marginr", "marginv", "effect", "text")
 
     private fun parseSrt(text: String): List<Cue> {
         val cues = ArrayList<Cue>(256)
@@ -182,6 +192,115 @@ object OeaSubtitles {
         }
         return cues.sortedBy { it.startMs }
     }
+
+    /**
+     * True when the text is an ASS/SSA script rather than a SubRip file.
+     *
+     * A file named `.txt` or `.srt` that is really an ASS script exists in the
+     * wild, and the two formats have nothing in common, so the content decides
+     * when the name cannot.
+     */
+    private fun looksAss(text: String): Boolean {
+        val head = text.take(2_000)
+        return head.contains("[Script Info]", ignoreCase = true) || head.contains("[Events]", ignoreCase = true)
+    }
+
+    /**
+     * Reads the dialogue out of an ASS or SSA script.
+     *
+     * The styling is dropped and the words are kept: `{\an8}` and
+     * `{\pos(320,240)}` say where a line is drawn and are not dialogue, `\N` is
+     * the format's own line break, and `&amp;` is a character entity. What is
+     * *not* dropped is anything the reader would miss — a line with styling on
+     * half of it keeps all of its words.
+     *
+     * Fields are taken from the script's own `Format:` line rather than assumed,
+     * because SSA's field order differs from ASS's and scripts in the wild add
+     * columns of their own.
+     */
+    fun parseAss(text: String): List<Cue> {
+        val cues = ArrayList<Cue>(256)
+        var inEvents = false
+        var fields: List<String> = ASS_FIELDS
+        text.lineSequence().forEach { rawLine ->
+            val line = rawLine.trim()
+            if (line.startsWith("[")) {
+                inEvents = line.equals("[Events]", ignoreCase = true)
+                if (inEvents) fields = ASS_FIELDS
+                return@forEach
+            }
+            if (!inEvents || line.isEmpty()) return@forEach
+            if (line.startsWith("Format:", ignoreCase = true)) {
+                val declared = line.substringAfter(':').split(',').map { it.trim().lowercase(Locale.ROOT) }
+                if (declared.contains("start") && declared.contains("text")) fields = declared
+                return@forEach
+            }
+            if (!line.startsWith("Dialogue:", ignoreCase = true)) return@forEach
+            val parts = splitFields(line.substringAfter(':'), fields.size)
+            val startIndex = fields.indexOf("start")
+            val endIndex = fields.indexOf("end")
+            val textIndex = fields.indexOf("text")
+            if (startIndex < 0 || endIndex < 0 || textIndex < 0) return@forEach
+            val start = assTime(parts.getOrNull(startIndex)) ?: return@forEach
+            val end = assTime(parts.getOrNull(endIndex)) ?: return@forEach
+            if (end <= start) return@forEach
+            val spoken = cleanAss(parts.getOrNull(textIndex).orEmpty())
+            if (spoken.isBlank()) return@forEach
+            cues.add(Cue(start, end, spoken))
+        }
+        return cues.sortedBy { it.startMs }
+    }
+
+    /**
+     * One ASS dialogue line split into its fields.
+     *
+     * The text field is last and may itself contain commas, so the split is
+     * limited to the number of fields the script declared; a script that puts
+     * text in the middle is split plainly and trusted to have no commas there.
+     */
+    private fun splitFields(body: String, count: Int): List<String> {
+        val pieces = body.split(",", limit = count)
+        if (pieces.size >= count) return pieces.map { it.trim() }
+        return body.split(",").map { it.trim() }
+    }
+
+    /** `0:00:01.00` — hours, minutes, seconds and centiseconds — as milliseconds. */
+    private fun assTime(raw: String?): Long? {
+        val value = raw?.trim().orEmpty()
+        if (value.isEmpty()) return null
+        val parts = value.split(':')
+        if (parts.size < 3) return null
+        val hours = parts[0].trim().toLongOrNull() ?: return null
+        val minutes = parts[1].trim().toLongOrNull() ?: return null
+        val seconds = parts[2].trim().replace(',', '.')
+        val whole = seconds.substringBefore('.').toLongOrNull() ?: return null
+        val fractionText = seconds.substringAfter('.', "").filter { it.isDigit() }
+        // Centiseconds in ASS, but a writer that used milliseconds is read too.
+        val fraction = when (fractionText.length) {
+            0 -> 0L
+            1 -> fractionText.toLong() * 100L
+            2 -> fractionText.toLong() * 10L
+            else -> fractionText.take(3).padEnd(3, '0').toLong()
+        }
+        return hours * 3_600_000L + minutes * 60_000L + whole * 1_000L + fraction
+    }
+
+    /**
+     * The words of one ASS/SSA dialogue field, with its markup removed.
+     *
+     * Shared with the Matroska reader, which finds the same kind of field inside a
+     * film's own subtitle track and has to clean it the same way.
+     */
+    fun cleanAss(raw: String): String = raw
+        .replace("\\N", "\n")
+        .replace("\\n", "\n")
+        .replace("\\h", " ")
+        .let { TAGS.matcher(it).replaceAll("") }
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .trim()
 
     private fun parseSpan(line: String): Pair<Long, Long>? {
         val times = ArrayList<Long>(2)
