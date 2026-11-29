@@ -1,6 +1,7 @@
 package com.oea.launcher.miniapps
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -88,6 +89,61 @@ class OeaCaptionsTest {
     @Test fun aCueMeasuredBeforeTheFilmStartsIsClampedToZero() {
         val cues = OeaCaptions.cues(listOf(region(-140, 900)), listOf("opening line"), 60_000)
         assertEquals(0L, cues[0].startMs)
+    }
+
+    @Test fun aSentenceTheRecogniserStoppedHalfwayIsOneCueNotTwo() {
+        // Two regions, because the recognizer paused for breath; no closing
+        // punctuation on the first, so it is the same sentence continuing.
+        val cues = OeaCaptions.cues(
+            listOf(region(1_000, 2_000), region(2_120, 3_200)),
+            listOf("the man who", "walks in"),
+            60_000
+        )
+        assertEquals(1, cues.size)
+        assertEquals("The man who walks in.", cues[0].text)
+        assertEquals(1_000L, cues[0].startMs)
+        assertEquals(3_200L, cues[0].endMs)
+    }
+
+    @Test fun aFinishedSentenceIsNotGluedToTheNextOne() {
+        val cues = OeaCaptions.cues(
+            listOf(region(1_000, 2_000), region(2_120, 3_200)),
+            listOf("Nobody tells me anything.", "Goodbye."),
+            60_000
+        )
+        assertEquals(2, cues.size)
+        assertEquals("Nobody tells me anything.", cues[0].text)
+    }
+
+    @Test fun aLongPauseSplitsEvenWithoutPunctuation() {
+        val cues = OeaCaptions.cues(
+            listOf(region(1_000, 2_000), region(3_400, 4_200)),
+            listOf("the man who", "walks in"),
+            60_000
+        )
+        assertEquals(2, cues.size)
+    }
+
+    @Test fun aQuestionMarkClosesTheSentenceWithoutADot() {
+        assertTrue(OeaCaptions.endsSentence("Where were you?"))
+        assertTrue(OeaCaptions.endsSentence("Right."))
+        assertTrue(OeaCaptions.endsSentence("Stop!"))
+        assertTrue(OeaCaptions.endsSentence("Really…"))
+        assertTrue(OeaCaptions.endsSentence("谁说？"))
+        assertFalse(OeaCaptions.endsSentence("谁说"))
+        assertFalse(OeaCaptions.endsSentence("the man who"))
+        assertFalse(OeaCaptions.endsSentence("and then"))
+    }
+
+    @Test fun twoJoinedRegionsStillBecomeOneReadableCue() {
+        val first = "I have been waiting for you since the day the boats came in"
+        val cues = OeaCaptions.cues(
+            listOf(region(0, 3_000), region(3_050, 4_000)),
+            listOf(first, "and nobody told me why"),
+            60_000
+        )
+        assertEquals(1, cues.size)
+        assertTrue(cues[0].text, cues[0].text.split("\n").size <= OeaCaptions.LINES)
     }
 
     @Test fun theCuesSayWhoWroteThemAndWhetherTheAudioLeftThePhone() {

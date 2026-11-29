@@ -886,6 +886,20 @@
             android:name="com.oea.launcher.miniapps.OeaVipAudioService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
+        <!-- Writing subtitles from a film's sound: a whole queue of films is
+             transcribed with the player closed, so the work has to outlive the
+             activity that started it and show its progress in the shade. It is
+             a data-sync shaped job (reading files on-device, no network unless
+             the phone's recognizer is the online one), which Android 14+ asks
+             to be declared honestly. -->
+        <service
+            android:name="com.oea.launcher.miniapps.OeaCaptionService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Transcribing the sound of the user's own video files into subtitle cues on this device." />
+        </service>
 
         <service
             android:name="com.oea.launcher.gameboost.OeaGameCaptureService"

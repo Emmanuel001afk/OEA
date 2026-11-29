@@ -591,7 +591,7 @@ jobs:
           # One session per measured region, fed through a pipe: never a microphone.
           grep -Fq 'RecognizerIntent.EXTRA_AUDIO_SOURCE' "$CAPTION"
           grep -Fq 'EXTRA_AUDIO_SOURCE_SAMPLING_RATE, OeaAudio.CAPTION_RATE' "$CAPTION"
-          grep -Fq 'createOnDeviceSpeechRecognizer(activity)' "$CAPTION"
+          grep -Fq 'createOnDeviceSpeechRecognizer(context)' "$CAPTION"
           grep -Fq 'detector.push(pcm)' "$CAPTION"
           grep -Fq 'OeaSpeechRegions.Detector(OeaAudio.CAPTION_RATE)' "$CAPTION"
           grep -Fq 'OeaCaptions.cues(regions, told, clipMs' "$CAPTION"
@@ -599,9 +599,46 @@ jobs:
           ! grep -Fq 'AudioRecord(' "$CAPTION"
           # It refuses below Android 13 instead of recording the microphone.
           grep -Fq 'Build.VERSION_CODES.TIRAMISU' "$CAPTION"
-          # The run lives and dies with the player.
+          # The run takes a Context, so the player and the background queue share
+          # one code path instead of two that drift apart.
+          grep -Fq 'private val context: Context' "$CAPTION"
+          ! grep -Fq 'private val activity: Activity' "$CAPTION"
           grep -Fq 'captionJob?.stop()' "$PLAYER"
           grep -Fq 'OeaAutoCaption(this, uri' "$PLAYER"
+          # One recognizer for a whole film: making one per region was most of the
+          # wall clock, and a busy error was a cue that silently disappeared.
+          grep -Fq 'class OeaCaptionEngine' "$CAPTION"
+          grep -Fq 'run.forget()' "$CAPTION"
+          # An empty region is asked once more — bounded, so a quiet soundtrack
+          # cannot turn the retry into a second pass over the film.
+          grep -Fq 'private const val MAX_RETRIES' "$CAPTION"
+          grep -Fq 'private const val MIN_RETRY_MS' "$CAPTION"
+          # A sentence the recognizer paused inside is one cue, not two.
+          grep -Fq 'const val CONTINUATION_GAP_MS' "$CAPTIONS"
+          grep -Fq 'fun endsSentence(raw: String)' "$CAPTIONS"
+          # Transcribing ahead of watching: a persisted queue and a foreground
+          # service, so a film is written with the player closed.
+          QUEUE=$SRC/OeaCaptionQueue.kt
+          JOBSVC=$SRC/OeaCaptionService.kt
+          grep -Fq 'object OeaCaptionQueue' "$QUEUE"
+          grep -Fq 'fun nextOf(jobs: List<Job>): Job?' "$QUEUE"
+          grep -Fq 'fun key(uri: String, path: String?): String' "$QUEUE"
+          grep -Fq 'fun store(context: Context, key: String' "$QUEUE"
+          grep -Fq 'class OeaCaptionService : Service()' "$JOBSVC"
+          grep -Fq 'OeaCaptionQueue.next(this)' "$JOBSVC"
+          grep -Fq 'OeaCaptionQueue.recover(this)' "$JOBSVC"
+          grep -Fq 'startForeground(NOTIFICATION_ID' "$JOBSVC"
+          grep -Fq 'foregroundServiceType="specialUse"' oea/src/main/AndroidManifest.xml
+          grep -Fq 'com.oea.launcher.miniapps.OeaCaptionService' oea/src/main/AndroidManifest.xml
+          grep -Fq 'OeaCaptionService.start(this)' "$PLAYER"
+          grep -Fq 'OeaCaptionService.start(host)' "$VIDEO"
+          # A finished film is found again by its key: no second transcription.
+          grep -Fq 'OeaCaptionQueue.tracks(app' "$PLAYER"
+          grep -Fq 'OeaCaptionQueue.key(entry.uri, clip?.absolutePath)' "$PLAYER"
+          # The world's languages, named honestly, not a shortlist.
+          grep -Fq '"pcm"' "$LANGS"
+          grep -Fq '"yue"' "$LANGS"
+          grep -Fq '"ceb"' "$LANGS"
           # MKV tracks muxed into the film are read from the container itself.
           MKV=$SRC/OeaMatroska.kt
           grep -Fq 'object OeaMatroska' "$MKV"

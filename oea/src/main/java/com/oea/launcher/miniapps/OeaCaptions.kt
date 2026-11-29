@@ -47,12 +47,29 @@ object OeaCaptions {
         return if (spaced.last().isLetterOrDigit()) "$spaced." else spaced
     }
 
+    /** A pause longer than this is a new utterance, not a sentence in progress. */
+    const val CONTINUATION_GAP_MS = 400L
+
+    /** What a recognizer leaves at the end of a sentence it is sure about. */
+    private val SENTENCE_END = charArrayOf(
+        '.', '!', '?', '…', ':', ';', '"', '\'', ')', ']', '”', '’',
+        '。', '！', '？', '；', '：'
+    )
+
     /**
      * Cues from measured regions and the words found in each.
      *
      * A region the recognizer heard nothing in is skipped rather than shown as
      * an empty cue, and the neighbours of a skipped region are not stretched
      * over it: silence on screen during silence in the film is correct.
+     *
+     * Regions are one *utterance* each, which is not the same thing as one
+     * sentence. A recognizer that stops at a breath leaves "the man who" and
+     * "walks in" as two regions, and two cues split mid-sentence read as two
+     * mistakes rather than one line. When the recognizer gave no closing
+     * punctuation and the next region follows within [CONTINUATION_GAP_MS],
+     * the two are joined into one cue that ends where the speech ends — the
+     * timing still comes from the measured audio, nothing is invented.
      */
     fun cues(
         regions: List<OeaSpeechRegions.Region>,
@@ -61,10 +78,13 @@ object OeaCaptions {
         limitMs: Long = Long.MAX_VALUE
     ): List<OeaSubtitles.Cue> {
         val out = ArrayList<OeaSubtitles.Cue>(regions.size)
-        var previous = ""
+        var lastRaw = ""
+        var lastText = ""
+        var joinable = false
         regions.forEachIndexed { index, region ->
-            val text = tidy(told.getOrNull(index))
-            if (text.isEmpty() || text == previous) return@forEachIndexed
+            val raw = told.getOrNull(index)?.replace('\u00A0', ' ')?.trim().orEmpty()
+            val text = tidy(raw)
+            if (text.isEmpty() || text == lastText) return@forEachIndexed
             val start = region.startMs.coerceAtLeast(0L)
             // The film's end is a ceiling, not a suggestion: a cue that starts
             // 500 ms before the credits must stop at the credits.
@@ -72,10 +92,46 @@ object OeaCaptions {
             val end = minOf(region.endMs, ceiling)
                 .coerceAtLeast(minOf(start + 600L, ceiling))
             if (end - start < 300L) return@forEachIndexed
-            out.add(OeaSubtitles.Cue(start, end, wrap(text, LINE_CHARS)))
-            previous = text
+
+            val previous = out.lastOrNull()
+            if (joinable && previous != null && start - previous.endMs <= CONTINUATION_GAP_MS &&
+                continues(lastRaw, raw)
+            ) {
+                val mergedRaw = "$lastRaw $raw"
+                val mergedText = tidy(mergedRaw)
+                val merged = wrap(mergedText)
+                if (looksLikeOneCue(merged)) {
+                    out[out.lastIndex] = previous.copy(endMs = end, text = merged)
+                    lastRaw = mergedRaw
+                    lastText = mergedText
+                    joinable = !endsSentence(mergedRaw)
+                    return@forEachIndexed
+                }
+            }
+
+            out.add(OeaSubtitles.Cue(start, end, wrap(text)))
+            lastRaw = raw
+            lastText = text
+            joinable = !endsSentence(raw)
         }
         return out
+    }
+
+    /** True when [raw] stops mid-sentence and the next region opens a new word. */
+    private fun continues(lastRaw: String, raw: String): Boolean =
+        lastRaw.isNotBlank() && raw.isNotBlank() && raw.first().isLetterOrDigit()
+
+    /** True when the recognizer itself closed the sentence. */
+    fun endsSentence(raw: String): Boolean {
+        val trimmed = raw.trimEnd()
+        if (trimmed.isEmpty()) return true
+        return SENTENCE_END.contains(trimmed.last())
+    }
+
+    /** One cue, not a paragraph: at most [LINES] lines of about [LINE_CHARS]. */
+    private fun looksLikeOneCue(text: String): Boolean {
+        val lines = text.split('\n')
+        return lines.size <= LINES && lines.all { it.length <= LINE_CHARS * 2 }
     }
 
     /** Breaks one line into at most [LINES] balanced lines of about [maxChars]. */

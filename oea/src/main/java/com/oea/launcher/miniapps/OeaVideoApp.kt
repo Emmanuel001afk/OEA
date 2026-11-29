@@ -704,6 +704,17 @@ internal class VipScreen(val host: Activity, val palette: OeaPalette) {
                     if (OeaVipStore.playlists(host).isEmpty()) "Make your first playlist" else "${OeaVipStore.playlists(host).size} to choose from") {
                     addToPlaylist(item)
                 },
+                OeaAppKit.Action(
+                    R.drawable.oic_schedule,
+                    if (OeaCaptionQueue.queued(host, captionKeyOf(item))) "In the subtitle queue" else "Write subtitles for later",
+                    if (OeaCaptionQueue.queued(host, captionKeyOf(item))) {
+                        OeaCaptionQueue.job(host, captionKeyOf(item))?.let { OeaCaptionQueue.progressText(it) }
+                    } else {
+                        "In the background, so watching it is never delayed"
+                    }
+                ) {
+                    queueCaptions(listOf(item))
+                },
                 OeaAppKit.Action(R.drawable.oic_info, "Codec and file details", "Read from the file, not guessed") {
                     OeaVipDetails.sheet(host, palette, item)
                 },
@@ -719,6 +730,36 @@ internal class VipScreen(val host: Activity, val palette: OeaPalette) {
                     }
                 }
             )
+        )
+    }
+
+    /** The identity a queued clip is remembered by — the path when there is one. */
+    private fun captionKeyOf(item: Item): String =
+        OeaCaptionQueue.key(OeaMediaLibrary.externalUri(host, item)?.toString() ?: item.uri, item.localPath)
+
+    /**
+     * Puts clips in the subtitle queue and starts the service.
+     *
+     * The queue is what makes a film "already transcribed" when it is opened: it
+     * runs with the player closed, one film at a time, and leaves the transcript
+     * where the player looks for it.
+     */
+    private fun queueCaptions(items: List<Item>) {
+        if (items.isEmpty()) return
+        val language = OeaVipStore.captionLanguageTag(host)
+        var added = 0
+        items.forEach { item ->
+            val uri = OeaMediaLibrary.externalUri(host, item)?.toString() ?: item.uri
+            if (OeaCaptionQueue.enqueue(host, uri, item.name, item.localPath, language)) added++
+        }
+        if (added == 0) {
+            snack.show("Already in the subtitle queue")
+            return
+        }
+        OeaCaptionService.start(host)
+        snack.show(
+            if (added == 1) "Writing ${items.first().name} in the background"
+            else "Writing $added films in the background"
         )
     }
 
@@ -1026,6 +1067,11 @@ internal class VipScreen(val host: Activity, val palette: OeaPalette) {
                     },
                     OeaAppKit.Action(R.drawable.oic_view_list, "Open folder") {
                         openAlbum(data.name)
+                    },
+                    OeaAppKit.Action(R.drawable.oic_schedule, "Write subtitles for this folder",
+                        "Every film in it, in the background") {
+                        val items = snapshot?.inAlbum(data.name, Kind.VIDEO).orEmpty()
+                        if (items.isEmpty()) snack.show("That folder has no films in it") else queueCaptions(items)
                     }
                 ))
                 true
