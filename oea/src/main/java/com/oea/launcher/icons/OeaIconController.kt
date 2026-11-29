@@ -142,9 +142,17 @@ class OeaIconController(private val context: Context) {
         // the work and everyone else waits for the same result. Without this, a
         // launcher rebuilding Home while the drawer is open would resolve the same
         // icon once per tile, and a dropped duplicate would leave a tile blank.
-        val waiting = java.util.Collections.synchronizedList(mutableListOf<(Drawable) -> Unit>())
+        // The list is seeded with THIS caller's callback before it is published:
+        // the owner of the load has to be on its own wait list, or the first tile
+        // to ask for each icon — every tile on a cold Home — would never be
+        // answered and would keep the placeholder while only later joiners
+        // received the real icon. Seeding (rather than appending after the race)
+        // registers the owner atomically with the list becoming visible.
+        val waiting = java.util.Collections.synchronizedList(mutableListOf(onReady))
         val alreadyLoading = pending.putIfAbsent(key, waiting)
         if (alreadyLoading != null) {
+            // Lost the race: our seeded list was never published, so the callback
+            // is registered exactly once, on the load that is already running.
             alreadyLoading += onReady
             return
         }
