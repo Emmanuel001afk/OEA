@@ -756,6 +756,16 @@ internal class VipScreen(val host: Activity, val palette: OeaPalette) {
             snack.show(reason)
             return
         }
+        // The recognizer will not run without the microphone permission even though
+        // VIP hands it the film's own audio, so it is asked for here rather than
+        // discovered by a failed job an hour from now.
+        if (!OeaSpeechSupport.granted(host)) {
+            runCatching {
+                host.requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), 2202)
+            }.onFailure { snack.show("Android would not open the permission dialog", OeaKit.Tone.WARNING) }
+            snack.show("Allow the microphone permission the recognizer asks for, then tap again — nothing is recorded from the room")
+            return
+        }
         // The *resolved* tag, not the raw setting: the player queues the same film
         // under the resolved one, and a job whose language is written two ways can
         // never find the checkpoints the other one wrote.
