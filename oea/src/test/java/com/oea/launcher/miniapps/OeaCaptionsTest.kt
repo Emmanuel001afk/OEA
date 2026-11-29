@@ -190,6 +190,26 @@ class OeaCaptionsTest {
         assertTrue(OeaCaptions.pace(listOf(late)).single().endMs <= OeaCaptions.MAX_READING_MS)
     }
 
+    @Test fun aCheckpointIsWrittenWithoutTheReadingSpeedPassSoItCanBeResumed() {
+        val unpaced = OeaCaptions.cues(
+            listOf(region(0, 1_000)),
+            listOf("This line is far too long to read in one second"),
+            60_000,
+            pacing = false
+        )
+        // Measured only: a resumed run carries on from this time, and a cue that had
+        // been extended here would have been extended twice by the finished track.
+        assertEquals(1_000L, unpaced.single().endMs)
+        // The finished track still gives the cue the room it needs.
+        val paced = OeaCaptions.cues(
+            listOf(region(0, 1_000)),
+            listOf("This line is far too long to read in one second"),
+            60_000
+        )
+        // 48 columns (tidy keeps the full stop) is 2.4 seconds at 20 a second.
+        assertEquals(2_400L, paced.single().endMs)
+    }
+
     @Test fun readingTimeFollowsTheTwentyColumnCeiling() {
         // 40 columns is two seconds at 20 columns a second.
         assertEquals(2_000L, OeaCaptions.readingMs("a".repeat(40)))

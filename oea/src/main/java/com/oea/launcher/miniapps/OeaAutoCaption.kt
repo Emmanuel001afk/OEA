@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.ParcelFileDescriptor
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
@@ -92,6 +93,16 @@ class OeaAutoCaption(
     private var progressSink: ((Progress) -> Unit)? = null
     private var doneSink: ((Outcome) -> Unit)? = null
 
+    /**
+     * Where the cues written so far are handed every [CHECKPOINT_EVERY] regions.
+     *
+     * This is what makes stopping safe. A three-hour film used to be all or
+     * nothing: stop at 80% and the next attempt started at the beginning. Now the
+     * cues up to the last checkpoint are kept, the queue says how many, and the
+     * next run carries on from the end of them.
+     */
+    private var checkpointSink: ((List<OeaSubtitles.Cue>) -> Unit)? = null
+
     /** True while a run is live, so the player can offer "Stop" instead of "Start". */
     val running: Boolean get() = worker?.isAlive == true && !stopped.get()
 
@@ -105,12 +116,14 @@ class OeaAutoCaption(
         fromMs: Long = 0L,
         toMs: Long = Long.MAX_VALUE,
         onProgress: (Progress) -> Unit,
-        onDone: (Outcome) -> Unit
+        onDone: (Outcome) -> Unit,
+        onCheckpoint: (List<OeaSubtitles.Cue>) -> Unit = {}
     ) {
         if (running) return
         stopped.set(false)
         progressSink = onProgress
         doneSink = onDone
+        checkpointSink = onCheckpoint
         val thread = Thread({ run(fromMs, toMs) }, "OeaVipCaption")
         thread.isDaemon = true
         worker = thread
@@ -142,27 +155,41 @@ class OeaAutoCaption(
         val temp = File(context.cacheDir, "vip-caption-${System.nanoTime()}.pcm")
         audio.set(temp)
         try {
+            val spanStart = fromMs.coerceAtLeast(0L)
             report(Progress(0, 0, 0, "Listening to the sound", 0.02f))
             val detector = OeaSpeechRegions.Detector(OeaAudio.CAPTION_RATE)
-            val bytes = decode { pcm -> detector.push(pcm) }
+            // Only the part of the soundtrack this run was asked for is decoded.
+            // A twenty-minute slice of a three-hour film used to be three hours of
+            // decoding for twenty minutes of work, and a resumed run is a slice.
+            val bytes = decode(spanStart, toMs) { pcm -> detector.push(pcm) }
             if (stopped.get()) {
                 finish(Outcome.Cancelled)
+                return
+            }
+            if (bytes < 0L) {
+                finish(Outcome.Failed("Reading could not start at that point in the clip."))
                 return
             }
             if (bytes <= 0L) {
                 finish(Outcome.Failed("This clip has no sound to read."))
                 return
             }
-            val clipMs = bytes * 1000L / OeaAudio.CAPTION_BYTES_PER_SECOND
+            // The audio this run actually holds, in clip time: the span it decoded.
+            val clipMs = spanStart + bytes * 1000L / OeaAudio.CAPTION_BYTES_PER_SECOND
+            val ceiling = minOf(toMs, clipMs)
+            // Regions are measured from the start of the decoded span and are
+            // moved onto the clip's own clock here, once, so everything below —
+            // cues, the player, a resumed run — speaks in clip milliseconds.
             val regions = detector.finish()
-                .filter { it.overlaps(fromMs, minOf(toMs, clipMs)) }
+                .map { OeaSpeechRegions.Region(it.startMs + spanStart, it.endMs + spanStart) }
+                .filter { it.overlaps(spanStart, ceiling) }
                 .take(MAX_REGIONS)
             if (regions.isEmpty()) {
                 finish(Outcome.Failed("No speech was found in that part of the clip."))
                 return
             }
             var onDevice = SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
-            var told = transcribe(regions, temp, onDevice)
+            var told = transcribe(regions, temp, spanStart, onDevice, ceiling)
             var heard = told.count { !it.isNullOrBlank() }
             if (stopped.get()) {
                 finish(Outcome.Cancelled)
@@ -188,14 +215,14 @@ class OeaAutoCaption(
                         0.01f
                     )
                 )
-                told = transcribe(regions, temp, false)
+                told = transcribe(regions, temp, spanStart, false, ceiling)
                 heard = told.count { !it.isNullOrBlank() }
                 if (stopped.get()) {
                     finish(Outcome.Cancelled)
                     return
                 }
             }
-            val cues = OeaCaptions.cues(regions, told, clipMs, minOf(toMs, clipMs))
+            val cues = OeaCaptions.cues(regions, told, clipMs, ceiling)
             if (cues.isEmpty()) {
                 finish(
                     Outcome.Failed(
@@ -236,7 +263,9 @@ class OeaAutoCaption(
     private fun transcribe(
         regions: List<OeaSpeechRegions.Region>,
         audioFile: File,
-        onDevice: Boolean
+        spanStart: Long,
+        onDevice: Boolean,
+        ceilingMs: Long
     ): List<String?> {
         val out = ArrayList<String?>(regions.size)
         var retries = 0
@@ -246,8 +275,17 @@ class OeaAutoCaption(
             RandomAccessFile(audioFile, "r").use { reader ->
                 regions.forEachIndexed { index, region ->
                     if (stopped.get()) return@forEachIndexed
-                    val from = region.startMs * OeaAudio.CAPTION_BYTES_PER_SECOND / 1000L
-                    val to = region.endMs * OeaAudio.CAPTION_BYTES_PER_SECOND / 1000L
+                    // A phone that has been at this for an hour throttles, and a
+                    // throttled recognizer starts dropping sessions. The run parks
+                    // itself until the phone cools instead of filling the film
+                    // with holes; nothing here is lost, the region is still ahead.
+                    waitForCooling(index, regions.size)
+                    if (stopped.get()) return@forEachIndexed
+                    // The file starts where the span started, so a region's own
+                    // clip time is moved back onto the file's clock.
+                    val offset = (region.startMs - spanStart).coerceAtLeast(0L)
+                    val from = offset * OeaAudio.CAPTION_BYTES_PER_SECOND / 1000L
+                    val to = (region.endMs - spanStart) * OeaAudio.CAPTION_BYTES_PER_SECOND / 1000L
                     val available = (reader.length() - from).coerceAtLeast(0L)
                     val length = minOf(to - from, available, MAX_BYTES_PER_REGION).toInt()
                     if (length < 2) {
@@ -283,12 +321,70 @@ class OeaAutoCaption(
                             (index + 1).toFloat() / regions.size
                         )
                     )
+                    // Every so often the cues so far are handed over, so that a
+                    // stop, a crash or a flat battery costs the last minute of work
+                    // rather than the whole film.
+                    if ((index + 1) % CHECKPOINT_EVERY == 0) {
+                        checkpoint(regions, out, ceilingMs)
+                    }
                 }
             }
         } finally {
             run.close()
         }
         return out
+    }
+
+    /**
+     * Hands the cues written so far to whoever asked for them.
+     *
+     * They are built by the same code the finished track is built by, only
+     * without the reading-speed pass — so a resumed run continues from measured
+     * times, and pacing is applied once at the end instead of twice.
+     */
+    private fun checkpoint(regions: List<OeaSpeechRegions.Region>, told: List<String?>, ceilingMs: Long) {
+        val sink = checkpointSink ?: return
+        if (told.isEmpty()) return
+        val cues = OeaCaptions.cues(regions, told, ceilingMs, ceilingMs, pacing = false)
+        if (cues.isEmpty()) return
+        runCatching { sink(cues) }
+    }
+
+    /**
+     * Waits while the phone is too hot, up to [MAX_HEAT_PAUSE_MS].
+     *
+     * The cap matters: a phone in a hot car may never cool, and a queue that
+     * waits for ever is a queue that never finishes. Past it the run continues and
+     * says so, which is worse than a cool phone and better than a stall.
+     */
+    private fun waitForCooling(index: Int, total: Int) {
+        if (!tooHot()) return
+        val since = System.currentTimeMillis()
+        var announced = false
+        while (!stopped.get() && tooHot() && System.currentTimeMillis() - since < MAX_HEAT_PAUSE_MS) {
+            if (!announced) {
+                announced = true
+                report(
+                    Progress(
+                        index,
+                        total,
+                        0,
+                        "Paused — the phone is hot; it carries on when it cools",
+                        if (total > 0) index.toFloat() / total else 0f
+                    )
+                )
+            }
+            runCatching { Thread.sleep(HEAT_POLL_MS) }
+        }
+    }
+
+    /** True when Android says this phone is throttling. */
+    private fun tooHot(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
+        val status = runCatching {
+            (context.getSystemService(Context.POWER_SERVICE) as PowerManager).currentThermalStatus
+        }.getOrDefault(0)
+        return OeaCaptionGuard.shouldPauseForHeat(status)
     }
 
     /** Runs one session and blocks the worker until it answers or gives up. */
@@ -323,9 +419,20 @@ class OeaAutoCaption(
      * rest of the run measures against — not the length of the container, which
      * can be a few frames longer than its sound.
      */
-    private fun decode(sink: (ShortArray) -> Unit): Long {
+    private fun decode(fromMs: Long, toMs: Long, sink: (ShortArray) -> Unit): Long {
         val target = audio.get() ?: return 0L
         var written = 0L
+        // The part of the clip this run wants, in container microseconds. `from`
+        // is a seek target (a sync frame at or before it); samples before it are
+        // dropped so the first written sample is the first sample after it.
+        val fromUs = fromMs.coerceAtLeast(0L) * 1000L
+        val wantedBytes = if (toMs == Long.MAX_VALUE) {
+            Long.MAX_VALUE
+        } else {
+            (toMs - fromMs).coerceAtLeast(0L) * OeaAudio.CAPTION_BYTES_PER_SECOND / 1000L
+        }
+        var expectedBytes = 0L
+        var lastReport = 0L
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
         try {
@@ -344,6 +451,25 @@ class OeaAutoCaption(
             val chosen = format ?: return 0L
             if (trackIndex < 0) return 0L
             extractor.selectTrack(trackIndex)
+            // Start at the requested point instead of decoding an hour of film
+            // that the caller did not ask about. A seek that fails is reported,
+            // because starting at zero and calling it "from here" would put every
+            // cue in the wrong place — worse than refusing.
+            if (fromUs > 0L) {
+                val seeked = runCatching {
+                    extractor.seekTo(fromUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                    true
+                }.getOrDefault(false)
+                if (!seeked) return -1L
+            }
+            expectedBytes = runCatching {
+                val durationUs = chosen.getLong(MediaFormat.KEY_DURATION)
+                // Microseconds, so a clip's length in microseconds cannot overflow
+                // before it is compared with the part asked for.
+                val wantedUs = if (toMs == Long.MAX_VALUE) durationUs else toMs.coerceAtMost(Long.MAX_VALUE / 1_000L) * 1_000L
+                (minOf(durationUs, wantedUs) - fromUs).coerceAtLeast(0L) *
+                    OeaAudio.CAPTION_BYTES_PER_SECOND / 1_000_000L
+            }.getOrDefault(0L)
             val mime = chosen.getString(MediaFormat.KEY_MIME) ?: return 0L
             // A local val for the decoder: a captured `var` cannot be smart cast,
             // and every call below would need a null check that cannot fail.
@@ -386,7 +512,12 @@ class OeaAutoCaption(
                         }
                         MediaCodec.INFO_TRY_AGAIN_LATER -> Unit
                         else -> if (outputIndex >= 0) {
-                            val buffer = decoder.getOutputBuffer(outputIndex)
+                            // Everything decoded before the requested start is
+                            // thrown away: the seek lands on a sync frame at or
+                            // before it, and a cue that begins 40 ms early is a
+                            // cue that drifts.
+                            val beforeStart = info.presentationTimeUs in 0 until fromUs
+                            val buffer = if (beforeStart) null else decoder.getOutputBuffer(outputIndex)
                             if (buffer != null && info.size > 0) {
                                 buffer.position(info.offset)
                                 buffer.limit(info.offset + info.size)
@@ -398,10 +529,30 @@ class OeaAutoCaption(
                                     val bytes = OeaAudio.bytes(caption)
                                     file.write(bytes)
                                     written += bytes.size
+                                    // A bounded run stops as soon as it has the
+                                    // audio it was asked for, instead of decoding
+                                    // the rest of the film and throwing it away.
+                                    if (written >= wantedBytes) outputDone = true
                                 }
                             }
                             decoder.releaseOutputBuffer(outputIndex, false)
                             if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) outputDone = true
+                            // "Listening to the sound" used to be a still screen
+                            // for minutes on a feature; now it is a number.
+                            val now = System.currentTimeMillis()
+                            if (expectedBytes > 0L && now - lastReport > 1_500L) {
+                                lastReport = now
+                                val percent = (written * 100 / expectedBytes).toInt().coerceIn(0, 100)
+                                report(
+                                    Progress(
+                                        0,
+                                        0,
+                                        0,
+                                        "Listening to the sound — $percent%",
+                                        0.02f + 0.05f * percent / 100f
+                                    )
+                                )
+                            }
                         }
                     }
                 }
@@ -481,6 +632,35 @@ class OeaAutoCaption(
 
         /** The extra patience a second attempt gets. */
         private const val RETRY_EXTRA_MS = 6_000L
+
+        /**
+         * How many regions between checkpoints. Every one of them costs a pass
+         * over the cues written so far, so this is a compromise: often enough that
+         * a stop loses a minute of work, rare enough not to slow the film down.
+         */
+        private const val CHECKPOINT_EVERY = 40
+
+        /** How often a parked run asks the phone whether it has cooled. */
+        private const val HEAT_POLL_MS = 5_000L
+
+        /** The longest a run will wait for a cool phone before carrying on anyway. */
+        private const val MAX_HEAT_PAUSE_MS = 20 * 60 * 1000L
+
+        /**
+         * Why subtitles cannot be written on this phone, or null when they can.
+         *
+         * Asked *before* a film is queued, so that "Android 13 or newer" arrives
+         * when the button is tapped rather than twenty minutes later.
+         */
+        fun blocker(context: Context): String? {
+            val recognizer = runCatching {
+                SpeechRecognizer.isRecognitionAvailable(context)
+            }.getOrDefault(false)
+            return OeaCaptionGuard.blocker(Build.VERSION.SDK_INT, recognizer)
+        }
+
+        /** True when the phone is throttling and the run should wait. */
+        fun shouldPauseForHeat(status: Int): Boolean = OeaCaptionGuard.shouldPauseForHeat(status)
     }
 }
 
@@ -580,6 +760,14 @@ private class OeaCaptionEngine(
                 putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                // Every region is a whole utterance with a known end (the pipe is
+                // closed when its bytes run out), so the service is asked not to
+                // sit waiting for its own default end-of-speech silence first.
+                // Services that do not honour these are unaffected; the ones that
+                // do stop spending a second of the film's time on every cue.
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 200L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 300L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 300L)
                 putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, onDevice)
                 if (languageTag.isNotBlank()) putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageTag)
                 // Android 13: this is what tells a recognizer to read our audio

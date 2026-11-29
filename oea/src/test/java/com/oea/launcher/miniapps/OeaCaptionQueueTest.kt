@@ -140,4 +140,50 @@ class OeaCaptionQueueTest {
         assertEquals(0.5f, job(state = OeaCaptionQueue.State.RUNNING, done = 5, total = 10).fraction, 0.0001f)
         assertEquals(1f, job(state = OeaCaptionQueue.State.RUNNING, done = 99, total = 10).fraction, 0.0001f)
     }
+
+    // ---------------------------------------------- correcting and continuing
+
+    @Test fun askingForAnotherLanguagePutsTheFilmBackInLine() {
+        val done = job(state = OeaCaptionQueue.State.DONE, done = 900, total = 900, cues = 900)
+        val again = OeaCaptionQueue.retargeted(done, "hi")
+        // A finished transcript is in the old language, so this is a new job: the
+        // row must not claim 900 cues of a film that has not been written yet.
+        assertEquals(OeaCaptionQueue.State.QUEUED, again.state)
+        assertEquals("hi", again.language)
+        assertEquals(0, again.cues)
+        assertEquals(0, again.done)
+        assertEquals(0, again.total)
+        assertEquals("", again.note)
+        // Everything that identifies the film stays.
+        assertEquals(done.uri, again.uri)
+        assertEquals(done.path, again.path)
+    }
+
+    @Test fun aResumedRunCarriesOnWhereTheLastKeptLineEnded() {
+        val kept = listOf(
+            OeaSubtitles.Cue(1_000L, 2_000L, "First."),
+            OeaSubtitles.Cue(2_400L, 3_600L, "Second.")
+        )
+        assertEquals(3_600L, OeaCaptionQueue.resumeFrom(kept))
+        // Nothing kept means nothing to resume from: the film starts at the top.
+        assertEquals(0L, OeaCaptionQueue.resumeFrom(emptyList()))
+    }
+
+    @Test fun aStoppedJobSaysHowMuchItKept() {
+        assertEquals("Stopped at 62% — 1240 lines kept; it carries on from there",
+            OeaCaptionQueue.stoppedNote(1240, 620, 1000))
+        // Stopped before the first checkpoint: there is nothing to promise.
+        assertEquals("Stopped at 4%", OeaCaptionQueue.stoppedNote(0, 40, 1000))
+        assertEquals("Stopped", OeaCaptionQueue.stoppedNote(0, 0, 0))
+    }
+
+    @Test fun anUnfinishedTranscriptIsNotMistakenForATrack() {
+        val key = OeaCaptionQueue.key("content://media/external/video/42", null)
+        val partial = OeaCaptionQueue.partialName(key, "hi")
+        assertEquals("$key.hi.part.srt", partial)
+        assertTrue(partial.endsWith(OeaCaptionQueue.PARTIAL_SUFFIX))
+        // It is a different file from the finished transcript, so finishing the
+        // job cannot be mistaken for having written one, or the other way round.
+        assertNotEquals(OeaCaptionQueue.name(key, "hi"), partial)
+    }
 }

@@ -148,6 +148,9 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
      * instead of leaving a thread reading a film that is no longer playing.
      */
     private var captionJob: OeaAutoCaption? = null
+
+    /** True when the run on screen is the whole clip, not a twenty-minute slice. */
+    private var captionWholeFilm = true
     private var captionSheet: OeaVipSheet? = null
     private var subtitleOffset = 0L
     private var subtitleScale = 1f
@@ -2297,7 +2300,12 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
                     startCaption(positionMs, positionMs + 20 * 60_000L)
                 }
             )
-            panel.note("Transcribing a film takes time: the phone listens to all of it, then works through each stretch of speech. You can stop it at any point, and a finished track can be saved as .srt or translated like any other.")
+            panel.note(
+                "Transcribing a film takes time — roughly a third of the film's length on a recent phone, more if the " +
+                    "phone gets hot and the run parks to cool. In the player it runs while this screen is open; " +
+                    "\"Queue this film\" does the same work with the player closed, the screen off and the phone locked. " +
+                    "Stopping keeps every line written so far, so the next run carries on from there."
+            )
         }
     }
 
@@ -2335,8 +2343,15 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
             return
         }
         captionJob?.stop()
-        val job = OeaAutoCaption(this, uri, OeaVipStore.captionLanguage(this)?.tag.orEmpty())
+        val spokenTag = OeaVipStore.captionLanguage(this)?.tag.orEmpty()
+        val job = OeaAutoCaption(this, uri, spokenTag)
         captionJob = job
+        // Whether this run is the whole film or a slice of it decides whether its
+        // cues may be filed as the film's subtitles at all.
+        captionWholeFilm = fromMs <= 0L && toMs == Long.MAX_VALUE
+        val captionKey = current()?.let { entry ->
+            OeaCaptionQueue.key(entry.uri.toString(), localClipAt(index)?.absolutePath)
+        }
         val sheet = OeaVipSheet.build(
             this, OeaTheme.resolve(this), "Writing subtitles",
             "Timing from the sound • words from the recognizer"
@@ -2361,6 +2376,13 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
                     "${progress.heard} lines heard\n${progress.line}"
                 }
             },
+            onCheckpoint = { cues ->
+                // Stopping a run in the player used to throw away everything it had
+                // heard. The cues go where the queue keeps its unfinished work, so
+                // stopping costs the last minute and queueing the film afterwards
+                // carries on from there.
+                if (captionKey != null) OeaCaptionQueue.savePartial(this, captionKey, spokenTag, cues)
+            },
             onDone = { outcome -> finishCaption(outcome) }
         )
     }
@@ -2379,6 +2401,10 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
             return
         }
         val entry = current() ?: return
+        OeaAutoCaption.blocker(this)?.let { reason ->
+            toast(reason)
+            return
+        }
         val language = OeaVipStore.captionLanguage(this)
         val added = OeaCaptionQueue.enqueue(
             this,
@@ -2490,13 +2516,19 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
             }
             panel.note(
                 "The queue runs one film at a time — the phone's recognizer is a single shared engine, so two at once would " +
-                    "make both slower and both wrong. Progress is in the shade, and it keeps going when the player is closed."
+                    "make both slower and both wrong. It keeps going with the player closed, the screen off and the phone " +
+                    "locked: progress is in the shade, and stopping it keeps every line written so far, so the next run " +
+                    "carries on from there instead of starting the film again."
             )
         }
     }
 
     /** Adds every clip in the current list, so "three films before I sit down" is one tap. */
     private fun queueWholeList() {
+        OeaAutoCaption.blocker(this)?.let { reason ->
+            toast(reason)
+            return
+        }
         val language = OeaVipStore.captionLanguage(this)
         var added = 0
         entries.forEachIndexed { position, entry ->
@@ -2531,16 +2563,73 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
                 })
             }
             if (job.state == OeaCaptionQueue.State.RUNNING) {
-                panel.row(group, R.drawable.oic_mic_off, "Stop writing", "It goes back to waiting", onClick = {
+                panel.row(group, R.drawable.oic_mic_off, "Stop writing", "It goes back to waiting, keeping what it has written", onClick = {
                     panel.dismiss()
                     OeaCaptionService.stop(this)
                 })
+            }
+            // The correction the queue could not make: a film queued as the
+            // phone's language, for a film spoken in another one.
+            if (job.state != OeaCaptionQueue.State.RUNNING) {
+                panel.row(
+                    group, R.drawable.oic_public,
+                    "Language — ${spokenLabel(job)}",
+                    "What the recognizer listens for; the film is written again in it",
+                    onClick = {
+                        panel.dismiss()
+                        showJobLanguageSheet(job)
+                    }
+                )
             }
             panel.row(group, R.drawable.oic_delete, "Remove from the queue", job.note.ifBlank { null }, destructive = true, onClick = {
                 panel.dismiss()
                 OeaCaptionQueue.remove(this, job.key)
                 toast("Removed from the queue")
             })
+        }
+    }
+
+    /** How a job's language reads on screen. */
+    private fun spokenLabel(job: OeaCaptionQueue.Job): String =
+        OeaSubtitleLanguages.resolve(job.language)?.english ?: "the phone's language"
+
+    /**
+     * Changes the language of a film that is already in the queue.
+     *
+     * The queue used to be a list you could only add to and remove from, so a film
+     * queued as the phone's language had no way back: the only correction was to
+     * remove it and start the two-hour job again from nothing. What is kept is said
+     * plainly before the tap, because changing the language does throw away the
+     * lines written in the old one — they are words in the wrong language.
+     */
+    private fun showJobLanguageSheet(job: OeaCaptionQueue.Job) {
+        val kept = OeaCaptionQueue.partialCues(this, job.key, job.language).size
+        sheet("Language for ${OeaCaptionQueue.titleOf(job)}", "What the recognizer is told to listen for") { panel ->
+            if (kept > 0) {
+                panel.note(
+                    "$kept lines were already written for this film. Changing the language starts it again in the new " +
+                        "one and drops them — they are the wrong language, and keeping them would put two languages " +
+                        "under one film."
+                )
+            }
+            if (job.state == OeaCaptionQueue.State.DONE) {
+                panel.note(
+                    "The transcript that exists stays in ${spokenLabel(job)} and keeps working; this asks for a second " +
+                        "one in the language you pick."
+                )
+            }
+            panel.heading("Every language VIP knows")
+            val group = panel.group()
+            OeaSubtitleLanguages.all.forEach { language ->
+                languageRow(panel, group, language, job.language) { picked ->
+                    if (OeaCaptionQueue.setLanguage(this, job.key, picked.tag)) {
+                        toast("${OeaCaptionQueue.titleOf(job)} will be written in ${picked.english}")
+                        OeaCaptionService.start(this)
+                    } else {
+                        toast("Stop the run first, then change its language")
+                    }
+                }
+            }
         }
     }
 
@@ -2564,14 +2653,24 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
                 // Keep what was just written, exactly where the queue keeps its
                 // own transcripts: a film transcribed once is instant the next
                 // time whether it was written in the player or in the background.
-                current()?.let { entry ->
-                    OeaCaptionQueue.store(
-                        this,
-                        OeaCaptionQueue.key(entry.uri.toString(), localClipAt(index)?.absolutePath),
-                        language?.tag.orEmpty(),
-                        outcome.cues,
-                        title.substringBeforeLast('.')
-                    )
+                val speech = language?.tag.orEmpty()
+                val kept = current()?.let { entry ->
+                    OeaCaptionQueue.key(entry.uri.toString(), localClipAt(index)?.absolutePath)
+                }
+                if (kept != null) {
+                    if (captionWholeFilm) {
+                        // The whole film: this is its subtitle track, and nothing
+                        // unfinished is left behind.
+                        OeaCaptionQueue.store(this, kept, speech, outcome.cues, title.substringBeforeLast('.'))
+                        OeaCaptionQueue.clearPartial(this, kept, speech)
+                    } else {
+                        // Twenty minutes of a three-hour film is not its subtitles.
+                        // Filed as a finished track it would play for twenty
+                        // minutes and then go silent with no explanation; kept as
+                        // unfinished work it is a start that can be continued.
+                        OeaCaptionQueue.savePartial(this, kept, speech, outcome.cues)
+                        toast("Kept ${outcome.cues.size} lines — queue the film to carry on from here")
+                    }
                 }
                 val track = OeaSubtitles.Track(
                     name = "${title.substringBeforeLast('.')} • ${language?.badge ?: "CC"} written",
@@ -2584,7 +2683,7 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
                 showCaptionResult(track, outcome)
             }
             is OeaAutoCaption.Outcome.Failed -> toast(outcome.reason)
-            OeaAutoCaption.Outcome.Cancelled -> toast("Stopped writing subtitles")
+            OeaAutoCaption.Outcome.Cancelled -> toast("Stopped — the lines written so far are kept")
         }
     }
 

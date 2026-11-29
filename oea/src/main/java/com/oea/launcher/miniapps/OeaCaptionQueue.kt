@@ -63,6 +63,9 @@ object OeaCaptionQueue {
         val key: String get() = OeaCaptionQueue.key(uri, path)
     }
 
+    /** The end of a file name holding a transcript that is not finished yet. */
+    const val PARTIAL_SUFFIX = ".part.srt"
+
     private const val PREFS = "oea_vip_caption_queue"
     private const val KEY = "jobs"
     private const val ROW = "\n"
@@ -221,7 +224,12 @@ object OeaCaptionQueue {
     fun transcripts(context: Context, key: String): List<File> {
         val prefix = "$key."
         val files = folder(context).listFiles() ?: return emptyList()
-        return files.filter { it.isFile && it.name.startsWith(prefix) && it.name.endsWith(".srt") }
+        return files
+            .filter { it.isFile && it.name.startsWith(prefix) && it.name.endsWith(".srt") }
+            // An unfinished transcript is kept here too, and it is not a track: it
+            // is the first part of one, and showing it as if it were the whole film
+            // would be a lie told with a subtitle.
+            .filterNot { it.name.endsWith(PARTIAL_SUFFIX) }
             .sortedBy { it.name }
     }
 
@@ -271,6 +279,99 @@ object OeaCaptionQueue {
             file.writeText(text)
             file
         }.getOrNull()
+    }
+
+    // ------------------------------------------------------- a transcript in progress
+
+    /**
+     * Where the cues of an unfinished run are kept.
+     *
+     * A three-hour film used to be all or nothing: stopping at 80% threw away
+     * eighty percent of an hour's work, because nothing was written until the end.
+     * Now every forty regions the cues so far are written here, in the same SRT
+     * the finished track uses, and the next run reads them back. It is a real
+     * subtitle file that happens to be short, so recovering it needs no new format
+     * and no new parser.
+     */
+    fun partialFile(context: Context, key: String, language: String): File =
+        File(folder(context), partialName(key, language))
+
+    /** `c18a2f.fr.part.srt` — a transcript's name with the "not finished" mark. */
+    fun partialName(key: String, language: String): String =
+        name(key, language).removeSuffix(".srt") + PARTIAL_SUFFIX
+
+    /** Writes the cues written so far. Called from the run, every few regions. */
+    fun savePartial(context: Context, key: String, language: String, cues: List<OeaSubtitles.Cue>) {
+        if (cues.isEmpty()) return
+        runCatching {
+            val file = partialFile(context, key, language)
+            file.parentFile?.mkdirs()
+            file.writeText(
+                OeaSubtitles.toSrt(
+                    OeaSubtitles.Track("Partial", cues, OeaSubtitleLanguages.resolve(language))
+                )
+            )
+        }
+    }
+
+    /** The cues an interrupted run left behind, or none. */
+    fun partialCues(context: Context, key: String, language: String): List<OeaSubtitles.Cue> {
+        val file = partialFile(context, key, language)
+        if (!file.isFile || file.length() == 0L) return emptyList()
+        val text = runCatching { file.readText() }.getOrNull() ?: return emptyList()
+        return OeaSubtitles.parse(file.name, text, OeaSubtitleLanguages.resolve(language))?.cues.orEmpty()
+    }
+
+    fun clearPartial(context: Context, key: String, language: String) {
+        runCatching { partialFile(context, key, language).delete() }
+    }
+
+    /** Where a resumed run picks up: the end of the last cue that was kept. */
+    fun resumeFrom(cues: List<OeaSubtitles.Cue>): Long = cues.lastOrNull()?.endMs ?: 0L
+
+    /** What a stopped job says about the work it kept, so nothing looks lost. */
+    fun stoppedNote(kept: Int, done: Int, total: Int): String {
+        val percent = if (total > 0) (done * 100 / total).coerceIn(0, 100) else 0
+        val head = if (percent > 0) "Stopped at $percent%" else "Stopped"
+        return if (kept > 0) "$head — $kept lines kept; it carries on from there" else head
+    }
+
+    /**
+     * The same job, asked for in another language.
+     *
+     * Changing the language of a film that is already waiting is the correction
+     * the queue could not make: a film queued as Yoruba because the phone's locale
+     * was Yoruba, for a Hindi film, had no way back except removing it and adding
+     * it again — and the work already done in the wrong language is thrown away
+     * with it. A finished job becomes a new job, because the transcript that
+     * exists is in the old language and saying otherwise would be a lie.
+     */
+    fun retargeted(job: Job, language: String): Job = job.copy(
+        language = language,
+        state = State.QUEUED,
+        done = 0,
+        total = 0,
+        cues = 0,
+        note = ""
+    )
+
+    /**
+     * Asks for a queued clip in [language], dropping any part of a transcript that
+     * was written in the language it was queued with. A running job is refused:
+     * the caller stops it first, which is one deliberate tap rather than a silent
+     * change of meaning under a run that is already listening.
+     */
+    fun setLanguage(context: Context, key: String, language: String): Boolean {
+        val rows = jobs(context).toMutableList()
+        val at = rows.indexOfFirst { it.key == key }
+        if (at < 0) return false
+        val row = rows[at]
+        if (row.state == State.RUNNING) return false
+        clearPartial(context, key, row.language)
+        clearPartial(context, key, language)
+        rows[at] = retargeted(row, language)
+        save(context, rows)
+        return true
     }
 
     private fun safe(tag: String): String =

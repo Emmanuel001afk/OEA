@@ -88,7 +88,8 @@ object OeaCaptions {
         regions: List<OeaSpeechRegions.Region>,
         told: List<String?>,
         durationMs: Long,
-        limitMs: Long = Long.MAX_VALUE
+        limitMs: Long = Long.MAX_VALUE,
+        pacing: Boolean = true
     ): List<OeaSubtitles.Cue> {
         val out = ArrayList<OeaSubtitles.Cue>(regions.size)
         var lastRaw = ""
@@ -128,6 +129,10 @@ object OeaCaptions {
             joinable = !endsSentence(raw)
         }
         // Timing measured from the audio, then given the room it needs to be read.
+        // A checkpoint asks for the cues without that last step: they are saved so
+        // an interrupted run can carry on, and pacing is applied once, over the
+        // whole track, when there finally is one.
+        if (!pacing) return out
         return pace(out, if (durationMs > 0L) minOf(durationMs, limitMs) else limitMs)
     }
 
