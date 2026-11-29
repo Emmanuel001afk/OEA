@@ -644,8 +644,13 @@ jobs:
           grep -Fq 'transcriptStamp = OeaCaptionQueue.stamp(app' "$PLAYER"
           grep -Fq 'showTranscriptCheck' "$PLAYER"
           # A finished film is found again by its key: no second transcription.
-          grep -Fq 'OeaCaptionQueue.tracks(app' "$PLAYER"
-          grep -Fq 'OeaCaptionQueue.key(entry.uri.toString(), clip?.absolutePath)' "$PLAYER"
+          # The player asks for a clip's transcripts under every identity it may have,
+          # not under one key it had to guess.
+          grep -Fq 'OeaCaptionQueue.tracksFor(app, entry.uri.toString(), clip?.absolutePath)' "$PLAYER"
+          if grep -Fq 'OeaCaptionQueue.tracks(app' "$PLAYER"; then
+            echo "the player must ask tracksFor, not guess one key" >&2
+            exit 1
+          fi
           # A film in Hindi, subtitles in English: the offline recognizer falls
           # back to the online one once, and says so in the result.
           grep -Fq 'heard == 0 && onDevice' "$CAPTION"
