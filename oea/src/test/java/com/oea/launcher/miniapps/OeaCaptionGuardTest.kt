@@ -48,4 +48,40 @@ class OeaCaptionGuardTest {
         assertTrue(OeaCaptionGuard.shouldPauseForHeat(4))
         assertTrue(OeaCaptionGuard.shouldPauseForHeat(6))
     }
+
+    @Test fun aHiccupIsRetriedButAPropertyOfThePhoneIsNot() {
+        // Things that can be different a second later: worth one more attempt.
+        assertTrue(OeaCaptionGuard.isTransient("The working audio went missing while it was being read"))
+        assertTrue(OeaCaptionGuard.isTransient("The recognizer heard no words it could transcribe"))
+        assertTrue(OeaCaptionGuard.isTransient("The soundtrack could not be read (IOException)"))
+        // Things that cannot: retrying them is noise, and hides the real answer.
+        assertFalse(OeaCaptionGuard.isTransient("Writing subtitles from the sound needs Android 13 or newer."))
+        assertFalse(OeaCaptionGuard.isTransient("This phone has no speech recognizer installed."))
+        assertFalse(OeaCaptionGuard.isTransient("The recognizer refused to run: it wants the microphone permission"))
+        assertFalse(OeaCaptionGuard.isTransient("This clip has no sound to read."))
+        assertFalse(OeaCaptionGuard.isTransient("Not enough free space for the working audio: this run needs about 340 MB"))
+    }
+
+    @Test fun aPathAndAnErrnoAreNotAnExplanation() {
+        val enoent = java.io.FileNotFoundException(
+            "/data/user/0/com.oea.launcher/cache/vip-caption-80250364554638.pcm: open failed: ENOENT (No such file or directory)"
+        )
+        val line = OeaCaptionGuard.friendlyFailure(enoent)
+        // The row said the path; it must say the cause and what to do instead.
+        assertFalse(line, line.contains("/data/user/"))
+        assertTrue(line, line.contains("Free some space"))
+        assertTrue(line, line.contains("anything already written is kept"))
+
+        val full = java.io.IOException("write failed: ENOSPC (No space left on device)")
+        assertTrue(OeaCaptionGuard.friendlyFailure(full).contains("ran out of space"))
+
+        val denied = SecurityException("Permission Denial")
+        assertTrue(OeaCaptionGuard.friendlyFailure(denied).contains("refused access"))
+
+        // Anything else keeps its type rather than inventing a cause.
+        assertEquals(
+            "The soundtrack could not be read (IllegalStateException).",
+            OeaCaptionGuard.friendlyFailure(IllegalStateException("boom"))
+        )
+    }
 }

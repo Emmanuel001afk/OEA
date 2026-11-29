@@ -12,6 +12,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.StatFs
 import android.os.ParcelFileDescriptor
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
@@ -72,6 +73,10 @@ class OeaAutoCaption(
     private val main = Handler(Looper.getMainLooper())
     private val stopped = AtomicBoolean(false)
     private val audio = AtomicReference<File?>(null)
+
+    /** How much working audio the last decode wanted, for an honest "no room" message. */
+    @Volatile
+    private var neededBytes = 0L
 
     /** Which errors the recognizer reported, so a refusal can be named. */
     private val refusals = ConcurrentLinkedQueue<Int>()
@@ -152,7 +157,14 @@ class OeaAutoCaption(
             finish(Outcome.Failed("This phone has no speech recognizer installed."))
             return
         }
-        val temp = File(context.cacheDir, "vip-caption-${System.nanoTime()}.pcm")
+        // The decoded soundtrack is working data, not cache. It used to live in
+        // cacheDir, which both Android and OEA's own "Clear OEA cache" may empty at
+        // any moment — and 16 kHz mono PCM is 32 KB a second, a third of a gigabyte
+        // for three hours. A queued film failed with `open failed: ENOENT` because of
+        // exactly that. It now lives in the app's files directory, is swept of
+        // leftovers at the start of a run, and is deleted when the run ends.
+        sweepLeftovers()
+        val temp = File(workFolder(), "vip-caption-${System.nanoTime()}.pcm")
         audio.set(temp)
         try {
             val spanStart = fromMs.coerceAtLeast(0L)
@@ -170,8 +182,30 @@ class OeaAutoCaption(
                 finish(Outcome.Failed("Reading could not start at that point in the clip."))
                 return
             }
+            if (bytes == NO_ROOM) {
+                val needed = (neededBytes / (1024L * 1024L)).coerceAtLeast(1L)
+                val free = (freeBytes() / (1024L * 1024L)).coerceAtLeast(0L)
+                finish(
+                    Outcome.Failed(
+                        "Not enough free space for the working audio: this run needs about $needed MB and the " +
+                            "phone has $free MB. Free some space and start it again."
+                    )
+                )
+                return
+            }
             if (bytes <= 0L) {
                 finish(Outcome.Failed("This clip has no sound to read."))
+                return
+            }
+            // Belt and braces: if something did remove the decoded audio anyway, say
+            // so, instead of opening a file that is not there and reporting ENOENT.
+            if (!temp.isFile || temp.length() < 2L) {
+                finish(
+                    Outcome.Failed(
+                        "The decoded audio was removed before it could be read — the phone reclaims storage " +
+                            "under pressure. Free some space and run it again; anything already written is kept."
+                    )
+                )
                 return
             }
             // The audio this run actually holds, in clip time: the span it decoded.
@@ -233,7 +267,9 @@ class OeaAutoCaption(
                                 "Neither the offline nor the online recognizer found words in this language. Install its offline language pack (Settings → System → Languages → Voice input) or check that the phone is online, then try again."
                             onDevice ->
                                 "The phone's offline recognizer found no words. Its language pack may not be installed for this language."
-                            else -> "The recognizer heard nothing it could transcribe."
+                            else ->
+                                "The recognizer heard no words it could transcribe — the stretch may be music, " +
+                                    "or dialogue in another language than the one it was told to listen for."
                         }
                     )
                 )
@@ -241,7 +277,8 @@ class OeaAutoCaption(
             }
             finish(Outcome.Done(cues, onDevice, heard))
         } catch (error: Throwable) {
-            finish(Outcome.Failed("The soundtrack could not be read: ${error.message ?: "unknown reason"}"))
+            // A path and an errno are not an explanation; see friendlyFailure.
+            finish(Outcome.Failed(OeaCaptionGuard.friendlyFailure(error)))
         } finally {
             runCatching { engine?.close() }
             engine = null
@@ -249,6 +286,30 @@ class OeaAutoCaption(
             audio.set(null)
         }
     }
+
+    /** Where the decoded audio for a run is kept while it is being read. */
+    private fun workFolder(): File = File(context.filesDir, WORK_FOLDER).apply { mkdirs() }
+
+    /**
+     * Deletes working audio left behind by a run that was killed.
+     *
+     * A crashed process cannot clean up after itself, and a third of a gigabyte per
+     * film is not something to leak. Anything older than a day was nobody's.
+     */
+    private fun sweepLeftovers() {
+        val folder = workFolder()
+        val cutoff = System.currentTimeMillis() - LEFTOVER_MS
+        runCatching {
+            folder.listFiles()?.forEach { file ->
+                if (file.isFile && file.lastModified() < cutoff) file.delete()
+            }
+        }
+    }
+
+    /** Free space on the volume the working audio lives on. */
+    private fun freeBytes(): Long = runCatching {
+        StatFs(workFolder().absolutePath).availableBytes
+    }.getOrDefault(Long.MAX_VALUE)
 
     /**
      * Asks the recognizer what was said in each measured region, in order.
@@ -470,6 +531,10 @@ class OeaAutoCaption(
                 (minOf(durationUs, wantedUs) - fromUs).coerceAtLeast(0L) *
                     OeaAudio.CAPTION_BYTES_PER_SECOND / 1_000_000L
             }.getOrDefault(0L)
+            // A run that fills the disk is worse than one that refuses: the phone
+            // needs its space back, and a half-written film is a film to redo.
+            neededBytes = expectedBytes
+            if (expectedBytes > 0L && freeBytes() < expectedBytes + FREE_HEADROOM) return NO_ROOM
             val mime = chosen.getString(MediaFormat.KEY_MIME) ?: return 0L
             // A local val for the decoder: a captured `var` cannot be smart cast,
             // and every call below would need a null check that cannot fail.
@@ -646,6 +711,18 @@ class OeaAutoCaption(
         /** The longest a run will wait for a cool phone before carrying on anyway. */
         private const val MAX_HEAT_PAUSE_MS = 20 * 60 * 1000L
 
+        /** Where a run's decoded audio waits: files, not cache, because cache is emptied. */
+        private const val WORK_FOLDER = "caption-work"
+
+        /** Working audio older than this was left by a run that died. */
+        private const val LEFTOVER_MS = 24 * 60 * 60 * 1000L
+
+        /** Room kept free beyond the working audio, so the phone is not filled to the brim. */
+        private const val FREE_HEADROOM = 150L * 1024L * 1024L
+
+        /** `decode`'s answer when the volume has no room for the working audio. */
+        private const val NO_ROOM = -2L
+
         /**
          * Why subtitles cannot be written on this phone, or null when they can.
          *
@@ -760,14 +837,13 @@ private class OeaCaptionEngine(
                 putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-                // Every region is a whole utterance with a known end (the pipe is
-                // closed when its bytes run out), so the service is asked not to
-                // sit waiting for its own default end-of-speech silence first.
-                // Services that do not honour these are unaffected; the ones that
-                // do stop spending a second of the film's time on every cue.
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 200L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 300L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 300L)
+                // These were tried and taken out again. Asking the service to end a
+                // session after 300 ms of silence looked like free speed, and on a
+                // real phone it turned films into "the recognizer heard nothing it
+                // could transcribe": the session ended at the start of the pipe,
+                // before the audio had arrived. A run that finishes is worth more
+                // than a run that is a little quicker, so the service's own
+                // endpointer is left alone.
                 putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, onDevice)
                 if (languageTag.isNotBlank()) putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageTag)
                 // Android 13: this is what tells a recognizer to read our audio

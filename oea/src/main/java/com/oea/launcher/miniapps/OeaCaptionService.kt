@@ -38,6 +38,9 @@ class OeaCaptionService : Service() {
         const val ACTION_START = "com.oea.launcher.action.CAPTION_START"
         const val ACTION_STOP = "com.oea.launcher.action.CAPTION_STOP"
 
+        /** Marks a job that has already been retried once, so it is retried once. */
+        private const val RETRY_MARK = "Tried again"
+
         private const val CHANNEL = "vip-subtitles"
         private const val NOTIFICATION_ID = 0x0EA5
 
@@ -224,11 +227,17 @@ class OeaCaptionService : Service() {
                 }
             }
             is OeaAutoCaption.Outcome.Failed -> {
-                // A failure keeps what was written: the queue says how much, and
-                // "Write it now" on the row carries on from there rather than
-                // starting a two-hour film again.
+                // A failure keeps what was written, and a failure that could have
+                // changed by itself — storage reclaimed, recognizer busy, network
+                // dropped — is tried once more before the row is called failed.
+                // "Try again" is one tap, but needing it because the phone hiccuped
+                // at 3 a.m. is not something to hand the user.
                 val note = if (keptCount > 0) "${result.reason} (${keptCount} lines kept)" else result.reason
-                OeaCaptionQueue.update(this, job.key, state = OeaCaptionQueue.State.FAILED, note = note)
+                if (OeaCaptionGuard.isTransient(result.reason) && !job.note.startsWith(RETRY_MARK)) {
+                    OeaCaptionQueue.requeue(this, job.key, "$RETRY_MARK — ${result.reason}")
+                } else {
+                    OeaCaptionQueue.update(this, job.key, state = OeaCaptionQueue.State.FAILED, note = note)
+                }
             }
             OeaAutoCaption.Outcome.Cancelled ->
                 OeaCaptionQueue.requeue(this, job.key, OeaCaptionQueue.stoppedNote(keptCount, done, total))
