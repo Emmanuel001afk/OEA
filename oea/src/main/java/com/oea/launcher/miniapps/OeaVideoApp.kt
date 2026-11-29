@@ -750,7 +750,16 @@ internal class VipScreen(val host: Activity, val palette: OeaPalette) {
      */
     private fun queueCaptions(items: List<Item>) {
         if (items.isEmpty()) return
-        val language = OeaVipStore.captionLanguageTag(host)
+        // Asked here, not twenty minutes later in the shade: a phone without
+        // Android 13 or without a recognizer is told so when the button is tapped.
+        OeaAutoCaption.blocker(host)?.let { reason ->
+            snack.show(reason)
+            return
+        }
+        // The *resolved* tag, not the raw setting: the player queues the same film
+        // under the resolved one, and a job whose language is written two ways can
+        // never find the checkpoints the other one wrote.
+        val language = OeaVipStore.captionLanguage(host)?.tag.orEmpty()
         var added = 0
         items.forEach { item ->
             val uri = OeaMediaLibrary.externalUri(host, item)?.toString() ?: item.uri.toString()

@@ -645,7 +645,7 @@ jobs:
           grep -Fq 'translated: Boolean = false' "$QUEUE"
           grep -Fq 'fun captionTargetTag(context: Context)' "$STORE"
           grep -Fq 'fun name(key: String, language: String, translated: Boolean = false)' "$QUEUE"
-          grep -Fq 'translate(job, result, target)' "$JOBSVC"
+          grep -Fq 'translate(job, all, target)' "$JOBSVC"
           grep -Fq 'showCaptionTargetSheet' "$PLAYER"
           grep -Fq 'translated = true' "$PLAYER"
           # ASS/SSA is read for its dialogue: field order from the script's own
@@ -663,6 +663,35 @@ jobs:
           grep -Fq 'CodingErrorAction.REPORT' "$DECODE"
           grep -Fq 'OeaTextDecoding.decode(bytes)' "$SUBS"
           grep -Fq 'OeaTextDecoding.decode(file.readBytes())' "$SUBS"
+          # Faster: decode only the span asked for, and say how far the decode is.
+          grep -Fq 'fun decode(fromMs: Long, toMs: Long, sink: (ShortArray) -> Unit): Long' "$CAPTION"
+          grep -Fq 'MediaExtractor.SEEK_TO_PREVIOUS_SYNC' "$CAPTION"
+          grep -Fq 'if (written >= wantedBytes) outputDone = true' "$CAPTION"
+          grep -Fq 'EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS' "$CAPTION"
+          # Stopping keeps the work: checkpoints in the queue, resume from the last line.
+          grep -Fq 'const val CHECKPOINT_EVERY' "$CAPTION"
+          grep -Fq 'private fun checkpoint(' "$CAPTION"
+          grep -Fq 'onCheckpoint' "$CAPTION"
+          grep -Fq 'const val PARTIAL_SUFFIX' "$QUEUE"
+          grep -Fq 'fun savePartial(context: Context' "$QUEUE"
+          grep -Fq 'fun partialCues(context: Context' "$QUEUE"
+          grep -Fq 'fun resumeFrom(cues: List<OeaSubtitles.Cue>): Long' "$QUEUE"
+          grep -Fq 'fun stoppedNote(kept: Int' "$QUEUE"
+          # The queue can be corrected: a row can be asked for in another language.
+          grep -Fq 'fun retargeted(job: Job, language: String): Job' "$QUEUE"
+          grep -Fq 'fun setLanguage(context: Context, key: String, language: String): Boolean' "$QUEUE"
+          grep -Fq 'showJobLanguageSheet' "$PLAYER"
+          # The phone's heat parks the run instead of filling the film with holes.
+          GUARD=$SRC/OeaCaptionGuard.kt
+          grep -Fq 'object OeaCaptionGuard' "$GUARD"
+          grep -Fq 'fun shouldPauseForHeat(status: Int): Boolean' "$GUARD"
+          grep -Fq 'OeaCaptionGuard.shouldPauseForHeat(status)' "$CAPTION"
+          grep -Fq 'private fun waitForCooling(' "$CAPTION"
+          # The run survives VIP being closed, and refuses early when it cannot run.
+          grep -Fq 'return START_STICKY' "$JOBSVC"
+          grep -Fq 'fun blocker(context: Context): String?' "$CAPTION"
+          grep -Fq 'OeaAutoCaption.blocker(host)' "$VIDEO"
+          grep -Fq 'OeaCaptions.pace(kept + fresh)' "$JOBSVC"
           # Wide scripts wrap in columns, and a cue gets the time it needs to be read.
           grep -Fq 'fun columns(text: String): Int' "$CAPTIONS"
           grep -Fq 'fun pace(cues: List<OeaSubtitles.Cue>' "$CAPTIONS"

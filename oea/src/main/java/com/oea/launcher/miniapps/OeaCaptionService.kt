@@ -82,7 +82,11 @@ class OeaCaptionService : Service() {
         }
         stopping.set(false)
         drain()
-        return START_NOT_STICKY
+        // If Android kills the process for memory, the queue comes back by itself
+        // and carries on from the last checkpoint instead of losing the film. That
+        // is the difference between "it writes subtitles in the background" and
+        // "it writes subtitles until the phone needs the memory".
+        return START_STICKY
     }
 
     override fun onDestroy() {
@@ -135,8 +139,18 @@ class OeaCaptionService : Service() {
         caption = run
         val latch = CountDownLatch(1)
         var outcome: OeaAutoCaption.Outcome? = null
+        // Whatever an earlier attempt kept. The run picks up at the end of it, so a
+        // film that was stopped at 80% is twenty minutes of work away, not three
+        // hours — and if this is the first attempt there is nothing here at all.
+        val kept = OeaCaptionQueue.partialCues(this, job.key, job.language)
+        var keptCount = kept.size
+        var done = 0
+        var total = 0
         run.start(
+            fromMs = OeaCaptionQueue.resumeFrom(kept),
             onProgress = { progress ->
+                done = progress.index
+                total = progress.total
                 if (!stopping.get() && System.currentTimeMillis() - lastWrite > 700) {
                     lastWrite = System.currentTimeMillis()
                     OeaCaptionQueue.update(this, job.key, done = progress.index, total = progress.total)
@@ -148,6 +162,12 @@ class OeaCaptionService : Service() {
                     false
                 )
             },
+            onCheckpoint = { cues ->
+                // Written to disk as it goes: a flat battery, a killed process or a
+                // stop button now costs the last minute, not the whole film.
+                keptCount = kept.size + cues.size
+                OeaCaptionQueue.savePartial(this, job.key, job.language, kept + cues)
+            },
             onDone = { result ->
                 outcome = result
                 latch.countDown()
@@ -156,12 +176,22 @@ class OeaCaptionService : Service() {
         latch.await()
         caption = null
         if (stopping.get()) {
-            OeaCaptionQueue.requeue(this, job.key, "Stopped before it finished")
+            OeaCaptionQueue.requeue(this, job.key, OeaCaptionQueue.stoppedNote(keptCount, done, total))
             return
         }
         when (val result = outcome) {
             is OeaAutoCaption.Outcome.Done -> {
-                val file = OeaCaptionQueue.store(this, job.key, job.language, result.cues, OeaCaptionQueue.titleOf(job))
+                // The cues from before a stop, then the cues from this run. A
+                // region that straddles the resume point is measured again and
+                // would repeat the last line, so anything starting before the kept
+                // cues end is dropped. The kept ones were written before the
+                // reading-speed pass — that pass is applied here, once, over the
+                // whole track, so a resumed film is paced like a film written in
+                // one go.
+                val resumeAt = OeaCaptionQueue.resumeFrom(kept)
+                val fresh = if (kept.isEmpty()) result.cues else result.cues.filter { it.startMs >= resumeAt }
+                val all = OeaCaptions.pace(kept + fresh)
+                val file = OeaCaptionQueue.store(this, job.key, job.language, all, OeaCaptionQueue.titleOf(job))
                 if (file == null) {
                     OeaCaptionQueue.update(
                         this,
@@ -175,9 +205,10 @@ class OeaCaptionService : Service() {
                     } else {
                         "Read with the phone's online recognizer"
                     }
+                    OeaCaptionQueue.clearPartial(this, job.key, job.language)
                     val target = OeaVipStore.captionTarget(this)
                     val translated = if (target != null && OeaTranslate.canTranslate(job.language, target.tag)) {
-                        translate(job, result, target)
+                        translate(job, all, target)
                     } else {
                         null
                     }
@@ -192,10 +223,15 @@ class OeaCaptionService : Service() {
                     )
                 }
             }
-            is OeaAutoCaption.Outcome.Failed ->
-                OeaCaptionQueue.update(this, job.key, state = OeaCaptionQueue.State.FAILED, note = result.reason)
+            is OeaAutoCaption.Outcome.Failed -> {
+                // A failure keeps what was written: the queue says how much, and
+                // "Write it now" on the row carries on from there rather than
+                // starting a two-hour film again.
+                val note = if (keptCount > 0) "${result.reason} (${keptCount} lines kept)" else result.reason
+                OeaCaptionQueue.update(this, job.key, state = OeaCaptionQueue.State.FAILED, note = note)
+            }
             OeaAutoCaption.Outcome.Cancelled ->
-                OeaCaptionQueue.requeue(this, job.key, "Stopped before it finished")
+                OeaCaptionQueue.requeue(this, job.key, OeaCaptionQueue.stoppedNote(keptCount, done, total))
             null ->
                 OeaCaptionQueue.update(
                     this,
@@ -213,12 +249,12 @@ class OeaCaptionService : Service() {
      */
     private fun translate(
         job: OeaCaptionQueue.Job,
-        result: OeaAutoCaption.Outcome.Done,
+        cues: List<OeaSubtitles.Cue>,
         target: OeaSubtitleLanguages.Language
     ): File? {
         notify(headline(), "${OeaCaptionQueue.titleOf(job)} — translating into ${target.english}", 99, true)
         val spoken = OeaSubtitleLanguages.resolve(job.language) ?: return null
-        val written = OeaSubtitles.Track(OeaCaptionQueue.titleOf(job), result.cues, spoken)
+        val written = OeaSubtitles.Track(OeaCaptionQueue.titleOf(job), cues, spoken)
         val translated = OeaTranslate.translate(written, target) ?: return null
         return OeaCaptionQueue.store(
             this,
@@ -263,7 +299,7 @@ class OeaCaptionService : Service() {
             Intent(this, OeaCaptionService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        return Notification.Builder(this, CHANNEL)
+        val builder = Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentTitle(title)
             .setContentText(text)
@@ -272,7 +308,20 @@ class OeaCaptionService : Service() {
             .setShowWhen(false)
             .setProgress(100, percent, indeterminate)
             .addAction(Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel, "Stop", stop).build())
-            .build()
+        // Tapping the shade row opens OEA at the queue, so "how far along is it"
+        // does not need the user to remember where the queue was.
+        val open = runCatching {
+            packageManager.getLaunchIntentForPackage(packageName)?.let { launch ->
+                PendingIntent.getActivity(
+                    this,
+                    2,
+                    launch,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+            }
+        }.getOrNull()
+        if (open != null) builder.setContentIntent(open)
+        return builder.build()
     }
 
     private fun ensureChannel() {
