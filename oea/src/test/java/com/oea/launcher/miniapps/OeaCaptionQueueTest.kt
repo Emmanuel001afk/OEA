@@ -1,6 +1,7 @@
 package com.oea.launcher.miniapps
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -185,5 +186,43 @@ class OeaCaptionQueueTest {
         // It is a different file from the finished transcript, so finishing the
         // job cannot be mistaken for having written one, or the other way round.
         assertNotEquals(OeaCaptionQueue.name(key, "hi"), partial)
+    }
+
+    // ------------------------------------- the same film under different identities
+
+    @Test fun aFilmArrivingAsAContentUriFindsWhatTheQueueFiledByItsPath() {
+        val key = OeaCaptionQueue.key("content://media/external/video/42", "/storage/emulated/0/Movies/Film.mkv")
+        // The queue knew the path; the player opening it later may know only the URI.
+        val candidates = OeaCaptionQueue.keyCandidates("content://media/external/video/42", null)
+        assertFalse(candidates.contains(key))
+        // ...and that is exactly why the lookup also consults the job rows, which
+        // remember both. What must hold here is that both identities are offered.
+        assertTrue(candidates.contains(OeaCaptionQueue.key("content://media/external/video/42", null)))
+        assertTrue(
+            OeaCaptionQueue.keyCandidates("content://media/external/video/42", "/storage/emulated/0/Movies/Film.mkv")
+                .contains(key)
+        )
+    }
+
+    @Test fun aFileUriCarriesItsOwnPathAsAThirdIdentity() {
+        val uri = "file:///storage/emulated/0/Movies/Film.mkv"
+        val candidates = OeaCaptionQueue.keyCandidates(uri, null)
+        // The derived path and the bare URI are both tried: one of them is what the
+        // queue used, and a transcript filed under the other used to be invisible.
+        assertEquals(2, candidates.size)
+        assertTrue(candidates.contains(OeaCaptionQueue.key(uri, "/storage/emulated/0/Movies/Film.mkv")))
+        assertTrue(candidates.contains(OeaCaptionQueue.key(uri, null)))
+        // Identities never repeat, however many shapes a clip arrives in.
+        assertEquals(
+            OeaCaptionQueue.keyCandidates(uri, "/storage/emulated/0/Movies/Film.mkv"),
+            candidates
+        )
+    }
+
+    @Test fun aBareUriHasExactlyOneIdentity() {
+        val uri = "content://media/external/video/42"
+        assertEquals(listOf(OeaCaptionQueue.key(uri, null)), OeaCaptionQueue.keyCandidates(uri, null))
+        // A blank path is no path: it must not become an identity of its own.
+        assertEquals(listOf(OeaCaptionQueue.key(uri, null)), OeaCaptionQueue.keyCandidates(uri, "   "))
     }
 }

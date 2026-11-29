@@ -220,6 +220,46 @@ object OeaCaptionQueue {
     fun hasTranscript(context: Context, key: String, language: String, translated: Boolean = false): Boolean =
         transcript(context, key, language, translated).let { it.isFile && it.length() > 0 }
 
+    /**
+     * The keys a clip may have been filed under.
+     *
+     * A film reaches VIP as a file path, as a `content:` URI, or as a `file:` URI,
+     * and the transcript is filed under whichever the queue happened to know. The
+     * player opening the film two minutes later may know a different one — this is
+     * why a finished transcript could be written to 100% and then show nothing in
+     * the picture. Every shape a clip can arrive in is a candidate key; the lookup
+     * tries them all.
+     */
+    fun keyCandidates(uri: String, path: String?): List<String> {
+        val keys = ArrayList<String>(3)
+        val known = path?.takeIf { it.isNotBlank() }
+        if (known != null) keys += key(uri, known)
+        // A `file:` URI carries its own path. A `content:` one does not, which is
+        // exactly the case where the queue and the player cannot agree by themselves.
+        if (uri.startsWith("file:")) {
+            val derived = uri.removePrefix("file:").substringBefore('?')
+            if (derived.isNotBlank()) keys += key(uri, derived)
+        }
+        keys += key(uri, null)
+        return keys.distinct()
+    }
+
+    /**
+     * Every key this film might be filed under, including the ones its own job rows
+     * remember — a job carries both the URI it was queued with and the file path it
+     * had, so it is the bridge between the two identities.
+     */
+    private fun keysFor(context: Context, uri: String, path: String?): List<String> {
+        val related = jobs(context)
+            .filter { job ->
+                job.uri == uri ||
+                    (!path.isNullOrBlank() && job.path == path) ||
+                    (!job.path.isNullOrBlank() && job.path == path)
+            }
+            .map { it.key }
+        return (keyCandidates(uri, path) + related).distinct()
+    }
+
     /** Every transcript already written for a clip, in any language. */
     fun transcripts(context: Context, key: String): List<File> {
         val prefix = "$key."
@@ -258,6 +298,54 @@ object OeaCaptionQueue {
             }
         }
         return generated
+    }
+
+    /**
+     * A clip's transcripts, whichever identity the caller happens to hold.
+     *
+     * The player asks with what it has (a URI, sometimes a path, sometimes neither);
+     * the queue wrote with what it had. This is the lookup that makes the two meet,
+     * including through the job rows that remember both.
+     */
+    fun tracksFor(context: Context, uri: String, path: String?): List<OeaSubtitles.Track> =
+        keysFor(context, uri, path)
+            .flatMap { key -> tracks(context, key) }
+            .distinctBy { it.origin ?: it.name }
+
+    /**
+     * A cheap token that changes when a clip's transcripts change, so a player that
+     * is already open can notice a run finishing behind it.
+     */
+    fun stamp(context: Context, uri: String, path: String?): Long =
+        keysFor(context, uri, path)
+            .flatMap { key -> transcripts(context, key) }
+            .maxOfOrNull { it.lastModified() }
+            ?: 0L
+
+    /**
+     * What a written file actually contains, read back from the disk.
+     *
+     * The queue used to say "1,187 subtitles written" because it had 1,187 cues in
+     * memory. That is a claim about an artefact nobody had checked. This reads the
+     * file back and reports what is really in it, which is also the number the
+     * player will draw.
+     */
+    class Written(val file: File, val cues: Int, val firstMs: Long, val lastMs: Long)
+
+    /** Saves a transcript, then reads it back to see what was saved. */
+    fun storeVerified(
+        context: Context,
+        key: String,
+        language: String,
+        cues: List<OeaSubtitles.Cue>,
+        trackName: String,
+        translated: Boolean = false
+    ): Written? {
+        val file = store(context, key, language, cues, trackName, translated) ?: return null
+        val text = runCatching { file.readText() }.getOrNull() ?: return null
+        val back = OeaSubtitles.parse(file.name, text, OeaSubtitleLanguages.resolve(language)) ?: return null
+        if (back.isEmpty) return null
+        return Written(file, back.cues.size, back.cues.first().startMs, back.cues.last().endMs)
     }
 
     /** Writes a finished transcript and returns the file, or null if it could not be saved. */

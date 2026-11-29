@@ -632,6 +632,17 @@ jobs:
           grep -Fq 'com.oea.launcher.miniapps.OeaCaptionService' oea/src/main/AndroidManifest.xml
           grep -Fq 'OeaCaptionService.start(this)' "$PLAYER"
           grep -Fq 'OeaCaptionService.start(host)' "$VIDEO"
+          # A finished transcript is found whichever identity the player holds, and
+          # the row's "written" is a claim read back from the file.
+          grep -Fq 'fun keyCandidates(uri: String, path: String?): List<String>' "$QUEUE"
+          grep -Fq 'fun tracksFor(context: Context, uri: String, path: String?): List<OeaSubtitles.Track>' "$QUEUE"
+          grep -Fq 'fun stamp(context: Context, uri: String, path: String?): Long' "$QUEUE"
+          grep -Fq 'fun storeVerified(' "$QUEUE"
+          grep -Fq 'class Written(val file: File, val cues: Int' "$QUEUE"
+          grep -Fq 'OeaCaptionQueue.tracksFor(app, entry.uri.toString(), clip?.absolutePath)' "$PLAYER"
+          grep -Fq 'OeaCaptionQueue.storeVerified(' "$JOBSVC"
+          grep -Fq 'transcriptStamp = OeaCaptionQueue.stamp(app' "$PLAYER"
+          grep -Fq 'showTranscriptCheck' "$PLAYER"
           # A finished film is found again by its key: no second transcription.
           grep -Fq 'OeaCaptionQueue.tracks(app' "$PLAYER"
           grep -Fq 'OeaCaptionQueue.key(entry.uri.toString(), clip?.absolutePath)' "$PLAYER"
