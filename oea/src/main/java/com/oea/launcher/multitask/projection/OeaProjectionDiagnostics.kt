@@ -204,6 +204,15 @@ object OeaProjectionDiagnostics {
 
     // ---------------------------------------------------------------- experiment
 
+    /**
+     * The Stage-B experiment: a sequence of measured waits (frames over three
+     * seconds, an interaction settle, a re-read after leaving the app).
+     *
+     * Call from a worker, never from the UI thread. [run] already does — the
+     * settings screen starts it on its own `Thread` and reports progress back
+     * with `runOnUiThread` — because the whole point of this routine is to
+     * spend seconds observing, and a screen cannot both observe and respond.
+     */
     private fun runExperiment(
         rec: Recorder,
         context: Context,
@@ -241,6 +250,7 @@ object OeaProjectionDiagnostics {
         if (OeaLiveWindowManager.count() > 0) {
             rec.line("Stopping ${OeaLiveWindowManager.count()} running live window(s) for a clean experiment…")
             OeaLiveWindowManager.stopAll()
+            // vitals: background-thread — runExperiment() is started on a worker by the settings screen.
             Thread.sleep(500)
         }
 
@@ -418,6 +428,8 @@ object OeaProjectionDiagnostics {
         t0 = SystemClock.uptimeMillis()
         var frames = 0
         val frameWindow = 3_000L
+        // vitals: background-thread — runExperiment() is started on a worker by the settings screen.
+        // Measured observation, on that worker thread.
         while (SystemClock.uptimeMillis() - t0 < frameWindow) {
             val b = host.acquireLatestBitmap()
             if (b != null) {
@@ -480,6 +492,8 @@ object OeaProjectionDiagnostics {
 
         // ---------------------------------------------------------------- pillar 3: re-read
         rec.section("Foreground after the experiment (pillar 3)")
+        // vitals: background-thread — runExperiment() is started on a worker by the settings screen.
+        // Let the display settle before reading it back.
         Thread.sleep(600)
         val foregroundAfter = controller.activePackageOnDisplay(android.view.Display.DEFAULT_DISPLAY)
         val preserved = foregroundBefore != null && foregroundAfter == foregroundBefore
@@ -504,6 +518,8 @@ object OeaProjectionDiagnostics {
         t0 = SystemClock.uptimeMillis()
         OeaProjectionTrampolineActivity.finishLiving()
         host.release()
+        // vitals: background-thread — runExperiment() is started on a worker by the settings screen.
+        // Give the release a moment to land before verifying it.
         Thread.sleep(400)
         val stillOnDisplay = controller.packageOnDisplay(host.displayId, targetPackage)
         val stillOnPhone = controller.packageOnDisplay(android.view.Display.DEFAULT_DISPLAY, targetPackage)

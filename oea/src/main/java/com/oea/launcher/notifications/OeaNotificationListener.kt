@@ -80,6 +80,26 @@ object OeaNotificationState {
         }
     }
 
+    /**
+     * Clearable notification counts for every package, in one pass.
+     *
+     * [countForPackage] is right for one icon, but Home paints every badge at
+     * once: calling it per tile took the map's lock per tile and walked the whole
+     * map per tile, which is ~200 walks of a map that grows with every app on the
+     * phone, on the frame that follows each notification.
+     */
+    fun countsByPackage(): Map<String, Int> = synchronized(lock) {
+        val counts = HashMap<String, Int>()
+        for (value in active.values) {
+            val usable = runCatching {
+                value.isClearable && !value.isOngoing &&
+                    (value.notification.flags and Notification.FLAG_GROUP_SUMMARY) == 0
+            }.getOrDefault(false)
+            if (usable) counts[value.packageName] = (counts[value.packageName] ?: 0) + 1
+        }
+        counts
+    }
+
     fun snapshot(): List<StatusBarNotification> = synchronized(lock) {
         active.values.sortedByDescending { it.postTime }.toList()
     }

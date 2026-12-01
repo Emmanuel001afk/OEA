@@ -422,6 +422,9 @@ class OeaAutoCaption(
         if (!tooHot()) return
         val since = System.currentTimeMillis()
         var announced = false
+        // vitals: background-thread — OeaAutoCaption.start() runs this on "OeaVipCaption".
+        // Runs on the caption worker started in start(): waiting here is the
+        // point — the phone is too hot to keep decoding, and the UI is told why.
         while (!stopped.get() && tooHot() && System.currentTimeMillis() - since < MAX_HEAT_PAUSE_MS) {
             if (!announced) {
                 announced = true

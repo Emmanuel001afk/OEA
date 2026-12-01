@@ -334,6 +334,7 @@ object OeaProjectionLaunch {
                     break
                 }
                 try {
+                    // vitals: background-thread — the launch ladder runs on the session's projection thread.
                     Thread.sleep(120)
                 } catch (_: Throwable) {
                 }
@@ -569,6 +570,7 @@ object OeaProjectionLaunch {
         var onDisplay = false
         var leakedToPhone = false
         var waited = 0L
+        // vitals: background-thread — the launch ladder runs on the session's projection thread.
         while (waited <= TARGET_LAND_MS) {
             onDisplay = controller.packageOnDisplay(host.displayId, packageName)
             if (onDisplay) break
@@ -644,7 +646,12 @@ object OeaProjectionLaunch {
         )
     }
 
+    /**
+     * Lets the display settle between route attempts. Only ever called from the
+     * ladder, which [launch] documents as a background-thread routine.
+     */
     private fun waitQuiet(ms: Long) {
+        // vitals: background-thread — only called from the launch ladder, which runs on a worker.
         try {
             Thread.sleep(ms)
         } catch (_: Throwable) {

@@ -143,6 +143,8 @@ object OeaFaultLog {
     private const val FILE = "diagnostics/faults.tsv"
     private const val MAX_LINES = 240
     private const val MAX_BYTES = 160 * 1024
+    /** Lines that may wait for the writer; Logcat keeps the rest of any burst. */
+    private const val MAX_QUEUED = 64
 
     private val lock = Any()
     private val memory = ArrayDeque<OeaFaultRecord>()
@@ -155,15 +157,27 @@ object OeaFaultLog {
     fun init(context: Context) {
         synchronized(lock) {
             app = context.applicationContext
-            val file = file(context)
-            if (!file.exists()) return
-            val lines = runCatching { file.readLines() }.getOrDefault(emptyList())
+            val target = file(context)
+            if (!target.exists()) return
+            val lines = runCatching { target.readLines() }.getOrDefault(emptyList())
             lines.mapNotNull { OeaFaultRecord.parse(it.trim()) }.forEach { memory.addLast(it) }
             while (memory.size > MAX_LINES) memory.removeFirst()
         }
+        // The file read above happens once, before Home's first frame, so it is
+        // done the slow way; everything after it is appended on a worker.
+        ensureWriterStarted()
     }
 
-    /** Records are also mirrored to Logcat so a device connected to a PC shows them live. */
+    /**
+     * Records are also mirrored to Logcat so a device connected to a PC shows them live.
+     *
+     * This is called from inside fault handling — sometimes from a frame that is
+     * already late, sometimes from a thread that is about to die — so it never
+     * touches the disk itself. The line is queued and a single writer thread
+     * appends it, fsync included, off the main thread. That fsync is what made a
+     * contained fault cost a visible frame: Home's own fault handler runs on the
+     * UI thread, and `fd.sync()` on a busy phone is tens of milliseconds.
+     */
     fun record(entry: OeaFaultRecord) {
         Log.println(if (entry.action == FaultAction.ESCALATE) Log.ASSERT else Log.ERROR, TAG, "${entry.title()} — ${entry.reason}")
         val context = synchronized(lock) {
@@ -171,7 +185,12 @@ object OeaFaultLog {
             while (memory.size > MAX_LINES) memory.removeFirst()
             app
         }
-        if (persistence) context?.let { append(it, entry.toLine()) }
+        // Persistence is a preference the user can turn off; when it is on the
+        // line is queued. Logcat above is unconditional, so nothing is ever lost.
+        if (persistence) {
+            context?.let { ctx -> pending.offer { append(ctx, entry.toLine()) } }
+            ensureWriterStarted()
+        }
     }
 
     /** Newest first, for the Stability screen. */
@@ -181,6 +200,7 @@ object OeaFaultLog {
 
     fun clear(context: Context) {
         synchronized(lock) { memory.clear() }
+        pending.clear()
         runCatching { file(context).delete() }
     }
 
@@ -211,5 +231,41 @@ object OeaFaultLog {
                 runCatching { raf.fd.sync() }
             }
         }
+    }
+
+    // --------------------------------------------------------------- writer
+
+    /**
+     * One daemon thread appends queued lines and exits when the queue is empty.
+     * A fault storm therefore cannot spawn threads or grow the queue without
+     * bound: past [MAX_QUEUED] the newest line is still written to Logcat (see
+     * [record]) and the disk copy simply skips it.
+     */
+    private val pending = java.util.concurrent.LinkedBlockingQueue<() -> Unit>(MAX_QUEUED)
+    private val writerRunning = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    private fun ensureWriterStarted() {
+        if (pending.isEmpty()) return
+        if (!writerRunning.compareAndSet(false, true)) return
+        val started = runCatching {
+            Thread({
+                try {
+                    // Drain, then linger briefly so a burst of faults shares one
+                    // thread instead of starting one per record.
+                    var idle = 0
+                    while (idle < 10) {
+                        val work = pending.poll(300L, java.util.concurrent.TimeUnit.MILLISECONDS)
+                        if (work == null) idle++ else { idle = 0; runCatching { work() } }
+                    }
+                } catch (_: InterruptedException) {
+                    // Shutdown: whatever is queued is already in memory and in Logcat.
+                } finally {
+                    writerRunning.set(false)
+                }
+            }, "oea-fault-log").apply { isDaemon = true }
+            started.start()
+            true
+        }.getOrDefault(false)
+        if (!started) writerRunning.set(false)
     }
 }

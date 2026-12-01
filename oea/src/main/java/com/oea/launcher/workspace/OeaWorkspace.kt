@@ -1160,7 +1160,40 @@ class OeaWorkspace(context: Context) : FrameLayout(context) {
     internal fun findApp(key: String): OeaAppInfo? = appsByKey[key]
     internal fun cols() = store.gridColumns()
     internal fun rows() = store.gridRows()
-    internal fun isFrozen(pkg: String) = OeaAppFreezer.isFrozen(context, pkg)
+
+    /**
+     * Frozen packages, read once for a batch of tiles instead of once per tile.
+     *
+     * `OeaAppFreezer.isFrozen` resolves both stored sets through
+     * `getSharedPreferences(...).getStringSet(...)`, and `bindTile` called it for
+     * every icon on every page — up to ~200 preference reads, and the map copy
+     * each `getStringSet` makes of the stored set, inside one frame.
+     *
+     * The set is an explicit scope rather than a lazily-filled field: a lazy
+     * field kept answering after the rebuild that filled it, so freezing an app
+     * from Settings and then letting the notification listener repaint badges
+     * would have shown the old state until the next full rebuild. Only the two
+     * passes that read it in bulk open the scope, and both read it once.
+     */
+    private var frozenSnapshot: Set<String>? = null
+
+    /** App-lock keys, resolved once per badge pass for the same reason. */
+    private var lockedSnapshot: Set<String>? = null
+
+    private inline fun <T> readingFrozen(block: () -> T): T {
+        frozenSnapshot = OeaAppFreezer.allFrozen(context)
+        lockedSnapshot = OeaAppLockStore.lockedApps(context)
+        try {
+            return block()
+        } finally {
+            frozenSnapshot = null
+            lockedSnapshot = null
+        }
+    }
+
+    internal fun isFrozen(pkg: String): Boolean =
+        (frozenSnapshot ?: OeaAppFreezer.allFrozen(context)).contains(pkg)
+
     internal fun isHibernated(pkg: String) = pkg in OeaAppFreezer.hibernatedPackages(context)
 
     /** Drawer list: visible apps in the chosen order. */
@@ -1185,6 +1218,17 @@ class OeaWorkspace(context: Context) : FrameLayout(context) {
 
     internal fun drawerColumns() = max(4, min(6, cols()))
     internal fun drawerRowHeight() = dp(min(store.iconSizeDp(), 56) + 46)
+
+    /**
+     * Badges for one notification change, resolved from a single snapshot.
+     *
+     * `countForPackage` walks the live notification map under its lock, so a
+     * page of tiles calling it one by one took the lock once per tile and re-read
+     * the badge-style preference with it. One walk gives every count, and the
+     * style is read once.
+     */
+    private fun badgeCounts(): Map<String, Int> =
+        if (store.badgeStyle() == "off") emptyMap() else OeaNotificationState.countsByPackage()
 
     internal fun badgeFor(pkg: String): Int =
         if (store.badgeStyle() == "off") 0 else OeaNotificationState.countForPackage(pkg)
@@ -1569,6 +1613,14 @@ class OeaWorkspace(context: Context) : FrameLayout(context) {
             return
         }
         stage("layout normalization") { normalizeLayout() }
+        // One frozen-package read for the whole rebuild (see isFrozen): a rebuild
+        // binds every icon on every page, and each bind used to resolve the two
+        // frozen sets from SharedPreferences again.
+        readingFrozen { rebuildPages() }
+    }
+
+    /** The body of [rebuild], run with the frozen-package snapshot in scope. */
+    private fun rebuildPages() {
         val previousTiles = homeTiles.toList()
         homeTiles.clear()
         val target = ws.getCurrentPage()
@@ -1743,7 +1795,7 @@ class OeaWorkspace(context: Context) : FrameLayout(context) {
         tile.icon = iconFor(tile, app)
         tile.badgeCount = badgeFor(app.packageName)
         tile.frozen = isFrozen(app.packageName)
-        tile.locked = OeaAppLockStore.isLocked(context, appKey(app))
+        tile.locked = (lockedSnapshot ?: OeaAppLockStore.lockedApps(context)).contains(appKey(app))
         tile.dragging = false
     }
 
@@ -1835,21 +1887,31 @@ class OeaWorkspace(context: Context) : FrameLayout(context) {
     }
 
     /** Updates badges and frozen/locked states in place (no relayout). */
-    fun refreshBadges() {
+    fun refreshBadges() = readingFrozen { applyBadges() }
+
+    /**
+     * Repaints every badge and frozen/locked mark. Reads the frozen set once for
+     * the whole pass: this runs on each notification change (already throttled by
+     * `OeaNotificationState`), so the per-tile preference read it used to cost was
+     * paid again on every notification, not just on a rebuild.
+     */
+    private fun applyBadges() {
         val style = store.badgeStyle()
+        val counts = badgeCounts()
         (homeTiles + dockTiles).forEach { tile ->
             tile.badgeStyle = style
             val ref = tile.payload as? TileRef ?: return@forEach
             when {
                 ref.folder != null -> {
                     val members = ref.folder.members.mapNotNull(appsByKey::get)
-                    tile.badgeCount = members.sumOf { badgeFor(it.packageName) }
+                    tile.badgeCount = members.sumOf { counts[it.packageName] ?: 0 }
                 }
                 ref.item?.isShortcut == true -> tile.frozen = isFrozen(ref.item.packageName)
                 ref.app != null -> {
-                    tile.badgeCount = badgeFor(ref.app.packageName)
+                    tile.badgeCount = counts[ref.app.packageName] ?: 0
                     tile.frozen = isFrozen(ref.app.packageName)
-                    tile.locked = OeaAppLockStore.isLocked(context, appKey(ref.app))
+                    tile.locked = (lockedSnapshot ?: OeaAppLockStore.lockedApps(context))
+                        .contains(appKey(ref.app))
                 }
             }
         }
@@ -2898,7 +2960,8 @@ class OeaWorkspace(context: Context) : FrameLayout(context) {
         val folders = ws.folders().toMutableList()
         val dock = ws.dock().toMutableList()
 
-        fun commit() {
+        /** Publishes the edited layout. Each store write is an `apply()`. */
+        fun persist() {
             ws.replaceItems(items)
             ws.replaceFolders(folders)
             ws.setDock(dock)
@@ -2945,7 +3008,7 @@ class OeaWorkspace(context: Context) : FrameLayout(context) {
     private fun removeDragged(d: DragState) {
         val edit = Edit()
         edit.detach(d)
-        edit.commit()
+        edit.persist()
         if (d.source == Source.HOME_FOLDER) toast("Folder removed. Its apps are still in the app drawer.")
     }
 
@@ -2962,7 +3025,7 @@ class OeaWorkspace(context: Context) : FrameLayout(context) {
         edit.dock.remove(key)
         edit.dock.add(index.coerceIn(0, edit.dock.size), key)
         edit.items.removeAll { it.id == key }
-        edit.commit()
+        edit.persist()
     }
 
     private fun dropOnCell(d: DragState) {
@@ -2982,7 +3045,7 @@ class OeaWorkspace(context: Context) : FrameLayout(context) {
             val members = listOf(occupantItem.id, draggedKey!!)
             val title = suggestFolderName(members.mapNotNull(appsByKey::get))
             edit.folders += OeaWorkspaceStore.Folder("folder_" + System.currentTimeMillis(), title, page, cell, members)
-            edit.commit()
+            edit.persist()
             return
         }
         if (occupantFolder != null && !occupantFolder.isPair && draggedApp != null) {
@@ -2993,7 +3056,7 @@ class OeaWorkspace(context: Context) : FrameLayout(context) {
                 edit.folders[index] = folder.copy(members = (folder.members + draggedKey!!).distinct())
             }
             edit.items.removeAll { it.id == draggedKey }
-            edit.commit()
+            edit.persist()
             return
         }
         var targetCell = cell
@@ -3023,7 +3086,7 @@ class OeaWorkspace(context: Context) : FrameLayout(context) {
                 edit.items += OeaWorkspaceStore.Item(draggedKey!!, draggedApp.packageName, draggedApp.className, page, targetCell)
             }
         }
-        edit.commit()
+        edit.persist()
         ws.setCurrentPage(page)
     }
 
@@ -3060,7 +3123,7 @@ class OeaWorkspace(context: Context) : FrameLayout(context) {
             if (free != null) {
                 edit.items.removeAll { it.id == item.id }
                 edit.items += item.copy(page = page, cell = free)
-                edit.commit()
+                edit.persist()
                 if (page >= ws.pages()) ws.setPages(page + 1)
                 ws.setCurrentPage(page)
                 rebuild()
@@ -3123,7 +3186,7 @@ class OeaWorkspace(context: Context) : FrameLayout(context) {
             ref.dockIndex >= 0 && ref.app != null -> edit.dock.remove(appKey(ref.app))
             ref.item != null -> edit.items.removeAll { it.id == ref.item.id }
         }
-        edit.commit()
+        edit.persist()
         rebuild()
     }
 
@@ -3155,7 +3218,7 @@ class OeaWorkspace(context: Context) : FrameLayout(context) {
             val free = (capacity - 1 downTo 0).firstOrNull { it !in taken && !isWidgetCell(page, it) }
             if (free != null) {
                 edit.folders += folder.copy(page = page, cell = free)
-                edit.commit()
+                edit.persist()
                 if (page >= ws.pages()) ws.setPages(page + 1)
                 ws.setCurrentPage(page)
                 rebuild()

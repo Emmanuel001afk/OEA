@@ -106,7 +106,9 @@ class LanAdvertiser(private val context: Context, private val beacon: LanBeacon)
         registerNsd()
     }
 
+    /** Beacon loop. Started on an [OeaGuard] worker by [start], never inline. */
     private fun sendLoop(s: DatagramSocket) {
+        // vitals: background-thread — start() hands this loop to OeaGuard.start().
         while (running) {
             val data = DiscoveryPacket.beacon(beacon)
             for (target in NetInterfaces.broadcastTargets()) {
@@ -116,6 +118,7 @@ class LanAdvertiser(private val context: Context, private val beacon: LanBeacon)
         }
     }
 
+    /** Query loop. Started on an [OeaGuard] worker by [start], never inline. */
     private fun queryLoop(s: DatagramSocket) {
         val buf = ByteArray(512)
         val p = DatagramPacket(buf, buf.size)
@@ -241,6 +244,7 @@ class LanBrowser(private val context: Context, private val gameId: String?, priv
         while (running) {
             val q = DiscoveryPacket.query()
             for (t in NetInterfaces.broadcastTargets()) runCatching { s.send(DatagramPacket(q, q.size, t, LanAdvertiser.DISCOVERY_PORT)) }
+            // vitals: background-thread — start() hands this loop to OeaGuard.start().
             try { Thread.sleep(2000) } catch (_: InterruptedException) { break }
         }
     }

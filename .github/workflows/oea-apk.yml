@@ -41,6 +41,13 @@ jobs:
         # entry Game Boost does not recognise. Runs before the build so the
         # failure is readable.
         run: python3 tools/check-kotlin.py
+      - name: Platform vitals (main-thread work, battery ticks, widget updates)
+        # Catches what a compile cannot: work on the frame that does not belong
+        # there, a receiver that restarts services on every battery tick, a
+        # widget update that enumerates packages, a leaked Settings watcher.
+        # Each rule is a fault that was felt on a phone as a hang; see
+        # docs/platform-vitals-review-2026-12-01.md.
+        run: python3 tools/check-vitals.py
       - name: Check bundled character assets
         # The .oeac files are generated Python-side, so a bad rebuild can ship a
         # mesh whose weights do not sum to 1 or a shell wound inward. The loader
