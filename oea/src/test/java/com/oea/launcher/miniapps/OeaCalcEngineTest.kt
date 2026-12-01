@@ -230,6 +230,173 @@ class OeaCalcEngineTest {
         assertNull(OeaCalcEngine.sample("   ", 1.0))
     }
 
+    // ------------------------------------------- the functions a scientific calc has
+
+    @Test
+    fun secCosecAndCotExistAndAreReciprocals() {
+        // The reported gap: sec and cosec could not be typed at all. They are 1/cos,
+        // 1/sin and 1/tan -- and `cosec` is the same function as `csc`.
+        assertEquals(2.0, OeaCalcEngine.evaluate("sec(60)")!!, 1e-9)
+        assertEquals(2.0, OeaCalcEngine.evaluate("csc(30)")!!, 1e-9)
+        assertEquals(2.0, OeaCalcEngine.evaluate("cosec(30)")!!, 1e-9)
+        assertEquals(1.0, OeaCalcEngine.evaluate("cot(45)")!!, 1e-9)
+        assertEquals(1.0 / kotlin.math.cos(1.0), OeaCalcEngine.evaluate("sec(1)", isDeg = false)!!, 1e-9)
+    }
+
+    @Test
+    fun theVocabularyIsMatchedLongestFirst() {
+        // `cos` is a prefix of `cosec`, and `log` of `log2`/`log10`. Read shortest
+        // first, `cosec(30)` parses as `cos` followed by `ec(` and fails while every
+        // other name still works -- so this is pinned name by name.
+        assertEquals(2.0, OeaCalcEngine.evaluate("cosec(30)")!!, 1e-9)
+        assertEquals(3.0, OeaCalcEngine.evaluate("log10(1000)")!!, 1e-9)
+        assertEquals(3.0, OeaCalcEngine.evaluate("log2(8)")!!, 1e-9)
+        assertEquals(1.0, OeaCalcEngine.evaluate("sinh(asinh(1))")!!, 1e-9)
+        assertTrue(OeaCalcEngine.evaluate("asinh(1)")!! < 1.0)
+    }
+
+    @Test
+    fun secCosecAndCotAreUndefinedWhereTheirReciprocalIsZero() {
+        // The whole point of adding them honestly. cos(90°) is 6.1e-17, not 0, so a
+        // naive 1/cos prints 1.6e16 as if that were the secant; the secant at a right
+        // angle does not exist.
+        assertNull(OeaCalcEngine.evaluate("sec(90)"))
+        assertNull(OeaCalcEngine.evaluate("sec(270)"))
+        assertNull(OeaCalcEngine.evaluate("cosec(0)"))
+        assertNull(OeaCalcEngine.evaluate("cosec(180)"))
+        assertNull(OeaCalcEngine.evaluate("cot(0)"))
+        assertNull(OeaCalcEngine.evaluate("cot(180)"))
+    }
+
+    @Test
+    fun theRestOfTheScientificVocabularyExists() {
+        assertEquals(1.0, OeaCalcEngine.evaluate("sinh(asinh(1))")!!, 1e-9)
+        assertEquals(1.0, OeaCalcEngine.evaluate("cosh(acosh(1))")!!, 1e-9)
+        assertTrue(OeaCalcEngine.evaluate("tanh(atanh(0.5))")!! > 0.49)
+        assertEquals(3.0, OeaCalcEngine.evaluate("log2(8)")!!, 1e-9)
+        assertEquals(3.0, OeaCalcEngine.evaluate("logb(2, 8)")!!, 1e-9)
+        assertEquals(2.0, OeaCalcEngine.evaluate("cbrt(8)")!!, 1e-9)
+        assertEquals(kotlin.math.E, OeaCalcEngine.evaluate("exp(1)")!!, 1e-9)
+        assertEquals(30.0, OeaCalcEngine.evaluate("arcsin(0.5)")!!, 1e-9)
+        assertEquals(1.0, OeaCalcEngine.evaluate("lg(10)")!!, 1e-9)
+        assertEquals(6.0, OeaCalcEngine.evaluate("gcd(12, 18)")!!, 1e-9)
+        assertEquals(36.0, OeaCalcEngine.evaluate("lcm(12, 18)")!!, 1e-9)
+        assertEquals(10.0, OeaCalcEngine.evaluate("nCr(5, 2)")!!, 1e-9)
+        assertEquals(20.0, OeaCalcEngine.evaluate("nPr(5, 2)")!!, 1e-9)
+        assertEquals(55.0, OeaCalcEngine.evaluate("fib(10)")!!, 1e-9)
+    }
+
+    @Test
+    fun theNewFunctionsKeepTheirDomains() {
+        assertNull(OeaCalcEngine.evaluate("acosh(0.5)"))
+        assertNull(OeaCalcEngine.evaluate("atanh(1)"))
+        assertNull(OeaCalcEngine.evaluate("atanh(-1)"))
+        assertNull(OeaCalcEngine.evaluate("log2(0)"))
+        assertNull(OeaCalcEngine.evaluate("logb(1, 8)"))
+        assertNull(OeaCalcEngine.evaluate("gcd(4.5, 2)"))
+        assertNull(OeaCalcEngine.evaluate("nCr(2, 5)"))
+        assertNull(OeaCalcEngine.evaluate("fib(-1)"))
+        // 79 is past the exact range of a double: a wrong Fibonacci number looks
+        // exactly like a right one, so it is refused instead.
+        assertNull(OeaCalcEngine.evaluate("fib(79)"))
+    }
+
+    @Test
+    fun sigmaSumsAndProducts() {
+        // sum(index, from, to, expression) -- the notation on the sigma key.
+        assertEquals(55.0, OeaCalcEngine.evaluate("sum(k, 1, 10, k)")!!, 1e-9)
+        assertEquals(385.0, OeaCalcEngine.evaluate("sum(k, 1, 10, k²)")!!, 1e-9)
+        assertEquals(385.0, OeaCalcEngine.evaluate("sum(k, 1, 10, k^2)")!!, 1e-9)
+        assertEquals(120.0, OeaCalcEngine.evaluate("prod(k, 1, 5, k)")!!, 1e-9)
+        // 1 + 1.5 + 2 with a step of a half.
+        assertEquals(4.5, OeaCalcEngine.evaluate("sum(k, 1, 2, 0.5, k)")!!, 1e-9)
+        // The body may hold its own commas: gcd(k, 6) is a two-argument function, and
+        // reading the range's comma out of it would split the wrong place.
+        assertEquals(15.0, OeaCalcEngine.evaluate("sum(k, 1, 6, gcd(k, 6))")!!, 1e-9)
+        // A descending range sums downwards; an empty range is 0, which is the honest
+        // answer for a sum with no terms.
+        assertEquals(0.0, OeaCalcEngine.evaluate("sum(k, 1, 0, k)")!!, 1e-9)
+    }
+
+    @Test
+    fun aSigmaThatCannotBeReadIsNotHalfASum() {
+        // A step of zero would run forever; a body with a hole in it is not a sum.
+        assertNull(OeaCalcEngine.evaluate("sum(k, 1, 10, 0, k)"))
+        assertNull(OeaCalcEngine.evaluate("sum(k, 1, 10, foo(k))"))
+        assertNull(OeaCalcEngine.evaluate("sum(k, 1, 10000000, k)"))
+        assertNull(OeaCalcEngine.evaluate("sum(1, 1, 10, k)"))
+    }
+
+    // -------------------------------------------------- the plot, and its grid
+
+    @Test
+    fun thePlotCanVaryEitherAxis() {
+        // y = f(y) is a vertical line written the other way round; the graph could
+        // only ever substitute x, so half of what a person types could not be drawn.
+        assertEquals(2.0, OeaCalcEngine.sample("y^2", "y", kotlin.math.sqrt(2.0))!!, 1e-9)
+        assertEquals(0.5, OeaCalcEngine.sample("y/4", "y", 2.0)!!, 1e-9)
+        // The same expression, read along either axis: a vertical line y = 2 is the
+        // constant 2 in x, and a flat line y = 2 is the constant 2 in y.
+        assertEquals(2.0, OeaCalcEngine.sample("2", "y", 7.0)!!, 1e-9)
+        assertEquals(2.0, OeaCalcEngine.sample("2", "x", -7.0)!!, 1e-9)
+    }
+
+    @Test
+    fun thePlotBreaksAtPolesInsteadOfDrawingAWall() {
+        // tan(x) has a branch every π. Joined across the pole, the plot draws a
+        // vertical line that is not part of the function; the samples must break.
+        val samples = OeaCalcEngine.plot("tan(x)", "x", -3.0, 3.0, 601, ySpan = 6.0)
+        assertEquals(601, samples.size)
+        assertTrue(samples.any { it.broken })
+        assertTrue(samples.any { !it.broken })
+        // 1/x at 0 has no value at all.
+        val hyperbola = OeaCalcEngine.plot("1/x", "x", -1.0, 1.0, 201, ySpan = 2.0)
+        val middle = hyperbola[100]
+        assertTrue(middle.broken)
+    }
+
+    @Test
+    fun theGridStepIsANumberAPersonCountsIn() {
+        // 1, 2 or 5 times a power of ten: never a step whose labels read 1.37.
+        for (scale in listOf(0.2f, 1f, 7f, 40f, 300f, 2000f)) {
+            val step = OeaCalcEngine.gridStep(scale)
+            val mantissa = step / 10.0.pow(kotlin.math.floor(kotlin.math.log10(step)))
+            assertTrue("step $step for $scale is not 1/2/5", mantissa in listOf(1.0, 2.0, 5.0))
+        }
+        // A tighter scale must never give a coarser grid.
+        assertTrue(OeaCalcEngine.gridStep(400f) < OeaCalcEngine.gridStep(40f))
+    }
+
+    @Test
+    fun axisLabelsCarryOnlyTheDecimalsTheStepNeeds() {
+        assertEquals("0", OeaCalcEngine.axisLabel(0.004, 0.1))
+        assertEquals("2", OeaCalcEngine.axisLabel(2.0, 1.0))
+        assertEquals("0.5", OeaCalcEngine.axisLabel(0.5, 0.5))
+        assertEquals("0.02", OeaCalcEngine.axisLabel(0.02, 0.01))
+        assertEquals("-2", OeaCalcEngine.axisLabel(-2.0, 1.0))
+        // Never "-0": a grid labelled with a signed zero looks like a bug.
+        assertEquals("0", OeaCalcEngine.axisLabel(-0.0, 1.0))
+    }
+
+    @Test
+    fun backspaceTakesWholeTokens() {
+        // A backspace that leaves `si` behind looks like a bug; one that takes the
+        // prefix the keypad typed is what the user meant.
+        assertEquals("", OeaCalcEngine.backspace("sec("))
+        assertEquals("1+", OeaCalcEngine.backspace("1+cosec("))
+        assertEquals("", OeaCalcEngine.backspace("sum(k,1,10,"))
+        assertEquals("2+", OeaCalcEngine.backspace("2+logb("))
+    }
+
+    @Test
+    fun superscriptPowersFromTheKeypadAreExponents() {
+        // The scientific keypad's `x²` key writes `x²`, not `sqr(`; the superscript
+        // has to mean ^(2) or the key types nothing the evaluator can read.
+        assertEquals(9.0, OeaCalcEngine.evaluate("3²")!!, 1e-9)
+        assertEquals(27.0, OeaCalcEngine.evaluate("3³")!!, 1e-9)
+        assertEquals(100.0, OeaCalcEngine.evaluate("10²")!!, 1e-9)
+    }
+
     // ----------------------------------------------------------------- programmer
 
     @Test

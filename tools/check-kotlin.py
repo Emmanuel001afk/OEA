@@ -556,6 +556,47 @@ def check_field_access(rel: str, src: str, model: dict[str, set[str]], strict_fi
 
 # ----------------------------------------------------------------------- main
 
+def all_sources() -> list[str]:
+    out = []
+    for base in MODULES:
+        for dirpath, _, names in os.walk(os.path.join(ROOT, base, "src")):
+            for nm in names:
+                if nm.endswith(".kt"):
+                    out.append(os.path.join(dirpath, nm))
+    return out
+
+
+def check_drawables_exist() -> list[str]:
+    """Every `R.drawable.x` must have a resource file behind it.
+
+    This is a compile error the static check used to walk straight past: the build
+    failed on `R.drawable.oic_my_location` -- a name that looks exactly like the 133
+    real `oic_*` icons beside it -- and nothing here noticed until CI did. Referencing
+    a drawable is a symbol lookup, and this checker's job is symbols.
+    """
+    problems = []
+    res = os.path.join(ROOT, "oea", "src", "main", "res")
+    declared: set[str] = set()
+    for dirpath, _, names in os.walk(res):
+        for nm in names:
+            base = nm.split(".")[0]
+            if dirpath.rstrip("/").split("/")[-1].startswith("drawable") or "drawable" in dirpath:
+                declared.add(base)
+    for f in all_sources():
+        if not f.endswith(".kt"):
+            continue
+        src = open(f, encoding="utf-8").read()
+        rel = os.path.relpath(f, ROOT)
+        # `android.R.drawable.*` is the platform's own set, which is not in this
+        # repository and needs no check; only this app's `R.drawable` is ours.
+        for m in re.finditer(r"(?<![\w.])R\.drawable\.(\w+)", src):
+            if m.group(1) in declared:
+                continue
+            line = src[: m.start()].count("\n") + 1
+            problems.append(f"{rel}:{line}: R.drawable.{m.group(1)} does not exist in res/drawable")
+    return problems
+
+
 def main() -> int:
     files = []
     for base in MODULES:
@@ -625,6 +666,7 @@ def main() -> int:
             problems += check_manifest_classes(p)
 
     problems += check_app_registration()
+    problems += check_drawables_exist()
 
     settings = open(os.path.join(ROOT, "settings.gradle"), encoding="utf-8").read()
     for m in re.finditer(r'include\(":([^"]+)"\)', settings):
