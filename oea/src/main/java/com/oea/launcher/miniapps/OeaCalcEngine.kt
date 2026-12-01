@@ -585,15 +585,15 @@ internal object OeaCalcEngine {
             if (comma >= 0 && depthAt(body, comma) == 0) {
                 val candidateStep = body.substring(0, comma)
                 val candidateBody = body.substring(comma + 1)
-                val probe = OeaCalcEngine.evaluate(candidateStep, isDeg)
-                // A real step is a non-zero constant that parses *and* whose removal
-                // still leaves a body that reads at the first term. `sum(k, 1, 10, k)`
-                // has a top-level comma whose left side (`k`) does not parse as a
-                // constant, so it stays the body -- which is how the plain form is
-                // distinguished from the stepped one without guessing.
-                if (probe != null &&
+                val probe: Double? = OeaCalcEngine.evaluate(candidateStep, isDeg)
+                // A real step is a constant that parses *and* whose removal still
+                // leaves a body that reads at the first term. `sum(k, 1, 10, k)` has a
+                // top-level comma whose left side (`k`) does not parse as a constant,
+                // so it stays the body -- which is how the plain form is distinguished
+                // from the stepped one without guessing.
+                val restReads: Boolean = probe != null &&
                     Parser(candidateBody, isDeg, variables + (index to from)).parse() != null
-                ) {
+                if (restReads) {
                     // The step reads as a constant and the rest still reads as a body,
                     // so this *is* the stepped form. A step of zero is refused here
                     // rather than falling back to the unstepped reading, which would
@@ -606,8 +606,10 @@ internal object OeaCalcEngine {
             }
             // A step that was written and does not parse is an error; a step that was
             // not written at all is 1.
-            val step = if (stepText != null) {
-                OeaCalcEngine.evaluate(stepText, isDeg)?.takeIf { it.isFinite() } ?: return null
+            val step: Double = if (stepText != null) {
+                val parsed = OeaCalcEngine.evaluate(stepText, isDeg)
+                if (parsed == null || !parsed.isFinite()) return null
+                parsed
             } else {
                 1.0
             }
@@ -618,12 +620,12 @@ internal object OeaCalcEngine {
             // A step pointing away from `to` means no terms, and the sum of no terms
             // is 0 (the product of none is 1) -- that is arithmetic, not a failure.
             // `sum(k, 1, 0, k)` is legitimately 0.
-            val count = ((to - from) / step).let { if (it < 0) 0.0 else it }
-            if (!count.isFinite() || count > MAX_TERMS) return null
+            val expectedTerms = ((to - from) / step).let { if (it < 0) 0.0 else it }
+            if (!expectedTerms.isFinite() || expectedTerms > MAX_TERMS) return null
 
             var accumulator = if (kind == "prod" || kind == "product") 1.0 else 0.0
             var term = from
-            var count = 0
+            var taken = 0
             while ((step > 0 && term <= to + 1e-12) || (step < 0 && term >= to - 1e-12)) {
                 val value = Parser(expressionText, isDeg, variables + (index to term)).parse()
                     ?.takeIf { it.isFinite() } ?: return null
@@ -631,21 +633,21 @@ internal object OeaCalcEngine {
                 else accumulator + value
                 if (!accumulator.isFinite()) return null
                 term += step
-                if (++count > MAX_TERMS) return null
+                if (++taken > MAX_TERMS) return null
             }
             return accumulator
         }
 
         /** Bracket depth at [at] within [text], used to find a top-level comma. */
         private fun depthAt(text: String, at: Int): Int {
-            var depth = 0
+            var level = 0
             for (k in 0 until at) {
                 when (text[k]) {
-                    '(', '[', '{' -> depth++
-                    ')', ']', '}' -> depth--
+                    '(', '[', '{' -> level++
+                    ')', ']', '}' -> level--
                 }
             }
-            return depth
+            return level
         }
 
         /**
@@ -754,8 +756,8 @@ internal object OeaCalcEngine {
                 // Integer-only helpers. Non-integers are refused rather than rounded:
                 // a GCD of 4.5 is not a thing, and silently returning something is how
                 // a calculator loses trust.
-                "gcd" -> whole(argument)?.let { a -> a.takeIf { it > 0 } }
-                "lcm" -> whole(argument)?.takeIf { it > 0 }
+                "gcd" -> whole(argument)?.takeIf { it > 0 }?.toDouble()
+                "lcm" -> whole(argument)?.takeIf { it > 0 }?.toDouble()
                 "fib" -> fibonacci(whole(argument))
                 else -> null
             }
