@@ -71,7 +71,17 @@ class OeaPowerSaveReceiver : BroadcastReceiver() {
         val pm = context.getSystemService(PowerManager::class.java)
         val saverOn = pm?.isPowerSaveMode == true
         val deviceUltra = isDeviceUltraSaving(context)
-        Log.i(TAG, "Battery saver: $saverOn deviceUltra=$deviceUltra")
+        // This runs on the main thread and BATTERY_CHANGED arrives on *every*
+        // battery tick for the life of the process — so what is *not* done here
+        // matters as much as what is. The transient branch below used to stop or
+        // restart the wake service and the island overlay on every tick, which
+        // re-posted both foreground notifications and re-registered the sensor
+        // listeners several times a minute on a phone sitting on a desk. Only a
+        // real change of state is acted on now; the steady state is a no-op.
+        val state = if (saverOn || deviceUltra) "saving" else "normal"
+        if (state == lastAppliedState) return
+        lastAppliedState = state
+        Log.i(TAG, "Battery saver: $saverOn deviceUltra=$deviceUltra -> $state")
         if (saverOn || deviceUltra) {
             // Entering saver: pause expensive work but preserve settings, keep mini-apps whitelisted
             OeaPower.restoreIfNeeded(context)
@@ -120,6 +130,9 @@ class OeaPowerSaveReceiver : BroadcastReceiver() {
 
     private fun handleBoot(context: Context) {
         Log.i(TAG, "Boot completed — restoring OEA state")
+        // A fresh process starts with no opinion about the saver; the first
+        // battery tick establishes it instead of being swallowed as "unchanged".
+        lastAppliedState = null
         try { OeaPower.restoreIfNeeded(context) } catch (_: Throwable) {}
         try { OeaPower.syncWakeService(context) } catch (_: Throwable) {}
         try { OeaLowMode.apply(context) } catch (_: Throwable) {}
@@ -140,5 +153,14 @@ class OeaPowerSaveReceiver : BroadcastReceiver() {
 
     companion object {
         private const val TAG = "OeaPowerSave"
+
+        /**
+         * The saver state last acted on ("saving" / "normal"), or null before the
+         * first tick of this process. BATTERY_CHANGED is sticky and repeats for
+         * every level change, so without this every tick re-entered the whole
+         * restore path — stopping and starting the wake service and the island
+         * overlay and re-posting their notifications.
+         */
+        @Volatile private var lastAppliedState: String? = null
     }
 }

@@ -314,6 +314,7 @@ class LanClientLink private constructor(private val socket: Socket, private val 
             val packet = DatagramPacket(buf, buf.size)
             // Say hello a few times; UDP is used once the host acknowledges.
             OeaGuard.start("oea-lanc-hello", "lan-client") {
+                // vitals: background-thread — OeaGuard.start() runs this on its own worker.
                 for (attempt in 0 until 6) {
                     if (closed || udpWorks) break
                     sendUdp(LanFrames.UDP_HELLO, ByteArray(0), 0, 0)

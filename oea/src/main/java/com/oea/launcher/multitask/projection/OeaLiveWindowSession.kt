@@ -216,13 +216,17 @@ class OeaLiveWindowSession(
         startWatchdog()
     }
 
-    /** True once a frame newer than [framesAtStart] has reached the presenter. */
+    /**
+     * True once a frame newer than [framesAtStart] has reached the presenter.
+     * Call from a worker: this waits, bounded by [budgetMs], for a frame.
+     */
     private fun awaitNewFrameSince(framesAtStart: Long, budgetMs: Long): Boolean {
         val deadline = SystemClock.uptimeMillis() + budgetMs
         while (SystemClock.uptimeMillis() < deadline) {
             if (released) return false
             if ((host?.framesReceived ?: 0L) > framesAtStart) return true
             try {
+                // vitals: background-thread — awaitNewFrameSince() runs on the session's projection thread.
                 Thread.sleep(FIRST_FRAME_POLL_MS)
             } catch (_: Throwable) {
                 return (host?.framesReceived ?: 0L) > framesAtStart
@@ -356,37 +360,45 @@ class OeaLiveWindowSession(
         if (pkg == packageName) lastEventUptime = SystemClock.uptimeMillis()
     }
 
-    private fun startWatchdog() {
-        handler.post(object : Runnable {
-            override fun run() {
-                if (released || state == OeaProjectionState.STOPPED || state == OeaProjectionState.FAILED) return
-                val displayHost = host
-                if (displayHost == null) {
-                    handler.postDelayed(this, WATCHDOG_MS)
-                    return
-                }
-                val stillThere = controller.packageOnDisplay(displayHost.displayId, packageName)
-                val now = SystemClock.uptimeMillis()
-                val lastFrame = displayHost.lastFrameUptimeMs
-                val fresh = lastFrame > 0 && now - lastFrame < STALE_AFTER_MS ||
-                        (lastFrame == 0L && now - startedAt < STALE_AFTER_MS)
-                runOnMain {
-                    if (!stillThere) {
-                        demote(
-                            "$appLabel is no longer on the private display (it was closed or moved on its own). " +
-                                "This window is no longer live."
-                        )
-                    } else {
-                        when {
-                            state == OeaProjectionState.VIEW_ONLY -> Unit
-                            !fresh -> overlay?.setStatusBadge("STALE", 0xFFFFB86B.toInt())
-                            else -> overlay?.setStatusBadge("LIVE", 0xFF7AE7C7.toInt())
-                        }
+    /**
+     * Watches the private display from the session's own worker: is the app still
+     * on it, and are frames still arriving? Named and held in a field so [close]
+     * can stop it by identity rather than relying on a looper that is about to
+     * quit, and re-armed only while the session is alive.
+     */
+    private val watchdog = object : Runnable {
+        override fun run() {
+            if (released || state == OeaProjectionState.STOPPED || state == OeaProjectionState.FAILED) return
+            val displayHost = host
+            if (displayHost == null) {
+                if (!released) handler.postDelayed(this, WATCHDOG_MS)
+                return
+            }
+            val stillThere = controller.packageOnDisplay(displayHost.displayId, packageName)
+            val now = SystemClock.uptimeMillis()
+            val lastFrame = displayHost.lastFrameUptimeMs
+            val fresh = lastFrame > 0 && now - lastFrame < STALE_AFTER_MS ||
+                    (lastFrame == 0L && now - startedAt < STALE_AFTER_MS)
+            runOnMain {
+                if (!stillThere) {
+                    demote(
+                        "$appLabel is no longer on the private display (it was closed or moved on its own). " +
+                            "This window is no longer live."
+                    )
+                } else {
+                    when {
+                        state == OeaProjectionState.VIEW_ONLY -> Unit
+                        !fresh -> overlay?.setStatusBadge("STALE", 0xFFFFB86B.toInt())
+                        else -> overlay?.setStatusBadge("LIVE", 0xFF7AE7C7.toInt())
                     }
                 }
-                handler.postDelayed(this, WATCHDOG_MS)
             }
-        })
+            if (!released) handler.postDelayed(this, WATCHDOG_MS)
+        }
+    }
+
+    private fun startWatchdog() {
+        handler.post(watchdog)
     }
 
     private fun demote(message: String) {
@@ -492,6 +504,14 @@ class OeaLiveWindowSession(
         if (released) return
         released = true
         state = OeaProjectionState.STOPPED
+        // Stop the two background loops by name before their loopers go away.
+        // quitSafely() drops *pending* messages, but both the reader poll and the
+        // watchdog reschedule themselves at the top of their own run(), so a
+        // message that is already executing re-arms itself after the quit — and
+        // the watchdog's `postDelayed(this)` then keeps a service-window query
+        // running against a session the user already closed.
+        runCatching { frameHandler.removeCallbacks(readerPoll) }
+        runCatching { handler.removeCallbacksAndMessages(null) }
         thread.quitSafely()
         frameThread.quitSafely()
         // Release on main: surface teardown must not race view drawing.

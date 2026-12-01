@@ -95,7 +95,8 @@ class OeaWorkspaceStore private constructor(context: Context) {
 
     fun folders(): List<Folder> {
         val raw = prefs.getString(KEY_FOLDERS, null) ?: return emptyList()
-        return runCatching {
+        parsedFolders?.takeIf { it.raw === raw || it.raw == raw }?.let { return it.value }
+        val parsed = runCatching {
             val a = JSONArray(raw)
             (0 until a.length()).map { i ->
                 val o = a.getJSONObject(i)
@@ -109,9 +110,22 @@ class OeaWorkspaceStore private constructor(context: Context) {
                     o.optString("kind", KIND_FOLDER).ifBlank { KIND_FOLDER }
 )
             }
-        }.getOrDefault(emptyList())
+        }.getOrNull()
+        val value = parsed ?: return emptyList()
+        parsedFolders = Parsed(raw, value)
+        return value
     }
 
+    /**
+     * Writes the Home layout. Runs on the main thread (it is called from a drag,
+     * a folder edit and a resize), so every JSON array it builds is small and the
+     * write is `apply()`: the value is published to the in-memory map at once —
+     * so the next `items()` already returns it — and the disk copy is queued.
+     *
+     * This used to be a `commit()`: three synchronous file writes per drop, after
+     * the user had already lifted their finger. On a phone with a busy flash that
+     * is the pause you feel between dropping an icon and seeing it settle.
+     */
     fun replaceItems(values: List<Item>) {
         val a = JSONArray()
         values.forEach { i ->
@@ -196,9 +210,26 @@ class OeaWorkspaceStore private constructor(context: Context) {
         if (keptFolders != folders) replaceFolders(keptFolders)
     }
 
+    /**
+     * Parsed JSON, kept against the exact string it came from.
+     *
+     * `items()` and `folders()` are called many times per rebuild — once to
+     * normalise the layout, once per page, once to check for missing apps — and
+     * each call used to rebuild the whole `JSONArray`. The string a preference
+     * holds does not change until something writes it, so the parsed list is
+     * reused while it is the same string and dropped the moment it is not.
+     * `===` covers the normal case (SharedPreferences hands back the instance it
+     * holds); `==` covers an implementation that copies.
+     */
+    private class Parsed<T>(val raw: String, val value: List<T>)
+
+    @Volatile private var parsedItems: Parsed<Item>? = null
+    @Volatile private var parsedFolders: Parsed<Folder>? = null
+
     private fun readItems(): List<Item> {
         val raw = prefs.getString(KEY_ITEMS, null) ?: return emptyList()
-        return runCatching {
+        parsedItems?.takeIf { it.raw === raw || it.raw == raw }?.let { return it.value }
+        val parsed = runCatching {
             val a = JSONArray(raw)
             (0 until a.length()).map { i ->
                 val o = a.getJSONObject(i)
@@ -214,7 +245,10 @@ class OeaWorkspaceStore private constructor(context: Context) {
                     o.optString("label", "").takeIf(String::isNotBlank)
 )
             }
-        }.getOrDefault(emptyList())
+        }.getOrNull()
+        val value = parsed ?: return emptyList()
+        parsedItems = Parsed(raw, value)
+        return value
     }
 
     companion object {

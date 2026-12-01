@@ -289,7 +289,12 @@ object OeaMessagingApp {
         val read = (prefs.getStringSet(KEY_MARKED_READ, emptySet()) ?: emptySet()).toMutableSet()
         val unread = (prefs.getStringSet(KEY_MARKED_UNREAD, emptySet()) ?: emptySet()).toMutableSet()
         if (on) { read.add(key); unread.remove(key) } else { read.remove(key); unread.add(key) }
-        prefs.edit().putStringSet(KEY_MARKED_READ, read).putStringSet(KEY_MARKED_UNREAD, unread).commit()
+        // apply(), not commit(): the two stored sets are published to the in-memory
+        // map synchronously (so markedUnread()/markedRead() see them at once) and
+        // the disk write is queued. A commit() here is a synchronous file write on
+        // whichever thread asked — and "mark conversation read" is also reached from
+        // the thread screen on the UI thread, right after a tap.
+        prefs.edit().putStringSet(KEY_MARKED_READ, read).putStringSet(KEY_MARKED_UNREAD, unread).apply()
     }
 
     internal fun clearReadOverrides(ctx: Context, address: String) {
@@ -299,7 +304,7 @@ object OeaMessagingApp {
         val read = (prefs.getStringSet(KEY_MARKED_READ, emptySet()) ?: emptySet()).toMutableSet()
         val unread = (prefs.getStringSet(KEY_MARKED_UNREAD, emptySet()) ?: emptySet()).toMutableSet()
         if (read.remove(key) || unread.remove(key)) {
-            prefs.edit().putStringSet(KEY_MARKED_READ, read).putStringSet(KEY_MARKED_UNREAD, unread).commit()
+            prefs.edit().putStringSet(KEY_MARKED_READ, read).putStringSet(KEY_MARKED_UNREAD, unread).apply()
         }
     }
 
@@ -1585,12 +1590,19 @@ internal class MessagingScreen(val host: Activity, val palette: OeaPalette) {
         }
     }
 
-    /** Adds or removes one canonical address from a stored set. Thread-safe enough for the io pool. */
+    /**
+     * Adds or removes one canonical address from a stored set.
+     *
+     * Only ever called from `runSelectedAction`'s io pool, where a synchronous
+     * write is acceptable — and even there `apply()` is used, because the batch
+     * writes the same preference once per selected conversation: N commits meant
+     * N fsyncs of the same file, where N applies collapse into one queued write.
+     */
     private fun toggleStoredSet(key: String, thread: OeaMessagingApp.SmsThread, on: Boolean) {
         val prefs = OeaMessagingApp.prefs(host)
         val values = (prefs.getStringSet(key, emptySet()) ?: emptySet()).toMutableSet()
         if (on) values.add(thread.canonicalKey) else values.remove(thread.canonicalKey)
-        prefs.edit().putStringSet(key, values).commit()
+        prefs.edit().putStringSet(key, values).apply()
     }
 
     /** Every starred message, gathered from the threads that own them. */

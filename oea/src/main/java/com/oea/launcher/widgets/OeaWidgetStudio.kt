@@ -8,6 +8,47 @@ import android.text.format.DateFormat
 import android.widget.RemoteViews
 import kotlin.math.roundToInt
 
+/**
+ * Runs a widget update off the thread that draws Home.
+ *
+ * An `AppWidgetProvider` is created by Android inside whatever process hosts the
+ * widget, and for OEA's own widgets that process is OEA — the launcher. Its
+ * `onUpdate` therefore runs on the *main thread* of the home screen. Reading a
+ * preference there is cheap; decoding the last camera photo with `BitmapFactory`
+ * plus an EXIF pass, listing a directory and re-orienting a bitmap is not — and
+ * a widget is refreshed whenever Android feels like it, including mid-swipe. A
+ * provider that does real work in `onUpdate` turns every refresh into dropped
+ * frames, which is what a launcher shows as "it goes slow and then stops
+ * answering".
+ *
+ * Every provider here therefore does its work inside [submit], which keeps one
+ * daemon thread for the whole process and runs the update there, obtaining its
+ * own `AppWidgetManager`. `updateAppWidget` and `PendingIntent` are both safe to
+ * call off the main thread; only a view hierarchy would not be.
+ */
+internal object OeaWidgetWork {
+    private val worker = java.util.concurrent.Executors.newSingleThreadExecutor { task ->
+        Thread(task, "oea-widget").apply { isDaemon = true; priority = Thread.NORM_PRIORITY - 1 }
+    }
+
+    /**
+     * Queues [block] with an `AppWidgetManager` for [context]. A failure inside
+     * one provider must not poison the thread, so each task is contained the way
+     * the rest of OEA contains a fault: logged, then dropped.
+     */
+    fun submit(context: android.content.Context, block: (android.appwidget.AppWidgetManager) -> Unit) {
+        val app = context.applicationContext
+        val queued = runCatching { worker.execute { dispatch(app, block) } }.isSuccess
+        if (!queued) dispatch(app, block)
+    }
+
+    private fun dispatch(context: android.content.Context, block: (android.appwidget.AppWidgetManager) -> Unit) {
+        val manager = runCatching { android.appwidget.AppWidgetManager.getInstance(context) }.getOrNull() ?: return
+        runCatching { block(manager) }
+            .onFailure { com.oea.launcher.fault.OeaFaultShield.note("widget:update", it) }
+    }
+}
+
 /** Shared looks and lightweight content controls for OEA's own RemoteViews widgets. */
 object OeaWidgetStudio {
     data class Preset(

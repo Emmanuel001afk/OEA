@@ -36,15 +36,19 @@ import java.util.concurrent.atomic.AtomicLong
  *
  * A fault that reaches the main thread's own uncaught-exception handler has
  * already unwound `Looper.loop()`, so merely posting a recovery Runnable would
- * never run — nothing pumps that queue once the loop has returned. When the
- * fault belongs to a game (or any other OEA screen) rather than Home itself,
- * [onUncaught] handles it and then resumes the very same Looper in place
- * (its `MessageQueue` was never destroyed, only the pump loop returned). That
- * is what actually keeps OEA alive and the default launcher unchanged instead
- * of the whole process dying — which is what used to carry the user out of
- * OEA and back to Android's "set default launcher" prompt. Repeated crashes in
- * a short window still fall through to a real process restart rather than
- * looping forever.
+ * never run — nothing pumps that queue once the loop has returned.
+ *
+ * This used to be "fixed" by calling `Looper.loop()` again from inside the
+ * handler. That was removed after it was traced on a phone: the unwound stack
+ * took the current `ActivityThread` message handler with it, so the re-entered
+ * loop drained the queue with no handler that could resume a paused Activity,
+ * draw a view or dispatch a touch. The process stayed alive, Home stayed on
+ * screen and answered nothing — the "have to switch the phone off and on
+ * again" symptom — and because the crash never reached Android, nothing ever
+ * restarted OEA. A hard restart is now always the lesser harm: Android brings
+ * Home straight back, the saved workspace is reattached, and the fault is in
+ * the log. Only a fault that was *handled where it happened* (see [guard]) is
+ * contained in place, because there the stack is intact.
  *
  * Nothing here is a substitute for fixing the fault; the point is that a fault
  * in one part of OEA must never be visible as a launcher crash.
@@ -239,55 +243,17 @@ object OeaFaultShield {
 
     // ------------------------------------------------------------- fault intake
 
-    /** How many times in a row we have resumed the main Looper after a game-screen fault. */
-    private val consecutiveMainResumes = AtomicInteger()
-
     private fun onUncaught(thread: Thread, error: Throwable) {
         val kind = OeaFaultPolicy.classify(thread, mainThread, frontIsRecoverableScreen)
         val subsystem = subsystemOf(thread, error)
-        // An uncaught fault on the main thread has already unwound Looper.loop(),
-        // which stops the message queue from being pumped — merely posting a
-        // "close the screen" Runnable at this point would never run, and the
-        // process is a zombie until Android kills it. The only way to actually
-        // keep Home alive is to resume pumping that same Looper ourselves right
-        // here, after handling the fault, instead of letting the thread finish
-        // and the process die. This only applies while a game or other OEA
-        // screen (not Home itself) was in front: Home's own main-thread faults
-        // keep going through [escalate], exactly as before.
         if (thread === mainThread) {
-            if (kind == ThreadKind.MAIN_SCREEN && frontScreen != null && homeRendered &&
-                consecutiveMainResumes.get() < MAX_CONSECUTIVE_RESUMES
-            ) {
-                consecutiveMainResumes.incrementAndGet()
-                val seen = runCatching { countRecent(subsystem) }.getOrDefault(1)
-                val input = FaultInput(
-                    kind = kind, subsystem = subsystem, repeats = seen, windowMs = OeaFaultPolicy.WINDOW_MS,
-                    fatalError = OeaFaultPolicy.isFatalError(error), stackOverflow = OeaFaultPolicy.isStackOverflow(error),
-                    alreadyInSafeMode = safeMode, homeRendered = homeRendered, onOeaScreen = true
-                )
-                val decision = OeaFaultPolicy.decide(input)
-                val record = OeaFaultRecord.of(kind, thread, subsystem, error, decision.action, decision.reason, seen, processName())
-                runCatching { OeaFaultLog.record(record) }
-                publish(record)
-                // The crashed call stack has already unwound; nothing it held is
-                // still running, so acting now (closing the game's activity) is safe.
-                runCatching { act(decision.action) }
-                // Repeated crashes in a short window fall through to a real
-                // process restart instead of resuming forever; once this session
-                // has gone 15s without another main-thread game fault, forgive it.
-                main.postDelayed({ consecutiveMainResumes.set(0) }, 15_000L)
-                // Resume the SAME Looper (its MessageQueue was never destroyed,
-                // only the pump loop returned): this is what actually prevents
-                // the process from dying and Android from forgetting OEA is the
-                // default launcher. If resuming itself faults again, handle that
-                // fault the same way (it still counts against the limit above).
-                try {
-                    Looper.loop()
-                } catch (inner: Throwable) {
-                    onUncaught(thread, inner)
-                }
-                return
-            }
+            // Never resume Looper.loop() from here. The stack that unwound on the
+            // way in is the one that carries ActivityThread's own message
+            // handling; re-entering the loop without it leaves a process that
+            // pumps messages nothing can serve. The user sees a frozen Home that
+            // a restart cures, and Android never learns the process is broken, so
+            // it never restarts it either. Handing the fault back makes Android
+            // replace the process; Home comes back on the saved workspace.
             val seen = runCatching { countRecent(subsystem) }.getOrDefault(1)
             runCatching {
                 OeaFaultLog.record(
@@ -580,6 +546,4 @@ object OeaFaultShield {
 
     private const val TICK_MS = 1_000L
     private const val STALL_TICKS = 6L
-    /** Consecutive main-thread game faults resumed in place before a real process restart is used instead. */
-    private const val MAX_CONSECUTIVE_RESUMES = 5
 }

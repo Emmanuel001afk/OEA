@@ -158,6 +158,14 @@ object OeaShell {
      * Runs [command] then polls [check] until Android reports the wanted state.
      * Android sometimes applies an appops or secure-settings change a moment
      * after the command returns, so one immediate read is not proof.
+     *
+     * This sleeps between reads, so it must never be called on the UI thread.
+     * It always was called from a worker until the self-repair path was wired
+     * into a settings row; that path runs on the main thread, and four 220 ms
+     * sleeps plus four provider reads is over a second of a frozen screen with
+     * no spinner. Off the UI thread it behaves exactly as before; on it, the
+     * verification is skipped and the caller is told the command was issued but
+     * not confirmed, which is the honest answer for a screen that cannot wait.
      */
     fun applyAndVerify(command: String, attempts: Int = 4, pauseMs: Long = 220L, check: () -> Boolean): Boolean {
         val result = run(command)
@@ -165,6 +173,11 @@ object OeaShell {
             lastError = result.text
             return false
         }
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            // One immediate read, no waiting: the caller must not be blocked.
+            return runCatching(check).getOrDefault(false)
+        }
+        // vitals: background-thread — the UI-thread case returned above without waiting.
         repeat(attempts) {
             if (runCatching(check).getOrDefault(false)) return true
             Thread.sleep(pauseMs)
