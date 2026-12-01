@@ -988,10 +988,45 @@ jobs:
           # can be pinched.
           grep -Fq 'InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL' "$KIT"
           grep -Fq 'kit.field("Enter value", "1", numeric = true, decimal = true)' "$CAL"
-          grep -Fq 'OeaCalcEngine.sample(function, x.toDouble())' "$CAL"
+          # The plot is sampled through the engine, one sample per pixel, and the
+          # engine -- not the view -- decides where the curve breaks. The variable
+          # name is no longer hard-coded to x: the graph can swap the axes.
+          grep -Fq 'OeaCalcEngine.plot(' "$CAL"
+          grep -Fq 'variable = if (vertical) "y" else "x"' "$CAL"
+          # Both axes are labelled from the one nice-number step; the y axis used to
+          # have gridlines with no numbers on them at all.
+          grep -Fq 'OeaCalcEngine.gridStep(scale)' "$CAL"
+          grep -Fq 'private fun labelY(' "$CAL"
+          grep -Fq 'OeaCalcEngine.axisLabel(' "$CAL"
+          # Panning away from the origin has a way back that keeps the zoom.
+          grep -Fq 'fun recentre()' "$CAL"
+          grep -Fq 'Find the origin' "$CAL"
+          grep -Fq 'fun originOnScreen(): Boolean' "$CAL"
+          # The scientific keypad can reach every function the evaluator implements.
+          grep -Fq '"sec(", "cosec(", "cot("' "$CAL"
+          grep -Fq '"Σ", "Π"' "$CAL"
+          grep -Fq 'R.drawable.oic_location_on' "$CAL"
           grep -Fq 'private val scaler = android.view.ScaleGestureDetector(' "$CAL"
           grep -Fq 'fun onTouchEvent(event: android.view.MotionEvent): Boolean' "$CAL"
           ! grep -Fq 'Evaluator.evaluate(expr, true)' "$CAL"
+          # The engine implements the whole scientific vocabulary, and refuses the
+          # domain it cannot answer rather than printing dust.
+          grep -Fq '"sec" -> if (abs(cos(angle)) < OeaCalcEngine.DUST) null' "$ENG"
+          grep -Fq '"csc", "cosec" ->' "$ENG"
+          grep -Fq '"cot" ->' "$ENG"
+          grep -Fq '"asinh" -> asinh(argument)' "$ENG"
+          grep -Fq 'private fun parseRange(kind: String): Double?' "$ENG"
+          grep -Fq 'private fun applyTwo(name: String, first: Double, second: Double): Double?' "$ENG"
+          grep -Fq 'RANGE = setOf("sum(", "prod(", "sigma(", "product(")' "$ENG"
+          grep -Fq 'val step: Double = if (stepText != null)' "$ENG"
+          grep -Fq 'if (step == 0.0) return null' "$ENG"
+          grep -Fq 'private const val MAX_TERMS' "$ENG"
+          # Longest-first, so `cosec` is not read as `cos`.
+          grep -Fq 'sortedByDescending { it.length }' "$ENG"
+          # The graph can vary either axis.
+          grep -Fq 'fun sample(function: String, variable: String, value: Double): Double?' "$ENG"
+          grep -Fq 'fun gridStep(pixelsPerUnit: Float, minimumPixels: Float = 56f): Double' "$ENG"
+          grep -Fq 'fun axisLabel(value: Double, step: Double): String' "$ENG"
       - name: EMAGE detail tests
         run: |
           set -o pipefail
