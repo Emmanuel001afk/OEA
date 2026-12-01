@@ -247,25 +247,24 @@ object OeaFaultLog {
     private fun ensureWriterStarted() {
         if (pending.isEmpty()) return
         if (!writerRunning.compareAndSet(false, true)) return
-        val started = runCatching {
-            Thread({
-                try {
-                    // Drain, then linger briefly so a burst of faults shares one
-                    // thread instead of starting one per record.
-                    var idle = 0
-                    while (idle < 10) {
-                        val work = pending.poll(300L, java.util.concurrent.TimeUnit.MILLISECONDS)
-                        if (work == null) idle++ else { idle = 0; runCatching { work() } }
-                    }
-                } catch (_: InterruptedException) {
-                    // Shutdown: whatever is queued is already in memory and in Logcat.
-                } finally {
-                    writerRunning.set(false)
+        val worker = Thread({
+            try {
+                // Drain, then linger briefly so a burst of faults shares one
+                // thread instead of starting one per record.
+                var idle = 0
+                while (idle < 10) {
+                    val work = pending.poll(300L, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    if (work == null) idle++ else { idle = 0; runCatching { work() } }
                 }
-            }, "oea-fault-log").apply { isDaemon = true }
-            started.start()
-            true
-        }.getOrDefault(false)
-        if (!started) writerRunning.set(false)
+            } catch (_: InterruptedException) {
+                // Shutdown: whatever is queued is already in memory and in Logcat.
+            } finally {
+                writerRunning.set(false)
+            }
+        }, "oea-fault-log").apply { isDaemon = true }
+        val ok = runCatching { worker.start() }.isSuccess
+        // If the thread could not start at all, release the flag so the next
+        // record tries again instead of the queue stalling for the process.
+        if (!ok) writerRunning.set(false)
     }
 }
