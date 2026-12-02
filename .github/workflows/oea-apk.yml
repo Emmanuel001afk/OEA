@@ -1027,6 +1027,50 @@ jobs:
           grep -Fq 'fun sample(function: String, variable: String, value: Double): Double?' "$ENG"
           grep -Fq 'fun gridStep(pixelsPerUnit: Float, minimumPixels: Float = 56f): Double' "$ENG"
           grep -Fq 'fun axisLabel(value: Double, step: Double): String' "$ENG"
+          # The fractal mode is a real escape-time renderer, not a curve dressed up as
+          # one: it is its own engine, it is reachable from the mode list, and the view
+          # renders off the UI thread with a cancellation hook.
+          FRC=oea/src/main/java/com/oea/launcher/miniapps/OeaFractalEngine.kt
+          FTST=oea/src/test/java/com/oea/launcher/miniapps/OeaFractalEngineTest.kt
+          grep -Fq 'internal object OeaFractalEngine' "$FRC"
+          grep -Fq 'fun render(' "$FRC"
+          grep -Fq 'fun iterate(' "$FRC"
+          grep -Fq 'fun colour(code: Long, palette: Palette, maxIterations: Int): Int' "$FRC"
+          grep -Fq 'enum class Palette(' "$FRC"
+          grep -Fq 'enum class Preset(' "$FRC"
+          # Complex arithmetic on a pair, not on a scalar: z is a (re, im) pair and the
+          # modulus variants deliberately return a real.
+          grep -Fq 'values[0][depth] = r * r - i * i; values[1][depth] = 2 * r * i' "$FRC"
+          grep -Fq '"abs2" ->' "$FRC"
+          grep -Fq 'private fun principalAngle(' "$FRC"
+          # The reciprocals and the inverses are both present and are different things.
+          grep -Fq '"sec" ->' "$FRC"
+          grep -Fq '"csc", "cosec" ->' "$FRC"
+          grep -Fq '"cot" ->' "$FRC"
+          grep -Fq '"asin" ->' "$FRC"
+          grep -Fq '"asinh" ->' "$FRC"
+          # A pole is an escape, not a dead formula: Newton divides by z at z = 0.
+          grep -Fq 'private class Escaped' "$FRC"
+          grep -Fq 'if (converge)' "$FRC"
+          # Reachable from the screen, with zoom, pan, palettes, presets and a cap.
+          grep -Fq 'FRACTAL("Fractal")' "$CAL"
+          grep -Fq 'CalcMode.FRACTAL.name' "$CAL"
+          grep -Fq 'CalcMode.FRACTAL -> {' "$CAL"
+          grep -Fq 'private class FractalView(' "$CAL"
+          grep -Fq 'OeaFractalEngine.render(' "$CAL"
+          grep -Fq 'OeaFractalEngine.Preset.entries' "$CAL"
+          grep -Fq 'OeaFractalEngine.Palette.entries' "$CAL"
+          grep -Fq 'OeaGuard.pool("fractal", 1)' "$CAL"
+          grep -Fq 'cancelled = { token != generation }' "$CAL"
+          grep -Fq 'override fun onScale(' "$CAL"
+          grep -Fq 'private fun zoomAround(' "$CAL"
+          # The keypad can now spell the inverse hyperbolics as well as the inverses.
+          grep -Fq '"sinh⁻¹(" to "asinh("' "$CAL"
+          grep -Fq '"tanh⁻¹(" to "atanh("' "$CAL"
+          # And the arithmetic itself is pinned by tests that use known answers.
+          grep -Fq 'fun theMandelbrotSetContainsWhatItContains()' "$FTST"
+          grep -Fq 'fun everyPresetIsAFormulaTheEngineCanRead()' "$FTST"
+          grep -Fq 'fun thePrincipalSquareRootOfMinusOneIsI()' "$FTST"
       - name: EMAGE detail tests
         run: |
           set -o pipefail
