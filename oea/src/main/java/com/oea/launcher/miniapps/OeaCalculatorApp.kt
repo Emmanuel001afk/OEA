@@ -2,7 +2,12 @@ package com.oea.launcher.miniapps
 
 import android.app.Activity
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.view.GestureDetector
 import android.view.Gravity
+import android.view.ScaleGestureDetector
 import android.view.View
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -37,6 +42,13 @@ import kotlin.math.*
  *   grid anchored to the origin and labelled on **both** axes from one nice-number
  *   step. Pinch to zoom, drag to pan, and a button that finds the origin again without
  *   giving up the zoom. Poles break the curve instead of being drawn as walls.
+ * - **Fractal**: an escape-time renderer, not a curve plotter. The complex plane is the
+ *   screen and each pixel is iterated until it runs away; the colour is how long that
+ *   took (or, for Newton, how long it took to settle). Ten preset families — Mandelbrot,
+ *   Julia, Burning Ship, Tricorn, Celtic, Perpendicular, Newton, Multibrot, `sin(z)+c`
+ *   and `eᶻ+c` — five palettes, a formula box in `z`, `c` and `p`, an iteration cap,
+ *   pinch to zoom anchored on the fingers, drag to pan, and rows that fill in as they
+ *   render. The maths is [OeaFractalEngine]; this file is only the camera.
  *
  * The tape behind all of it keeps the last hundred answers, searches them, reuses one
  * with a tap, shares them as text, and feeds the home-screen widget.
@@ -61,9 +73,16 @@ object OeaCalculatorApp {
     private val KEY_INSERT = mapOf(
         "1/x" to "inv(",
         "x²" to "sqr(",
+        // The inverse functions, spelled the way they are written on paper. The engine
+        // already accepted the `arc*` spellings as well, so a student who types either
+        // gets the inverse — and never the reciprocal, which is the trap the two
+        // families set for each other: sin⁻¹(x) is not 1/sin(x), and sec(x) is.
         "sin⁻¹(" to "asin(",
         "cos⁻¹(" to "acos(",
-        "tan⁻¹(" to "atan("
+        "tan⁻¹(" to "atan(",
+        "sinh⁻¹(" to "asinh(",
+        "cosh⁻¹(" to "acosh(",
+        "tanh⁻¹(" to "atanh("
     )
 
     enum class CalcMode(val label: String) {
@@ -71,7 +90,8 @@ object OeaCalculatorApp {
         SCIENTIFIC("Scientific"),
         PROGRAMMER("Programmer"),
         CONVERTER("Converter"),
-        GRAPHING("Graphing")
+        GRAPHING("Graphing"),
+        FRACTAL("Fractal")
     }
 
     fun build(host: Activity, palette: OeaPalette): View {
@@ -92,7 +112,8 @@ object OeaCalculatorApp {
             OeaAppKit.NavItem(CalcMode.STANDARD.name, "Standard", R.drawable.oic_calculate),
             OeaAppKit.NavItem(CalcMode.SCIENTIFIC.name, "Scientific", R.drawable.oic_insights),
             OeaAppKit.NavItem(CalcMode.CONVERTER.name, "Convert", R.drawable.oic_splitscreen),
-            OeaAppKit.NavItem(CalcMode.GRAPHING.name, "Graph", R.drawable.oic_show_chart)
+            OeaAppKit.NavItem(CalcMode.GRAPHING.name, "Graph", R.drawable.oic_show_chart),
+            OeaAppKit.NavItem(CalcMode.FRACTAL.name, "Fractal", R.drawable.oic_auto_awesome)
         )
         val shell = kit.appShell(
             title = "Calculator",
@@ -356,8 +377,10 @@ object OeaCalculatorApp {
                 CalcMode.PROGRAMMER -> "Programmer"
                 CalcMode.CONVERTER -> "Convert"
                 CalcMode.GRAPHING -> "Graph"
+                CalcMode.FRACTAL -> "Fractals"
             }
-            card.visibility = if (mode == CalcMode.CONVERTER || mode == CalcMode.GRAPHING) View.GONE else View.VISIBLE
+            card.visibility = if (mode == CalcMode.CONVERTER || mode == CalcMode.GRAPHING ||
+                mode == CalcMode.FRACTAL) View.GONE else View.VISIBLE
             content.removeAllViews()
             when (mode) {
                 CalcMode.STANDARD -> {
@@ -410,8 +433,8 @@ object OeaCalculatorApp {
                     ) else listOf(
                         listOf("2nd", "DEG/RAD", trig[0], trig[1], trig[2], "AC"),
                         listOf("sin⁻¹(", "cos⁻¹(", "tan⁻¹(", "π", "e", "^"),
-                        listOf("sinh⁻¹(", "cosh⁻¹(", "tanh⁻¹(", "∛(", "x³", "!"),
-                        listOf("log₂", "log_b", "10^(", "√(", "x²", "abs("),
+                        listOf("sinh⁻¹(", "cosh⁻¹(", "tanh⁻¹(", "csc(", "exp(", "!"),
+                        listOf("log₂", "log_b", "10^(", "∛(", "x³", "abs("),
                         listOf("Σ", "Π", "nCr", "nPr", "lcm", "fib"),
                         listOf("(", ")", "%", "÷", "×", "⌫"),
                         listOf("7", "8", "9", "−", "MC", "MR"),
@@ -710,6 +733,164 @@ object OeaCalculatorApp {
                     })
                     plot(funcField.text.toString())
                 }
+                CalcMode.FRACTAL -> {
+                    // A fractal is not a curve, so this is not the graph view with a
+                    // different formula in it: there is no x axis to sample. The pixel
+                    // *is* the complex plane, and what is drawn is how long each point
+                    // took to escape. The renderer is [OeaFractalEngine]; this block is
+                    // the camera, the colours and the formula box in front of it.
+                    val frameCard = LinearLayout(host).apply {
+                        orientation = LinearLayout.VERTICAL
+                        background = kit.rounded(palette.card, 22, palette.stroke, 1)
+                        setPadding(kit.dp(6), kit.dp(6), kit.dp(6), kit.dp(6))
+                    }
+                    val fractalView = FractalView(host, palette, kit)
+                    frameCard.addView(fractalView, LinearLayout.LayoutParams(-1, kit.dp(290)))
+                    content.addView(frameCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = kit.dp(10) })
+
+                    val state = kit.text("", 12.5f, palette.textTertiary).apply {
+                        setPadding(kit.dp(4), 0, kit.dp(4), kit.dp(6))
+                    }
+                    content.addView(state)
+
+                    // ---------------------------------------------------- presets
+                    var preset = OeaFractalEngine.Preset.MANDELBROT
+                    var paletteChoice = OeaFractalEngine.Palette.EMBER
+                    var iterations = preset.iterations
+                    var formula = preset.formula
+                    val formulaField = kit.field("formula in z, c and p — e.g. z^2 + c", formula)
+                    content.addView(formulaField, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = kit.dp(6) })
+
+                    val presetRow = LinearLayout(host).apply { orientation = LinearLayout.HORIZONTAL }
+                    val paletteRow = LinearLayout(host).apply { orientation = LinearLayout.HORIZONTAL }
+
+                    fun describe() {
+                        // Say what is on screen and, when the formula cannot be read, say
+                        // that instead of leaving the last picture up as if it were new.
+                        state.text = if (!OeaFractalEngine.readable(formula)) {
+                            "This formula cannot be read. Use z, c, p, i and the complex functions."
+                        } else {
+                            preset.label + " · " + paletteChoice.label + " · " +
+                                iterations + " steps · pinch to zoom, drag to move"
+                        }
+                    }
+
+                    fun draw() {
+                        fractalView.show(
+                            formula = formula,
+                            centreRe = fractalView.centreRe,
+                            centreIm = fractalView.centreIm,
+                            halfWidth = fractalView.halfWidth,
+                            maxIterations = iterations,
+                            palette = paletteChoice,
+                            julia = preset.julia,
+                            paramRe = preset.paramRe,
+                            paramIm = preset.paramIm,
+                            converge = preset.converge
+                        )
+                        describe()
+                    }
+
+                    val presetChips = mutableListOf<TextView>()
+                    OeaFractalEngine.Preset.entries.forEach { candidate ->
+                        val chip = kit.chip(candidate.label, candidate == preset) {
+                                preset = candidate
+                                formula = candidate.formula
+                                iterations = candidate.iterations
+                                formulaField.setText(candidate.formula)
+                                // A preset carries its own rectangle, because a formula
+                                // that is right and a view that is wrong is a blank square.
+                                fractalView.moveTo(candidate.centreRe, candidate.centreIm, candidate.halfWidth)
+                                // A chip's background is built when it is made, so the
+                                // selection is shown by opacity rather than by swapping
+                                // the drawable under it.
+                                presetChips.forEachIndexed { index, button ->
+                                    val chosen = OeaFractalEngine.Preset.entries[index] == candidate
+                                    button.isSelected = chosen
+                                    button.alpha = if (chosen) 1f else 0.6f
+                                }
+                                draw()
+                            }
+                        presetChips += chip
+                        presetRow.addView(
+                            chip,
+                            LinearLayout.LayoutParams(-2, kit.dp(38)).apply { rightMargin = kit.dp(6) }
+                        )
+                    }
+                    content.addView(kit.hscroll(presetRow))
+
+                    val paletteChips = mutableListOf<TextView>()
+                    OeaFractalEngine.Palette.entries.forEach { candidate ->
+                        val chip = kit.chip(candidate.label, candidate == paletteChoice) {
+                                paletteChoice = candidate
+                                paletteChips.forEachIndexed { index, button ->
+                                    val chosen = OeaFractalEngine.Palette.entries[index] == candidate
+                                    button.isSelected = chosen
+                                    button.alpha = if (chosen) 1f else 0.6f
+                                }
+                                // Recolouring needs no re-render: the orbit codes are
+                                // already in the bitmap's source and colour is a lookup.
+                                fractalView.recolour(candidate)
+                                describe()
+                            }
+                        paletteChips += chip
+                        paletteRow.addView(
+                            chip,
+                            LinearLayout.LayoutParams(-2, kit.dp(38)).apply { rightMargin = kit.dp(6) }
+                        )
+                    }
+                    content.addView(kit.hscroll(paletteRow))
+
+                    // ---------------------------------------------------- iterations
+                    val stepRow = LinearLayout(host).apply { orientation = LinearLayout.HORIZONTAL }
+                    listOf(
+                        "Fewer steps" to -60,
+                        "More steps" to 60
+                    ).forEach { (label, delta) ->
+                        stepRow.addView(
+                            kit.chip(label, false) {
+                                iterations = (iterations + delta).coerceIn(30, 1200)
+                                draw()
+                            },
+                            LinearLayout.LayoutParams(0, kit.dp(38), 1f).apply { if (delta > 0) leftMargin = kit.dp(6) }
+                        )
+                    }
+                    content.addView(stepRow, LinearLayout.LayoutParams(-1, -2).apply {
+                        topMargin = kit.dp(6); bottomMargin = kit.dp(6)
+                    })
+
+                    content.addView(
+                        kit.primaryButton("Draw the fractal", R.drawable.oic_auto_awesome) {
+                            draw()
+                        },
+                        LinearLayout.LayoutParams(-1, kit.dp(48))
+                    )
+                    content.addView(
+                        kit.button("Reset the view", palette.card, palette.textSecondary, R.drawable.oic_refresh) {
+                            fractalView.moveTo(preset.centreRe, preset.centreIm, preset.halfWidth)
+                            draw()
+                        },
+                        LinearLayout.LayoutParams(-1, kit.dp(44)).apply { topMargin = kit.dp(6) }
+                    )
+                    formulaField.addTextChangedListener(object : android.text.TextWatcher {
+                        override fun beforeTextChanged(t: CharSequence?, a: Int, b: Int, c: Int) = Unit
+                        override fun onTextChanged(t: CharSequence?, a: Int, b: Int, c: Int) = Unit
+                        override fun afterTextChanged(t: android.text.Editable?) {
+                            formula = t?.toString().orEmpty().trim()
+                            describe()
+                        }
+                    })
+                    kit.note(
+                        content,
+                        "A fractal is a formula iterated, not a curve sampled: each pixel is a " +
+                            "complex number z, and the colour is how many steps it took to run away. " +
+                            "The same keypad functions apply — sec, cosec and cot are the reciprocals " +
+                            "of cos, sin and tan, so they have poles where those have zeros."
+                    )
+                    // The first picture is drawn once the view has a size, because the
+                    // bitmap is made from the view's own pixel width.
+                    fractalView.whenReady { draw() }
+                }
             }
             show()
         }
@@ -740,6 +921,360 @@ object OeaCalculatorApp {
      * the curve is sampled through [OeaCalcEngine.plot] so poles break the path, and
      * [originOnScreen] answers "is the origin even visible" for the caller's button.
      */
+    /**
+     * The camera in front of [OeaFractalEngine]: pinch to zoom, drag to move, and a
+     * bitmap that fills in from the top as each row of the image is finished.
+     *
+     * Three decisions are worth stating, because each one is a bug avoided:
+     *
+     * 1. **One render at a time.** Dragging fires a redraw on every frame, and a render
+     *    is up to half a million points. Each new request cancels the one in flight via
+     *    the engine's `cancelled` hook and the stale result is dropped, so a drag costs
+     *    one worker thread and one discarded frame, not a queue of them.
+     * 2. **Rows are painted as they arrive.** A 400-step Mandelbrot at phone size is
+     *    not instant; drawing each finished row into the bitmap from the UI thread means
+     *    the picture grows into place instead of a blank box turning into a picture.
+     * 3. **Poles are escapes, not errors.** `sec`, `cosec`, `cot` and Newton's own
+     *    division all divide by zero somewhere on the plane. The engine treats that as
+     *    the orbit leaving, which is a colour, not a failure — so a formula with poles
+     *    still draws.
+     *
+     * The zoom is anchored on the pinch centre, so the point under two fingers stays
+     * under them; zooming from the middle instead is what makes a fractal unusable.
+     */
+    private class FractalView(ctx: Context, palette: OeaPalette, private val kit: OeaAppKit) : View(ctx) {
+
+        companion object {
+            /**
+             * One serial worker for every fractal view in the process.
+             *
+             * Shared rather than owned by the view on purpose: a view-local pool has to
+             * be shut down when the view detaches, and a view that is detached and
+             * re-attached (which a scrolling container does) would then own a dead pool
+             * and silently stop drawing. One idle daemon thread is also cheaper than a
+             * new pool per visit to the mode.
+             */
+            private val FRACTAL_POOL: java.util.concurrent.ExecutorService =
+                com.oea.engine.core.OeaGuard.pool("fractal", 1)
+        }
+
+        /** The palette, kept as a property: a private class cannot read its sibling's. */
+        private val colors: OeaPalette = palette
+        var centreRe = OeaFractalEngine.Preset.MANDELBROT.centreRe
+            private set
+        var centreIm = OeaFractalEngine.Preset.MANDELBROT.centreIm
+            private set
+        var halfWidth = OeaFractalEngine.Preset.MANDELBROT.halfWidth
+            private set
+
+        private var bitmap: Bitmap? = null
+        private var pixels: IntArray? = null
+        private var codes: LongArray? = null
+        private var drawnWidth = 0
+        private var drawnHeight = 0
+        private var maxIterations = OeaFractalEngine.Preset.MANDELBROT.iterations
+        private var paletteChoice = OeaFractalEngine.Palette.EMBER
+        private var formula = OeaFractalEngine.Preset.MANDELBROT.formula
+        private var julia = false
+        private var paramRe = 0.0
+        private var paramIm = 0.0
+        private var converge = false
+        private var message: String? = null
+        private var ready: (() -> Unit)? = null
+
+        /**
+         * Bumped per request; a render whose token is stale throws its result away.
+         *
+         * Volatile because the worker thread reads it to decide whether to keep going
+         * while the UI thread bumps it on every gesture.
+         */
+        @Volatile
+        private var generation = 0
+
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = kit.dpf(11f)
+            color = colors.textTertiary
+        }
+
+        /** Rows per blit: enough to be cheap, few enough that the picture grows visibly. */
+        private val FLUSH_ROWS = 6
+
+        /** Work happens here: one shared thread, so a drag never stacks up renders. */
+        private val worker: java.util.concurrent.ExecutorService get() = FRACTAL_POOL
+        private val main = android.os.Handler(android.os.Looper.getMainLooper())
+
+        init {
+            isClickable = true
+            isFocusable = true
+        }
+
+        /** Runs [action] once the view has a real size to render into. */
+        fun whenReady(action: () -> Unit) {
+            if (drawnWidth > 0 && drawnHeight > 0) action() else ready = action
+        }
+
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            if (w <= 0 || h <= 0) return
+            // A new size means a new bitmap, and the old picture is the wrong shape.
+            codes = null
+            pixels = null
+            bitmap?.recycle()
+            bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            pixels = IntArray(w * h)
+            drawnWidth = w
+            drawnHeight = h
+            val pending = ready
+            ready = null
+            pending?.invoke()
+        }
+
+        fun moveTo(re: Double, im: Double, width: Double) {
+            centreRe = re
+            centreIm = im
+            halfWidth = width.coerceAtLeast(1e-9)
+        }
+
+        /** New formula and view. The camera is replaced wholesale, so no drift accumulates. */
+        fun show(
+            formula: String,
+            centreRe: Double,
+            centreIm: Double,
+            halfWidth: Double,
+            maxIterations: Int,
+            palette: OeaFractalEngine.Palette,
+            julia: Boolean,
+            paramRe: Double,
+            paramIm: Double,
+            converge: Boolean
+        ) {
+            this.formula = formula
+            this.centreRe = centreRe
+            this.centreIm = centreIm
+            this.halfWidth = halfWidth
+            this.maxIterations = maxIterations
+            this.paletteChoice = palette
+            this.julia = julia
+            this.paramRe = paramRe
+            this.paramIm = paramIm
+            this.converge = converge
+            render()
+        }
+
+        /** Only the colours changed: the orbit codes are still good, so nothing re-renders. */
+        fun recolour(palette: OeaFractalEngine.Palette) {
+            paletteChoice = palette
+            val source = codes ?: return
+            val target = pixels ?: return
+            val cap = maxIterations
+            val chosen = palette
+            val token = ++generation
+            val current = drawnWidth
+            val height = drawnHeight
+            worker.execute(orderly {
+                for (index in source.indices) target[index] = OeaFractalEngine.colour(source[index], chosen, cap)
+                post(token) { bitmap?.setPixels(target, 0, current, 0, 0, current, height); invalidate() }
+            })
+        }
+
+        private fun render() {
+            val width = drawnWidth
+            val height = drawnHeight
+            if (width <= 0 || height <= 0) return
+            val token = ++generation
+            message = null
+            invalidate()
+            val codesNow = LongArray(width * height)
+            val formulaNow = formula
+            val centreReNow = centreRe
+            val centreImNow = centreIm
+            val halfWidthNow = halfWidth
+            val iterationsNow = maxIterations
+            val juliaNow = julia
+            val paramReNow = paramRe
+            val paramImNow = paramIm
+            val convergeNow = converge
+            worker.execute(orderly {
+                // Rows arrive one at a time from the engine. They are flushed to the
+                // screen in blocks of [FLUSH_ROWS]: a post per row would put eight
+                // hundred messages on the UI thread for one picture, which costs more
+                // than the render it is trying to show.
+                var painted = 0
+                val frame = OeaFractalEngine.render(
+                    formula = formulaNow,
+                    width = width,
+                    height = height,
+                    centreRe = centreReNow,
+                    centreIm = centreImNow,
+                    halfWidth = halfWidthNow,
+                    maxIterations = iterationsNow,
+                    bail = 4.0,
+                    julia = juliaNow,
+                    paramRe = paramReNow,
+                    paramIm = paramImNow,
+                    converge = convergeNow,
+                    cancelled = { token != generation },
+                    onRow = { row, rowCodes, last ->
+                        val offset = row * width
+                        System.arraycopy(rowCodes, 0, codesNow, offset, width)
+                        if ((row + 1) % FLUSH_ROWS == 0 || last) {
+                            val from = painted
+                            val to = row
+                            painted = row + 1
+                            post(token) { flush(codesNow, from, to, width, iterationsNow) }
+                        }
+                    }
+                )
+                post(token) {
+                    if (frame == null) {
+                        // Either cancelled (a newer request owns the view now) or the
+                        // formula could not be read. Only the second is worth telling
+                        // the user about.
+                        if (token == generation && !OeaFractalEngine.readable(formulaNow)) {
+                            message = "That formula cannot be read."
+                        }
+                        invalidate()
+                    } else {
+                        codes = codesNow
+                    }
+                }
+            })
+        }
+
+        /** Colours rows [from]..[to] of [source] into the bitmap, in one blit. */
+        private fun flush(source: LongArray, from: Int, to: Int, width: Int, cap: Int) {
+            val target = pixels ?: return
+            if (to < from) return
+            val chosen = paletteChoice
+            for (row in from..to) {
+                val offset = row * width
+                for (x in 0 until width) {
+                    target[offset + x] = OeaFractalEngine.colour(source[offset + x], chosen, cap)
+                }
+            }
+            bitmap?.setPixels(target, from * width, width, 0, from, width, to - from + 1)
+            invalidate()
+        }
+
+        /** Wraps a render body so a throw is reported instead of killing the pool thread. */
+        private fun orderly(body: () -> Unit): Runnable =
+            Runnable { runCatching { body() }.onFailure { com.oea.engine.core.OeaGuard.report("fractal", it) } }
+
+        private fun post(token: Int, body: () -> Unit) {
+            main.post { if (token == generation) body() }
+        }
+
+        override fun onDetachedFromWindow() {
+            super.onDetachedFromWindow()
+            // Leave the view: any render still running must stop rather than hold a
+            // reference to a bitmap nobody can see.
+            generation++
+            bitmap?.recycle()
+            bitmap = null
+        }
+
+        // ------------------------------------------------------------- gestures
+
+        private val scaleDetector = ScaleGestureDetector(ctx, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScale(detector: ScaleGestureDetector): Boolean {
+                // Anchored on the pinch centre: the point under the fingers stays put.
+                val factor = 1.0 / detector.scaleFactor.coerceIn(0.2f, 5f)
+                val focusX = detector.focusX
+                val focusY = detector.focusY
+                zoomAround(focusX, focusY, factor)
+                // Redrawing on every frame would render a picture per frame; the drag
+                // path draws on release instead, so only grow the pending request.
+                pendingZoom = true
+                return true
+            }
+        })
+
+        private val touchDetector = GestureDetector(
+            ctx,
+            object : android.view.GestureDetector.SimpleOnGestureListener() {
+                override fun onDown(e: android.view.MotionEvent): Boolean = true
+
+                override fun onScroll(
+                    e1: android.view.MotionEvent?,
+                    e2: android.view.MotionEvent,
+                    distanceX: Float,
+                    distanceY: Float
+                ): Boolean {
+                    if (e1 == null) return false
+                    if (scaleDetector.isInProgress) return false
+                    pan(distanceX.toDouble(), distanceY.toDouble())
+                    pendingZoom = true
+                    return true
+                }
+            }
+        )
+
+        private var pendingZoom = false
+
+        private fun zoomAround(x: Float, y: Float, factor: Double) {
+            val width = drawnWidth
+            val height = drawnHeight
+            if (width <= 0 || height <= 0) return
+            val halfHeight = halfWidth * height / width
+            // Screen point to the complex number under it, before and after.
+            val planeX = centreRe + ((x / width) * 2 - 1) * halfWidth
+            val planeY = centreIm + (1 - (y / height) * 2) * halfHeight
+            val next = (halfWidth * factor).coerceIn(1e-12, 8.0)
+            val halfHeightNext = next * height / width
+            centreRe = planeX - ((x / width) * 2 - 1) * next
+            centreIm = planeY - (1 - (y / height) * 2) * halfHeightNext
+            halfWidth = next
+        }
+
+        private fun pan(dx: Double, dy: Double) {
+            val width = drawnWidth
+            val height = drawnHeight
+            if (width <= 0 || height <= 0) return
+            val halfHeight = halfWidth * height / width
+            centreRe += dx / width * 2 * halfWidth
+            centreIm += dy / height * 2 * halfHeight
+        }
+
+        override fun onTouchEvent(event: android.view.MotionEvent): Boolean {
+            scaleDetector.onTouchEvent(event)
+            touchDetector.onTouchEvent(event)
+            if (event.actionMasked == android.view.MotionEvent.ACTION_UP ||
+                event.actionMasked == android.view.MotionEvent.ACTION_CANCEL
+            ) {
+                // One render per gesture, on release.
+                if (pendingZoom) {
+                    pendingZoom = false
+                    render()
+                }
+            }
+            return true
+        }
+
+        // ---------------------------------------------------------------- drawing
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            canvas.drawColor(colors.card)
+            bitmap?.let { canvas.drawBitmap(it, 0f, 0f, paint) }
+            if (bitmap == null) {
+                paint.color = colors.textTertiary
+                canvas.drawText("Sizing the picture…", kit.dpf(12f), kit.dpf(20f), labelPaint)
+            }
+            message?.let { text ->
+                // A readable error beats a blank square: it says the formula is the
+                // problem rather than the renderer.
+                paint.color = colors.card
+                canvas.drawRoundRect(
+                    0f, height / 2f - kit.dpf(22f),
+                    width.toFloat(), height / 2f + kit.dpf(22f),
+                    kit.dpf(12f), kit.dpf(12f), paint
+                )
+                canvas.drawText(text, kit.dpf(12f), height / 2f + kit.dpf(4f), labelPaint)
+            }
+        }
+    }
+
     private class GraphView(ctx: Context, private val palette: OeaPalette) : View(ctx) {
         private var function: String = "sin(x)"
 
