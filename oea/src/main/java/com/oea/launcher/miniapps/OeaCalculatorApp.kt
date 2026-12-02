@@ -1196,12 +1196,12 @@ object OeaCalculatorApp {
                 override fun onDown(e: android.view.MotionEvent): Boolean = true
 
                 override fun onScroll(
-                    first: android.view.MotionEvent?,
-                    current: android.view.MotionEvent?,
+                    e1: android.view.MotionEvent?,
+                    e2: android.view.MotionEvent?,
                     distanceX: Float,
                     distanceY: Float
                 ): Boolean {
-                    if (first == null || current == null) return false
+                    if (e1 == null || e2 == null) return false
                     if (scaleDetector.isInProgress) return false
                     pan(distanceX.toDouble(), distanceY.toDouble())
                     pendingZoom = true
@@ -1266,11 +1266,11 @@ object OeaCalculatorApp {
                 // problem rather than the renderer.
                 paint.color = colors.card
                 canvas.drawRoundRect(
-                    0f, (height / 2 - kit.dpf(22)).toFloat(),
-                    width.toFloat(), (height / 2 + kit.dpf(22)).toFloat(),
+                    0f, height / 2f - kit.dpf(22),
+                    width.toFloat(), height / 2f + kit.dpf(22),
                     kit.dpf(12).toFloat(), kit.dpf(12).toFloat(), paint
                 )
-                canvas.drawText(text, kit.dpf(12f), (height / 2 + kit.dpf(4)).toFloat(), labelPaint)
+                canvas.drawText(text, kit.dpf(12f), height / 2f + kit.dpf(4), labelPaint)
             }
         }
     }
