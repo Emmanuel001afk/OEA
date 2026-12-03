@@ -239,64 +239,79 @@ internal class OeaUnzipScreen(
         val label = member.name.substringAfterLast('/').ifBlank { member.name }
         status.text = "Unpacking $label…"
         val generation = token
+
+        // The path check happens before a single byte is read, not after: a name
+        // that would climb out of the folder must never reach the writer at all.
+        val safe = OeaZip.safeRelativePath(member.name)
+        if (safe == null) {
+            status.text = ""
+            explain(
+                "Refused: $label",
+                "This member's name is \"${member.name}\", which points outside the folder " +
+                    "it would be written to. Members like that are how archive extractors get " +
+                    "exploited, so OEA will not write it."
+            )
+            return
+        }
+
+        // Decided by name, not by header: the destination folder depends on what
+        // this says, so the bytes cannot be read before the decision is made. A
+        // member whose name lies is still routed correctly by the app that opens
+        // it, which sniffs the file it was given.
+        val kind = OeaFileKinds.decide(safe.substringAfterLast('/'), null)
+        val route = OeaFileKinds.routeFor(kind.kind)
+        // A picture or a video has to exist as a real file before its app can read
+        // it, and it belongs in the cache because it is a preview rather than a
+        // decision to keep anything. Everything else lands where the user can find it.
+        val destination = if (route == OeaFileKinds.Route.SYSTEM) unpackFolder() else cacheFolder()
+        val file = java.io.File(destination, uniqueName(destination, safe.substringAfterLast('/')))
+
         worker.execute {
-            val bytes = OeaZip.extract(host, target, member)
-            host.runOnUiThread {
-                if (generation != token) return@runOnUiThread
-                status.text = ""
-                bytes.onFailure { error ->
-                    explain("Cannot unpack $label", error.message ?: "The member could not be unpacked.")
-                }.onSuccess { data ->
-                    val safe = OeaZip.safeRelativePath(member.name)
-                    if (safe == null) {
-                        explain(
-                            "Refused: $label",
-                            "This member's name is \"${member.name}\", which points outside the folder " +
-                                "it would be written to. Members like that are how archive extractors get " +
-                                "exploited, so OEA will not write it."
-                        )
-                        return@onSuccess
+            // Streamed straight to the file, so a 400 MB member is unpacked in 64 KB
+            // steps rather than allocated in memory first. This is what removed the
+            // old 32 MB ceiling.
+            val result = OeaZip.extractTo(host, target, member, file, onProgress = { done, total ->
+                if (total > 0) host.runOnUiThread {
+                    if (generation == token) {
+                        status.text = "Unpacking $label… ${(done * 100 / total)}%"
                     }
-                    deliver(safe.substringAfterLast('/'), data)
+                }
+            })
+            host.runOnUiThread {
+                if (generation != token) {
+                    file.delete()
+                    return@runOnUiThread
+                }
+                status.text = ""
+                result.onFailure { error ->
+                    explain("Cannot unpack $label", error.message ?: "The member could not be unpacked.")
+                }.onSuccess { size ->
+                    deliver(kind, route, file, label, size)
                 }
             }
         }
     }
 
-    private fun deliver(name: String, data: ByteArray) {
-        val kind = OeaFileKinds.decide(name, null, data.copyOfRange(0, minOf(512, data.size)))
-        val route = OeaFileKinds.routeFor(kind.kind)
+    /** Where a preview lives: inside OEA's cache, which Android may reclaim. */
+    private fun cacheFolder(): java.io.File = java.io.File(host.cacheDir, "unzip").apply { mkdirs() }
 
-        // A picture or a video has to exist as a real file before its app can
-        // read it, and it belongs in the cache rather than in the user's storage
-        // because it is a preview, not a decision to keep anything.
-        val destination = if (route != OeaFileKinds.Route.SYSTEM) {
-            java.io.File(host.cacheDir, "unzip").apply { mkdirs() }
-        } else {
-            unpackFolder()
-        }
-
-        val file = java.io.File(destination, uniqueName(destination, name))
-        val written = runCatching {
-            file.parentFile?.mkdirs()
-            file.writeBytes(data)
-        }
-        if (written.isFailure) {
-            explain("Cannot write $name", "OEA could not write the unpacked file. The cache may be full.")
-            return
-        }
-
+    /**
+     * Opens an already-unpacked member with the app that owns it.
+     *
+     * The bytes are on disk by now, so this only has to choose: hand the file to
+     * the OEA app for its kind, or say where it is. [size] is what the writer
+     * reported, not what the directory claimed, so the message cannot overstate.
+     */
+    private fun deliver(kind: OeaFileKinds.Verdict, route: OeaFileKinds.Route, file: java.io.File, label: String, size: Long) {
         if (route == OeaFileKinds.Route.SYSTEM) {
             explain(
                 "Unpacked to ${file.parentFile?.name}",
-                "$name is ${humanSize(data.size.toLong())} and is now at ${folderHint(file)}. " +
+                "$label is ${humanSize(size)} and is now at ${folderHint(file)}. " +
                     "OEA has no reader for this kind of file, so it is yours to open with another app."
             )
             return
         }
 
-        // The same routing table the Files tab uses, so a zip member behaves
-        // exactly like a file that was already on disk.
         // The authority is the application id plus ".fileprovider", which is what
         // the manifest's provider element declares. It is derived rather than
         // written out because a hard-coded value here and a ${applicationId} there
@@ -306,18 +321,25 @@ internal class OeaUnzipScreen(
             androidx.core.content.FileProvider.getUriForFile(host.applicationContext, authority, file)
         }.getOrNull()
         if (share == null) {
-            explain("Unpacked", "$name was unpacked to ${folderHint(file)} but could not be handed to " +
-                "${route.label}, because OEA's file provider is not declared for that folder.")
+            explain("Unpacked", "$label was unpacked to ${folderHint(file)} but could not be handed to " +
+                "${route.label}, because OEA's file provider does not cover that folder.")
             return
         }
         val intent = OeaFileKinds.intentFor(host, share, kind)
         if (intent == null) {
-            explain("Unpacked", "$name is at ${folderHint(file)}. Open it from the Files tab.")
+            // Console reads a PDF, a text file or an APK itself, so there is no
+            // intent to start: say where it is and let the Files tab open it.
+            explain(
+                "Unpacked",
+                "$label is at ${folderHint(file)}. It opens in ${route.label}, so open it from the " +
+                    "Files tab once it is unpacked where you keep things."
+            )
+            preview = file
             return
         }
         preview = file
         runCatching { host.startActivity(intent) }.onFailure {
-            explain("Unpacked", "$name was unpacked to ${folderHint(file)}, but ${route.label} could not be started.")
+            explain("Unpacked", "$label was unpacked to ${folderHint(file)}, but ${route.label} could not be started.")
         }
     }
 

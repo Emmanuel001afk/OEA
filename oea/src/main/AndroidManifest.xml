@@ -72,6 +72,13 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+
+    <!-- Console can hand an APK to Android's own package installer. Without this
+         declaration the system refuses the handoff silently: the intent starts, no
+         installer appears, and nothing explains why. It is not a permission to
+         install anything by itself; the user still allows "install unknown apps"
+         for OEA once, and the platform installer still makes the decision. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <queries>
         <intent>
             <action android:name="android.intent.action.MAIN" />
