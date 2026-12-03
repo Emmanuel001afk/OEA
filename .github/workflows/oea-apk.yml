@@ -1069,6 +1069,43 @@ jobs:
           grep -Fq '"tanh⁻¹(" to "atanh("' "$CAL"
           # And the arithmetic itself is pinned by tests that use known answers.
           grep -Fq 'fun theMandelbrotSetContainsWhatItContains()' "$FTST"
+          # Console is a file manager, and it routes files to the app that owns them.
+          FLC=oea/src/main/java/com/oea/launcher/miniapps/OeaFileKinds.kt
+          STO=oea/src/main/java/com/oea/launcher/miniapps/OeaStorage.kt
+          CST=oea/src/main/java/com/oea/launcher/miniapps/OeaConsoleStorageStore.kt
+          CFI=oea/src/main/java/com/oea/launcher/miniapps/ConsoleFiles.kt
+          FKT=oea/src/test/java/com/oea/launcher/miniapps/OeaFileKindsTest.kt
+          CSL=oea/src/main/java/com/oea/launcher/miniapps/OeaConsoleApp.kt
+          MAN=oea/src/main/AndroidManifest.xml
+          grep -Fq 'internal object OeaFileKinds' "$FLC"
+          grep -Fq 'fun sniff(head: ByteArray): Kind?' "$FLC"
+          grep -Fq 'fun routeFor(kind: Kind): Route' "$FLC"
+          grep -Fq 'Kind.IMAGE -> Route.EMAGE' "$FLC"
+          grep -Fq 'Kind.VIDEO, Kind.AUDIO -> Route.VIP' "$FLC"
+          grep -Fq 'fun intentFor(context: Context, uri: Uri, verdict: Verdict): Intent?' "$FLC"
+          # SAF: a real folder grant, persisted, not a legacy path.
+          grep -Fq 'Intent.ACTION_OPEN_DOCUMENT_TREE' "$STO"
+          grep -Fq 'takePersistableUriPermission' "$STO"
+          grep -Fq 'DocumentsContract.buildChildDocumentsUriUsingTree' "$STO"
+          grep -Fq 'DocumentsContract.deleteDocument' "$STO"
+          ! grep -Fq 'MANAGE_EXTERNAL_STORAGE' "$MAN"
+          grep -Fq 'fun roots(context: Context): List<OeaStorage.Root>' "$CST"
+          grep -Fq '.sortedFor(' "$CST"
+          # The browser: a tab, a folder picker result, and off-thread listing.
+          grep -Fq 'NavItem("files", "Files"' "$CSL"
+          grep -Fq '"files" -> "Files"' "$CSL"
+          grep -Fq 'internal class ConsoleFiles(' "$CFI"
+          grep -Fq 'OeaStorage.list(' "$CFI"
+          grep -Fq 'OeaFileKinds.intentFor(' "$CFI"
+          grep -Fq 'fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean' "$CFI"
+          # Console answers the intents a file manager is expected to answer.
+          grep -Fq 'android:name="android.intent.action.OPEN_DOCUMENT_TREE"' "$MAN"
+          grep -Fq 'vnd.android.document/directory' "$MAN"
+          # The routing is pinned by tests, including the names that lie.
+          grep -Fq 'fun aHeaderBeatsANameThatLies()' "$FKT"
+          grep -Fq 'fun picturesGoToEmageAndMediaGoesToVip()' "$FKT"
+          grep -Fq 'OeaVideoApp.EXTRA_OPEN_URI' "$FLC"
+          grep -Fq 'OeaImageApp.EXTRA_OPEN_URI' "$FLC"
           grep -Fq 'fun everyPresetIsAFormulaTheEngineCanRead()' "$FTST"
           grep -Fq 'fun thePrincipalSquareRootOfMinusOneIsI()' "$FTST"
       - name: EMAGE detail tests

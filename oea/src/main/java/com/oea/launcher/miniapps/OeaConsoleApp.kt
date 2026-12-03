@@ -63,6 +63,21 @@ import java.util.concurrent.Executors
  * - On-device, no laptop needed, no Shizuku helper, no third-party
  * - Commands are OEA's own DSL, not ADB: e.g., "device info", "package list", "freeze com.example", "overlay status", "multitask split pkg1 pkg2", etc.
  */
+/**
+ * Console: the launcher's own utility, and its file manager.
+ *
+ * The tabs are System, Files, Security, Commands and Tools.
+ *
+ * **Files** is the newest and the largest. It is a real browser over Storage Access
+ * Framework trees the user grants once, with descent, back, search, sort, rename and
+ * delete, and — the part that ties the launcher together — it routes each file to the
+ * OEA app that owns it: pictures to EMAGE, video and audio to VIP, and anything OEA
+ * has no app for to Android's chooser, with the reason shown. See [ConsoleFiles] for
+ * the browser and [OeaFileKinds] for the decision.
+ *
+ * The other tabs are unchanged: measured storage, app caches, large files with
+ * Android's own confirmed delete, privileges and the on-device command system.
+ */
 object OeaConsoleApp {
     private val io = Executors.newFixedThreadPool(2) { Thread(it, "OeaConsole").apply { isDaemon = true } }
 
@@ -72,6 +87,7 @@ object OeaConsoleApp {
         var renderTab: () -> Unit = {}
         val navItems = listOf(
             OeaAppKit.NavItem("system", "System", R.drawable.oic_phone_android),
+            OeaAppKit.NavItem("files", "Files", R.drawable.oic_folder),
             OeaAppKit.NavItem("security", "Security", R.drawable.oic_shield_fill),
             OeaAppKit.NavItem("commands", "Commands", R.drawable.oic_developer_mode),
             OeaAppKit.NavItem("tools", "Tools", R.drawable.oic_tune)
@@ -88,6 +104,14 @@ object OeaConsoleApp {
         }
         val content = LinearLayout(host).apply { orientation = LinearLayout.VERTICAL }
         shell.body.addView(content)
+
+        // The folder picker is a separate activity, so its result comes back here
+        // and is handed to the browser. Files is the only tab that needs it.
+        val files = ConsoleFiles(host, kit, content)
+        val resultHook: (Int, Int, Intent?) -> Boolean = { requestCode, resultCode, data ->
+            files.onActivityResult(requestCode, resultCode, data)
+        }
+        host.miniResultHook = resultHook
 
         shell.bar.addAction(R.drawable.oic_developer_mode, "Command terminal") {
             showCommandSystem(host, kit)
@@ -110,12 +134,15 @@ object OeaConsoleApp {
         renderTab = {
             shell.nav?.select(currentTab, notify = false)
             shell.bar.title.text = when (currentTab) {
+                "files" -> "Files"
                 "security" -> "Security"
                 "commands" -> "Commands"
                 "tools" -> "Tools"
                 else -> "Console"
             }
             content.removeAllViews()
+            // A tab change cancels any listing still in flight for the old tab.
+            files.detach()
             when (currentTab) {
                 "system" -> {
                     val battery = com.oea.launcher.power.OeaBatteryState.read(host)
@@ -208,6 +235,11 @@ object OeaConsoleApp {
                     }
                 }
 
+                "files" -> {
+                    files.detach()
+                    files.attach()
+                }
+
                 "commands" -> {
                     val hero = LinearLayout(host).apply {
                         orientation = LinearLayout.VERTICAL
@@ -266,6 +298,14 @@ object OeaConsoleApp {
                     }
                 }
             }
+        }
+        host.miniDestroyHook = {
+            // Stop any folder listing from landing on a dead screen. The pools are
+            // daemon threads shared by the process and are deliberately *not* shut
+            // down here: Console can be reopened in the same process, and a shutdown
+            // pool would refuse every later task while the tab still looks alive.
+            files.detach()
+            if (host.miniResultHook === resultHook) host.miniResultHook = null
         }
         renderTab()
         return shell.root

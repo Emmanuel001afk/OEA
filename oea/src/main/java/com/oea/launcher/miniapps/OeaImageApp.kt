@@ -329,7 +329,13 @@ internal class EmageScreen(val host: Activity, val palette: OeaPalette) {
         val intent = host.intent ?: return
         if (pickerRequest || intent.getBooleanExtra(EXTRA_HANDLED, false)) return
         val action = intent.action ?: return
-        val uris = dataUris(intent)
+        // Console's file browser may name the picture in an extra instead of `data`,
+        // for the same reason VIP does: an explicit intent to this activity does not
+        // need intent resolution, so the MIME type can be left out of the data URI.
+        val extraUri = intent.getStringExtra(EXTRA_OPEN_URI)?.let { raw ->
+            runCatching { android.net.Uri.parse(raw) }.getOrNull()
+        }
+        val uris = dataUris(intent).let { if (it.isEmpty() && extraUri != null) listOf(extraUri) else it }
         if (uris.isEmpty()) return
         if (action !in setOf(Intent.ACTION_VIEW, Intent.ACTION_EDIT, Intent.ACTION_ATTACH_DATA, Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE)) return
         intent.putExtra(EXTRA_HANDLED, true)
@@ -1433,6 +1439,17 @@ internal class EmageScreen(val host: Activity, val palette: OeaPalette) {
         private const val REQUEST_DELETE = 4310
         private const val REQUEST_PICKER = 4312
         const val EXTRA_HANDLED = "oea.emage.view_handled"
+
+        /**
+         * A URI handed over by Console's file browser, as a string.
+         *
+         * It exists as well as `data` because the router sets both: `data` is what
+         * Android's own "open with" delivers and what a share sheet expects, and
+         * the extra survives a task that was already alive and received the intent
+         * through `onNewIntent`, where `data` is not always what a reader picks up
+         * first. Both are read, and neither alone is trusted.
+         */
+        const val EXTRA_OPEN_URI = "oea.emage.open_uri"
         private val FILTER_TABS = listOf(
             "all" to "All",
             "recent" to "Last 7 days",

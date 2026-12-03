@@ -247,7 +247,12 @@ internal class VipScreen(val host: Activity, val palette: OeaPalette) {
     /** "Open with → VIP" from Files or Messages starts the player, not the library. */
     private fun openIncoming() {
         val intent = host.intent ?: return
-        val uri = intent.data ?: return
+        // The browser hands an explicit URI in an extra as well as in `data`: an
+        // explicit intent to this activity may arrive without a data URI at all when
+        // the caller needed to keep the MIME type out of intent resolution.
+        val uri = intent.data
+            ?: intent.getStringExtra(EXTRA_OPEN_URI)?.let { raw -> runCatching { android.net.Uri.parse(raw) }.getOrNull() }
+            ?: return
         if (intent.action != Intent.ACTION_VIEW && intent.action != Intent.ACTION_GET_CONTENT) return
         if (intent.getBooleanExtra(EXTRA_HANDLED, false)) return
         intent.putExtra(EXTRA_HANDLED, true)
@@ -1247,6 +1252,9 @@ internal class VipScreen(val host: Activity, val palette: OeaPalette) {
     companion object {
         private const val REQUEST_DELETE = 4320
         const val EXTRA_HANDLED = "oea.vip.view_handled"
+
+        /** A video or audio URI handed over by Console's file browser. See EMAGE's. */
+        const val EXTRA_OPEN_URI = "oea.vip.open_uri"
         private val FILTER_TABS = listOf(
             "all" to "All",
             "continue" to "Continue",
