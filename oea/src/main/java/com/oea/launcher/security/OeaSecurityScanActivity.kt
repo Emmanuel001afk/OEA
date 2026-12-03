@@ -429,10 +429,11 @@ class OeaSecurityScanActivity : Activity() {
             }
         }.getOrNull() ?: uri.lastPathSegment ?: "file.apk"
         if (!name.endsWith(".apk", ignoreCase = true)) {
-            return@runTask
+            return@runTask(
                 "$name is not an APK. OEA reads app code, which means the DEX inside an APK; " +
                     "a plain file has no permissions or classes to judge. Use the hash scan above " +
                     "for a file you already have a signature for."
+            )
         }
         val copy = File(cacheDir, "scan-${System.currentTimeMillis()}.apk")
         try {
