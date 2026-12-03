@@ -80,6 +80,9 @@ internal class ConsoleFiles(
     private var query = ""
     private var busy = false
 
+    /** Set while an archive is being browsed, so Back returns to the folder. */
+    private var unzip: OeaUnzipScreen? = null
+
     private val header = LinearLayout(host).apply { orientation = LinearLayout.VERTICAL; setPadding(0, 0, 0, kit.dp(6)) }
     private val list = LinearLayout(host).apply { orientation = LinearLayout.VERTICAL }
     private val status = kit.text("", 12.5f, kit.palette.textTertiary).apply { setPadding(kit.dp(4), kit.dp(4), kit.dp(4), kit.dp(8)) }
@@ -368,7 +371,7 @@ internal class ConsoleFiles(
                 val verdict = entry.verdict()
                 val row = kit.row(
                     group,
-                    iconFor(verdict.kind),
+                    OeaFileKinds.iconFor(verdict.kind),
                     entry.name,
                     OeaFileKinds.explain(verdict) + " · " + sizeText(entry.size),
                     chevron = true
@@ -396,17 +399,6 @@ internal class ConsoleFiles(
                 attach()
             }
         }
-    }
-
-    private fun iconFor(kind: OeaFileKinds.Kind): Int = when (kind) {
-        OeaFileKinds.Kind.IMAGE -> R.drawable.oic_photo_library
-        OeaFileKinds.Kind.VIDEO -> R.drawable.oic_play_arrow
-        OeaFileKinds.Kind.AUDIO -> R.drawable.oic_music_note
-        OeaFileKinds.Kind.DOCUMENT -> R.drawable.oic_text_fields
-        OeaFileKinds.Kind.ARCHIVE -> R.drawable.oic_file_copy
-        OeaFileKinds.Kind.APK -> R.drawable.oic_rocket_launch
-        OeaFileKinds.Kind.FONT -> R.drawable.oic_text_fields
-        OeaFileKinds.Kind.OTHER -> R.drawable.oic_file_download
     }
 
     private fun sizeText(bytes: Long): String = when {
@@ -451,6 +443,12 @@ internal class ConsoleFiles(
                 .onFailure { toast("${verdict.route.label} could not be started") }
             return
         }
+        if (verdict.kind == OeaFileKinds.Kind.ARCHIVE) {
+            // A zip is a container, not a file to hand elsewhere: OEA can read its
+            // directory itself, so the useful thing is to show what is inside.
+            showArchive(entry)
+            return
+        }
         if (verdict.kind == OeaFileKinds.Kind.APK) {
             // An installer is the one file family where a wrong or damaged file is
             // a security problem, so it is handed to Android's own package
@@ -470,7 +468,28 @@ internal class ConsoleFiles(
         ) { startChooser(entry, verdict) }
     }
 
-    private fun startChooser(entry: OeaStorage.Entry, verdict: OeaFileKinds.Verdict) {
+    /**
+     * Replaces the folder listing with the archive's contents.
+     *
+     * Console keeps one screen at a time, so this is a swap rather than a push:
+     * backing out of the archive's root re-attaches the folder, and the folder
+     * remembers where it was because [folder] was never cleared.
+     */
+    private fun showArchive(entry: OeaStorage.Entry) {
+        unzip?.detach()
+        val screen = OeaUnzipScreen(host, kit)
+        screen.onClose = {
+            unzip?.detach()
+            unzip = null
+            attach()
+        }
+        unzip = screen
+        content.removeAllViews()
+        content.addView(screen.root, LinearLayout.LayoutParams(-1, 0, 1f))
+        screen.open(entry.uri, entry.name, entry.size)
+    }
+
+        private fun startChooser(entry: OeaStorage.Entry, verdict: OeaFileKinds.Verdict) {
         val chooser = OeaFileKinds.systemChooser(entry.uri, verdict.mime, "Open ${entry.name}")
         runCatching { host.startActivity(chooser) }
             .onFailure { toast("No app on this phone can open that file") }
@@ -532,8 +551,33 @@ internal class ConsoleFiles(
         }
     }
 
-    /** Called when the tab is left, so a listing for it cannot land on another tab. */
+    /**
+     * Called when the tab is left, so a listing for it cannot land on another tab.
+     *
+     * An open archive goes with it: its worker and the preview file it unpacked
+     * are released here rather than left for the next visit to find.
+     */
     fun detach() {
         generation++
+        unzip?.detach()
+        unzip = null
     }
+}
+
+/**
+ * The icon for a kind of file.
+ *
+ * It lives here, once, because the Files tab and the archive viewer both draw a
+ * list of files and two copies of this table drift apart the moment a kind is
+ * added to one of them.
+ */
+internal fun OeaFileKinds.iconFor(kind: OeaFileKinds.Kind): Int = when (kind) {
+    OeaFileKinds.Kind.IMAGE -> R.drawable.oic_photo_library
+    OeaFileKinds.Kind.VIDEO -> R.drawable.oic_play_arrow
+    OeaFileKinds.Kind.AUDIO -> R.drawable.oic_music_note
+    OeaFileKinds.Kind.DOCUMENT -> R.drawable.oic_text_fields
+    OeaFileKinds.Kind.ARCHIVE -> R.drawable.oic_file_copy
+    OeaFileKinds.Kind.APK -> R.drawable.oic_rocket_launch
+    OeaFileKinds.Kind.FONT -> R.drawable.oic_text_fields
+    OeaFileKinds.Kind.OTHER -> R.drawable.oic_file_download
 }
