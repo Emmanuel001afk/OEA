@@ -597,6 +597,30 @@ def check_drawables_exist() -> list[str]:
     return problems
 
 
+def check_manifest_xml_is_well_formed() -> list[str]:
+    """
+    Android's manifest merger refuses a manifest that is not well-formed XML, and
+    the failure it gives names the file and little else. A double hyphen inside a
+    comment did exactly that once: the Kotlin was fine, every other check passed,
+    and the APK job died at merge time.
+
+    So the file is parsed here, with the real parser, where the error can name the
+    line.
+    """
+    import xml.etree.ElementTree as ElementTree
+
+    problems: list[str] = []
+    for relative in ("oea/src/main/AndroidManifest.xml",):
+        path = os.path.join(ROOT, relative)
+        if not os.path.exists(path):
+            continue
+        try:
+            ElementTree.parse(path)
+        except ElementTree.ParseError as error:
+            problems.append(f"{relative}: not well-formed XML ({error})")
+    return problems
+
+
 def main() -> int:
     files = []
     for base in MODULES:
@@ -667,6 +691,7 @@ def main() -> int:
 
     problems += check_app_registration()
     problems += check_drawables_exist()
+    problems += check_manifest_xml_is_well_formed()
 
     settings = open(os.path.join(ROOT, "settings.gradle"), encoding="utf-8").read()
     for m in re.finditer(r'include\(":([^"]+)"\)', settings):

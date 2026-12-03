@@ -523,9 +523,10 @@
             <!-- Console is also a file manager. These are the intents a file
                  manager is expected to answer, and answering them is what makes
                  Console appear in another app's "open a folder" list. It claims
-                 documents, archives, installers and folders -- not pictures, video
+                 documents, archives, installers and folders, not pictures, video
                  or audio, because EMAGE and VIP own those, and a chooser that
-                 offers three OEA apps for one photo helps nobody. -->
+                 offers three OEA apps for one photo helps nobody. A double hyphen
+                 cannot appear inside an XML comment, so none is used here. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <action android:name="android.intent.action.OPEN_DOCUMENT_TREE" />
