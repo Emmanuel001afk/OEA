@@ -66,7 +66,7 @@ internal class OeaUnzipScreen(
     init {
         root = LinearLayout(host).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(kit.palette.bg)
+            setBackgroundColor(kit.palette.background)
         }
         bar = LinearLayout(host).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -74,13 +74,13 @@ internal class OeaUnzipScreen(
         }
         list = LinearLayout(host).apply { orientation = LinearLayout.VERTICAL }
         status = TextView(host).apply {
-            typeface = OeaType.medium(host)
+            typeface = OeaType.medium
             textSize = 12f
-            setTextColor(kit.palette.textDim)
+            setTextColor(kit.palette.textTertiary)
         }
         empty = TextView(host).apply {
             textSize = 13f
-            setTextColor(kit.palette.textDim)
+            setTextColor(kit.palette.textTertiary)
             gravity = Gravity.CENTER
             setPadding(kit.dp(24), kit.dp(32), kit.dp(24), kit.dp(32))
         }
