@@ -257,10 +257,12 @@ internal object OeaPdf {
         while (node != null && depth < MAX_DEPTH) {
             val box = resolve(objects, node["MediaBox"]) as? List<*>
             if (box != null && box.size >= 4) {
-                val numbers = box.map { (resolve(objects, it) as? Number)?.toFloat() }
-                if (numbers.size >= 4 && numbers.all { it != null }) {
-                    val width = (numbers[2]!! - numbers[0]!!).absoluteValue
-                    val height = (numbers[3]!! - numbers[1]!!).absoluteValue
+                val numbers = box.mapNotNull { (resolve(objects, it) as? Number)?.toFloat() }
+                if (numbers.size >= 4) {
+                    // abs, not absoluteValue: Float has no such property, and the
+                    // box may be given as [x0 y0 x1 y1] or in either direction.
+                    val width = kotlin.math.abs(numbers[2] - numbers[0])
+                    val height = kotlin.math.abs(numbers[3] - numbers[1])
                     if (width > 1f && height > 1f) return width to height
                 }
             }

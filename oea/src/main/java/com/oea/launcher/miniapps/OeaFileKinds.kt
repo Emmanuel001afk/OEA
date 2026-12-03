@@ -440,6 +440,11 @@ internal object OeaFileKinds {
     fun explain(verdict: Verdict): String = when (verdict.route) {
         Route.EMAGE -> "Opens in EMAGE — ${verdict.kind.label.lowercase()} · decided by ${verdict.evidence}"
         Route.VIP -> "Opens in VIP — ${verdict.kind.label.lowercase()} · decided by ${verdict.evidence}"
+        Route.CONSOLE -> when (verdict.kind) {
+            Kind.ARCHIVE -> "Opens in Console — archive · decided by ${verdict.evidence}"
+            Kind.APK -> "Console reads it, then Android installs it · decided by ${verdict.evidence}"
+            else -> "Opens in Console — ${verdict.kind.label.lowercase()} · decided by ${verdict.evidence}"
+        }
         Route.SYSTEM -> when {
             verdict.kind == Kind.ARCHIVE ->
                 "Opens in Console — archive · decided by ${verdict.evidence}"

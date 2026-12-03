@@ -179,7 +179,7 @@ internal object OeaZip {
             val tail = runCatching { tail(context, uri, size, window) }.getOrNull()
                 ?: return Directory(error = "Android would not open the file")
             val attempt = parse(tail, size)
-            if (attempt.error == null || !attempt.needsBiggerWindow) return attempt.directory
+            if (attempt.directory.error == null || !attempt.needsBiggerWindow) return attempt.directory
             if (window >= minOf(MAX_WINDOW.toLong(), size)) return attempt.directory
             window = minOf(window * 8, MAX_WINDOW.toLong(), size)
         }
