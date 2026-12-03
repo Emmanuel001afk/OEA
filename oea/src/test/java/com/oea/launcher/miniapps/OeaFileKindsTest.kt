@@ -178,18 +178,32 @@ class OeaFileKindsTest {
     }
 
     @Test
-    fun theKindsOeaHasNoAppForGoToAndroid() {
-        // OEA ships no PDF reader, no zip extractor and no installer, and saying so
-        // is the honest answer rather than routing to a blank screen.
+    fun archivesAndInstallersBelongToConsole() {
+        // OEA browses zips and reads an APK's manifest itself now. Routing them to
+        // Android would send the user to a chooser for something OEA does better.
+        assertEquals(OeaFileKinds.Route.CONSOLE, OeaFileKinds.routeFor(OeaFileKinds.Kind.ARCHIVE))
+        assertEquals(OeaFileKinds.Route.CONSOLE, OeaFileKinds.routeFor(OeaFileKinds.Kind.APK))
+    }
+
+    @Test
+    fun theKindsOeaStillHasNoReaderForGoToAndroid() {
+        // A spreadsheet or a font is out of scope, and saying so is better than
+        // routing to a screen that would show nothing.
         listOf(
-            OeaFileKinds.Kind.DOCUMENT,
-            OeaFileKinds.Kind.ARCHIVE,
-            OeaFileKinds.Kind.APK,
             OeaFileKinds.Kind.FONT,
             OeaFileKinds.Kind.OTHER
         ).forEach { kind ->
             assertEquals("$kind has no OEA app", OeaFileKinds.Route.SYSTEM, OeaFileKinds.routeFor(kind))
         }
+    }
+
+    @Test
+    fun aPdfIsExplainedAsOpeningInConsole() {
+        val verdict = OeaFileKinds.decide("report.pdf", null)
+        assertEquals(OeaFileKinds.Kind.DOCUMENT, verdict.kind)
+        assertEquals("application/pdf", verdict.mime)
+        // The row must not claim "no OEA app reads this" while Console opens it.
+        assertTrue(OeaFileKinds.explain(verdict).contains("Console"))
     }
 
     @Test

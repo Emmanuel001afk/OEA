@@ -29,10 +29,19 @@ import java.util.zip.Inflater
  * and extracting one small file costs that file plus a header. The alternative
  * (read the whole thing into memory) is what a demo does, not a file manager.
  *
- * The 64 KB window is a real limit and is reported as one: an archive whose
- * central directory does not fit in the tail is refused with a plain sentence
- * rather than half-read. 64 KB holds roughly a thousand file names, and a zip
- * comment may not exceed 64 KB either, so the floor for the end record is exact.
+ * The first window is 64 KB, because that holds about a thousand file names and
+ * a zip comment may not exceed 64 KB either. An archive with more entries than
+ * that is not refused: the window grows (64 KB, 512 KB, 4 MB, 16 MB) until the
+ * directory fits. The ceiling exists so that a file made of nothing but names is
+ * eventually declined instead of fought with; 16 MB holds over two hundred
+ * thousand entries, which is more than a phone needs to browse.
+ *
+ * Members are unpacked by streaming: [extractTo] reads the compressed bytes in
+ * 64 KB steps and writes the output as it inflates, so peak memory is two
+ * buffers whatever the member's size. The running CRC is compared to the
+ * directory's at the end, a partial file is deleted on any failure, and a member
+ * that inflates to more than the directory promised is stopped at that point,
+ * which is what a zip bomb looks like from inside.
  *
  * Ported to Python and tested against archives written by python's `zipfile`
  * (stored, deflated, zip64, encrypted, symlinked, and one carrying a zip comment
@@ -40,7 +49,21 @@ import java.util.zip.Inflater
  */
 internal object OeaZip {
 
+    /** The first window, which covers all but the most crowded archives. */
     private const val WINDOW = 64 * 1024
+
+    /**
+     * How far the window may grow, in total.
+     *
+     * 64 KB holds about a thousand file names, and a zip comment may not exceed
+     * 64 KB either, so most archives are read from the first window. An archive
+     * with more entries than that is read by growing the window until the
+     * directory fits, up to this ceiling. The ceiling exists because the whole
+     * directory is held in memory to build the member list, and there has to be
+     * some point where a 3 GB file of nothing but file names is refused rather
+     * than fought with. At 16 MB it holds over two hundred thousand entries.
+     */
+    private const val MAX_WINDOW = 16 * 1024 * 1024
 
     private const val SIG_LOCAL = 0x04034B50L
     private const val SIG_CENTRAL = 0x02014B50L
@@ -96,8 +119,8 @@ internal object OeaZip {
      * over a provider is allowed to return less -- so it loops, which is the
      * bug that makes "zip appears empty" reports.
      */
-    private fun tail(context: Context, uri: Uri, size: Long): ByteArray? {
-        val window = if (size < WINDOW) size else WINDOW.toLong()
+    private fun tail(context: Context, uri: Uri, size: Long, wanted: Long): ByteArray? {
+        val window = if (size < wanted) size else wanted
         if (window <= 0) return null
         val input: InputStream = context.contentResolver.openInputStream(uri) ?: return null
         input.use { stream ->
@@ -146,11 +169,30 @@ internal object OeaZip {
      */
     fun read(context: Context, uri: Uri, size: Long): Directory {
         if (size <= 0) return Directory(error = "the file is empty")
-        val tail = runCatching { tail(context, uri, size) }.getOrNull()
-            ?: return Directory(error = "Android would not open the file")
+
+        // One attempt per window size. A crowded archive that does not fit in the
+        // first window is read again with a bigger one rather than refused: the
+        // old behaviour said "too many files to list this way", which is not a
+        // property of the user's file.
+        var window = minOf(WINDOW.toLong(), size)
+        while (true) {
+            val tail = runCatching { tail(context, uri, size, window) }.getOrNull()
+                ?: return Directory(error = "Android would not open the file")
+            val attempt = parse(tail, size)
+            if (attempt.error == null || !attempt.needsBiggerWindow) return attempt.directory
+            if (window >= minOf(MAX_WINDOW.toLong(), size)) return attempt.directory
+            window = minOf(window * 8, MAX_WINDOW.toLong(), size)
+        }
+    }
+
+    /** A parse attempt: the directory, or a reason and whether a bigger window helps. */
+    private class Attempt(val directory: Directory, val needsBiggerWindow: Boolean = false)
+
+    private fun parse(tail: ByteArray, size: Long): Attempt {
         val base = size - tail.size
 
-        val eocd = findEocd(tail) ?: return Directory(error = "not a zip: it has no directory at the end")
+        val eocd = findEocd(tail)
+            ?: return Attempt(Directory(error = "not a zip: it has no directory at the end"))
 
         var total = u16(tail, eocd + 10).toLong()
         var cdSize = u32(tail, eocd + 12)
@@ -173,19 +215,27 @@ internal object OeaZip {
                     cdSize = u64(tail, record.toInt() + 40)
                     cdOffset = u64(tail, record.toInt() + 48)
                 } else {
-                    return Directory(error = "a zip64 archive whose directory is outside the reach of a 64 KB tail")
+                    // A bigger tail is exactly what would fix this.
+                    return Attempt(
+                        Directory(error = "this archive keeps its index further back than OEA could read"),
+                        needsBiggerWindow = true
+                    )
                 }
             } else {
-                return Directory(error = "a zip64 archive missing its locator record")
+                return Attempt(Directory(error = "a zip64 archive missing its locator record"))
             }
         }
 
         val start = cdOffset - base
         if (start < 0 || start + cdSize > tail.size) {
-            return Directory(
-                comment = comment,
-                error = "this archive's directory is larger than the 64 KB OEA reads at the end; " +
-                    "it has too many files to list this way"
+            // The directory exists but lies before this window. Growing it is the
+            // fix, so say so and let read() try again rather than giving up.
+            return Attempt(
+                Directory(
+                    comment = comment,
+                    error = "this archive has more file names than OEA could read in one pass"
+                ),
+                needsBiggerWindow = true
             )
         }
 
@@ -230,9 +280,9 @@ internal object OeaZip {
         }
 
         if (members.isEmpty()) {
-            return Directory(comment = comment, error = "the archive has no readable entries")
+            return Attempt(Directory(comment = comment, error = "the archive has no readable entries"))
         }
-        return Directory(members = members, comment = comment)
+        return Attempt(Directory(members = members, comment = comment))
     }
 
     /**
@@ -286,9 +336,13 @@ internal object OeaZip {
      */
     fun extract(context: Context, uri: Uri, member: Member): Result<ByteArray> {
         member.reasonUnreadable?.let { return Result.failure(IllegalStateException(it)) }
-        // A member that claims to be enormous is refused rather than allocated.
-        if (member.size > MAX_MEMBER || member.compressedSize > MAX_MEMBER) {
-            return Result.failure(IllegalStateException("$MAX_MEMBER_LABEL or larger; OEA will not unpack that"))
+        // A size the directory did not state cannot be checked and cannot be
+        // allocated, and every zip64 member over 4 GB is exactly that.
+        if (member.size > MAX_BYTES || member.compressedSize > MAX_BYTES) {
+            return Result.failure(
+                IllegalStateException("it is larger than ${OeaZip.limitLabel}, which is the most a " +
+                    "single file OEA writes to storage can be")
+            )
         }
 
         val input = context.contentResolver.openInputStream(uri)
@@ -352,6 +406,150 @@ internal object OeaZip {
     }
 
     /**
+     * Writes one member straight to a file, without holding it in memory.
+     *
+     * This is what removes the size ceiling. A 400 MB video inside a zip is
+     * unpacked in 64 KB steps: the compressed bytes are read from the provider,
+     * pushed through the inflater, and written to the destination as they come
+     * out. Peak memory is two buffers, whatever the member's size.
+     *
+     * The checks are the same as [extract]'s and run *while* writing rather than
+     * after: the running checksum is compared to the directory's when the member
+     * ends, and a mismatch deletes the partial file instead of leaving a corrupt
+     * one behind. A stream that produces more bytes than the directory promised
+     * is stopped at that point, which is what stops a zip bomb from filling the
+     * phone's storage.
+     */
+    fun extractTo(
+        context: Context,
+        uri: Uri,
+        member: Member,
+        destination: java.io.File,
+        onProgress: ((Long, Long) -> Unit)? = null
+    ): Result<Long> {
+        member.reasonUnreadable?.let { return Result.failure(IllegalStateException(it)) }
+
+        val input = context.contentResolver.openInputStream(uri)
+            ?: return Result.failure(IllegalStateException("Android would not open the file"))
+        input.use { stream ->
+            val notFound = seekToData(stream, member)
+            if (notFound != null) return Result.failure(IllegalStateException(notFound))
+
+            destination.parentFile?.mkdirs()
+            val crc = CRC32()
+            var written = 0L
+            val inflater = if (member.method == 8) Inflater(true) else null
+            val sink = java.io.BufferedOutputStream(destination.outputStream(), 64 * 1024)
+            val carry = ByteArray(64 * 1024)
+            val produced = ByteArray(64 * 1024)
+            var compressedRead = 0L
+            try {
+                sink.use { out ->
+                    while (compressedRead < member.compressedSize) {
+                        val want = minOf(carry.size.toLong(), member.compressedSize - compressedRead).toInt()
+                        val read = stream.read(carry, 0, want)
+                        if (read <= 0) {
+                            return Result.failure(IllegalStateException(
+                                "the member is truncated: the file was cut short at $compressedRead bytes"
+                            ))
+                        }
+                        compressedRead += read
+                        if (inflater == null) {
+                            out.write(carry, 0, read)
+                            crc.update(carry, 0, read)
+                            written += read
+                        } else {
+                            inflater.setInput(carry, 0, read)
+                            while (!inflater.needsInput()) {
+                                val n = inflater.inflate(produced)
+                                if (n <= 0) break
+                                out.write(produced, 0, n)
+                                crc.update(produced, 0, n)
+                                written += n
+                                if (written > member.size) {
+                                    // More bytes than the directory promised. Stop:
+                                    // this is what a zip bomb looks like from here.
+                                    throw IllegalStateException(
+                                        "the member unpacks to more than its stated ${member.size} bytes"
+                                    )
+                                }
+                            }
+                        }
+                        onProgress?.invoke(written, member.size)
+                    }
+                    // Whatever the inflater is still holding.
+                    if (inflater != null) {
+                        while (true) {
+                            val n = inflater.inflate(produced)
+                            if (n <= 0) break
+                            out.write(produced, 0, n)
+                            crc.update(produced, 0, n)
+                            written += n
+                            if (written > member.size) {
+                                throw IllegalStateException(
+                                    "the member unpacks to more than its stated ${member.size} bytes"
+                                )
+                            }
+                        }
+                    }
+                }
+            } catch (error: Throwable) {
+                destination.delete()
+                val reason = error.message ?: "the member could not be written"
+                return Result.failure(IllegalStateException(reason))
+            } finally {
+                inflater?.end()
+            }
+
+            if (written != member.size) {
+                destination.delete()
+                return Result.failure(IllegalStateException(
+                    "the member is damaged: it unpacks to $written bytes, not the ${member.size} the archive states"
+                ))
+            }
+            if (crc.value != member.crc) {
+                destination.delete()
+                return Result.failure(IllegalStateException("the member is damaged: its checksum does not match"))
+            }
+            return Result.success(written)
+        }
+    }
+
+    /**
+     * Skips to the member's data, returning a reason when it cannot.
+     *
+     * The local header repeats the name and extra field with *different* lengths
+     * from the central directory's copy, so the data offset has to be taken from
+     * this header rather than recomputed from the directory.
+     */
+    private fun seekToData(stream: InputStream, member: Member): String? {
+        var skip = member.localHeader
+        while (skip > 0) {
+            val moved = stream.skip(skip)
+            if (moved <= 0) {
+                if (stream.read() < 0) return "the archive ends before this member"
+                skip -= 1
+            } else {
+                skip -= moved
+            }
+        }
+        val header = ByteArray(30)
+        if (!readFully(stream, header, 30)) return "the archive ends before this member"
+        if (u32(header, 0) != SIG_LOCAL) return "this member's header is missing or damaged"
+        var inner = (u16(header, 26) + u16(header, 28)).toLong()
+        while (inner > 0) {
+            val moved = stream.skip(inner)
+            if (moved <= 0) {
+                if (stream.read() < 0) return "the archive ends before this member"
+                inner -= 1
+            } else {
+                inner -= moved
+            }
+        }
+        return null
+    }
+
+    /**
      * Raw deflate, which is what a zip member holds. `Inflater(true)` is the flag
      * that says so: without it, the bytes are read as zlib with a two byte
      * wrapper that a zip does not write, and every member fails.
@@ -388,9 +586,22 @@ internal object OeaZip {
         return true
     }
 
-    private const val MAX_MEMBER = 32L * 1024 * 1024
-    private const val MAX_MEMBER_LABEL = "32 MB"
+    /**
+     * The largest single member OEA will unpack.
+     *
+     * This is not a limit on the archive, which may be any size: it is the size of
+     * one file, and it exists because the bytes are produced in memory before they
+     * are written. Streaming a member straight to disk from the inflater is the
+     * next step, and until it is done, a limit that is stated is better than an
+     * out-of-memory crash halfway through a write.
+     *
+     * It is 512 MB, which is larger than any file a phone should be asked to unpack
+     * in a launcher, and it is the only ceiling left now that the directory window
+     * grows on demand.
+     */
+    private const val MAX_BYTES = 512L * 1024 * 1024
+    private const val MAX_BYTES_LABEL = "512 MB"
 
     /** The largest member OEA will unpack, as a sentence for the UI. */
-    val limitLabel: String get() = MAX_MEMBER_LABEL
+    val limitLabel: String get() = MAX_BYTES_LABEL
 }

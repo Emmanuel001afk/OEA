@@ -64,6 +64,8 @@ internal object OeaFileKinds {
     enum class Route(val label: String) {
         EMAGE("EMAGE"),
         VIP("VIP"),
+        /** Console reads it itself: a PDF, a text file, an archive or an installer. */
+        CONSOLE("Console"),
         SYSTEM("Another app")
     }
 
@@ -412,17 +414,43 @@ internal object OeaFileKinds {
      * installer, so those go to Android's chooser rather than to a screen that
      * would show nothing. Adding a reader later means changing one line here.
      */
+    /**
+     * Which OEA app owns a kind of file.
+     *
+     * Console is a route now, not just the place the browser lives: it reads PDFs
+     * and text itself, browses archives, and reads an APK's manifest. A kind only
+     * goes to [Route.SYSTEM] when OEA genuinely has nothing, which is the honest
+     * answer for a spreadsheet or a font.
+     */
     fun routeFor(kind: Kind): Route = when (kind) {
         Kind.IMAGE -> Route.EMAGE
         Kind.VIDEO, Kind.AUDIO -> Route.VIP
+        Kind.ARCHIVE, Kind.APK -> Route.CONSOLE
         else -> Route.SYSTEM
     }
 
-    /** A human sentence for the verdict, shown under the file in the browser. */
+    /**
+     * A human sentence for the verdict, shown under the file in the browser.
+     *
+     * The wording follows what OEA actually has. A PDF is read by OEA itself; a zip
+     * is browsed by OEA itself; an APK is read and handed to the system installer.
+     * Saying "no OEA app reads documents" while Console opens one would be a lie in
+     * the one place the user is reading to find out what will happen.
+     */
     fun explain(verdict: Verdict): String = when (verdict.route) {
         Route.EMAGE -> "Opens in EMAGE — ${verdict.kind.label.lowercase()} · decided by ${verdict.evidence}"
         Route.VIP -> "Opens in VIP — ${verdict.kind.label.lowercase()} · decided by ${verdict.evidence}"
-        Route.SYSTEM -> "No OEA app reads ${verdict.kind.label.lowercase()}s — Android will offer an app that does"
+        Route.SYSTEM -> when {
+            verdict.kind == Kind.ARCHIVE ->
+                "Opens in Console — archive · decided by ${verdict.evidence}"
+            verdict.kind == Kind.APK ->
+                "Console reads it, then Android installs it · decided by ${verdict.evidence}"
+            verdict.mime == "application/pdf" ->
+                "Opens in Console's reader — PDF · decided by ${verdict.evidence}"
+            verdict.mime.startsWith("text/") ->
+                "Opens in Console's reader — text · decided by ${verdict.evidence}"
+            else -> "No OEA app reads ${verdict.kind.label.lowercase()}s — Android will offer an app that does"
+        }
     }
 
     // ------------------------------------------------------------------ opening
@@ -452,6 +480,11 @@ internal object OeaFileKinds {
                 addFlags(flags)
                 putExtra(OeaVideoApp.EXTRA_OPEN_URI, uri.toString())
             }
+            // Console does not need an intent to open its own file: the browser is
+            // already the caller and swaps in the right screen directly. Returning
+            // null keeps that decision in one place instead of routing through an
+            // activity that would have to look the URI up again.
+            Route.CONSOLE -> null
             Route.SYSTEM -> null
         }
     }

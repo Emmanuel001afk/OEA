@@ -83,6 +83,12 @@ internal class ConsoleFiles(
     /** Set while an archive is being browsed, so Back returns to the folder. */
     private var unzip: OeaUnzipScreen? = null
 
+    /** Set while a PDF is open, so Close returns to the folder. */
+    private var pdf: OeaPdfScreen? = null
+
+    /** Set while an APK's details are open. */
+    private var apk: OeaApkScreen? = null
+
     private val header = LinearLayout(host).apply { orientation = LinearLayout.VERTICAL; setPadding(0, 0, 0, kit.dp(6)) }
     private val list = LinearLayout(host).apply { orientation = LinearLayout.VERTICAL }
     private val status = kit.text("", 12.5f, kit.palette.textTertiary).apply { setPadding(kit.dp(4), kit.dp(4), kit.dp(4), kit.dp(8)) }
@@ -443,22 +449,22 @@ internal class ConsoleFiles(
                 .onFailure { toast("${verdict.route.label} could not be started") }
             return
         }
+        if (verdict.kind == OeaFileKinds.Kind.DOCUMENT && verdict.mime == "application/pdf") {
+            // OEA reads its own PDFs. The alternative is a chooser over an empty
+            // list, because most phones have no PDF viewer installed.
+            showPdf(entry)
+            return
+        }
+        if (verdict.kind == OeaFileKinds.Kind.APK) {
+            // Not straight to the system installer: read the package first and show
+            // what it is. The installer still makes the decision.
+            showApk(entry)
+            return
+        }
         if (verdict.kind == OeaFileKinds.Kind.ARCHIVE) {
             // A zip is a container, not a file to hand elsewhere: OEA can read its
             // directory itself, so the useful thing is to show what is inside.
             showArchive(entry)
-            return
-        }
-        if (verdict.kind == OeaFileKinds.Kind.APK) {
-            // An installer is the one file family where a wrong or damaged file is
-            // a security problem, so it is handed to Android's own package
-            // installer and nothing is parsed here.
-            kit.confirm(
-                "Install ${entry.name}?",
-                "Android's package installer will check this file and show its permissions. " +
-                    "OEA does not install anything itself.",
-                "Install"
-            ) { startChooser(entry, verdict) }
             return
         }
         kit.confirm(
@@ -489,7 +495,44 @@ internal class ConsoleFiles(
         screen.open(entry.uri, entry.name, entry.size)
     }
 
-        private fun startChooser(entry: OeaStorage.Entry, verdict: OeaFileKinds.Verdict) {
+        /** Swaps the listing for OEA's own PDF reader. */
+    private fun showPdf(entry: OeaStorage.Entry) {
+        clearViews()
+        val screen = OeaPdfScreen(host, kit)
+        screen.onClose = {
+            pdf?.detach()
+            pdf = null
+            attach()
+        }
+        pdf = screen
+        content.removeAllViews()
+        content.addView(screen.root, LinearLayout.LayoutParams(-1, 0, 1f))
+        screen.open(entry.uri, entry.name)
+    }
+
+    /** Swaps the listing for the APK's details, with install one tap away. */
+    private fun showApk(entry: OeaStorage.Entry) {
+        clearViews()
+        val screen = OeaApkScreen(host, kit)
+        screen.onClose = {
+            apk?.detach()
+            apk = null
+            attach()
+        }
+        apk = screen
+        content.removeAllViews()
+        content.addView(screen.root, LinearLayout.LayoutParams(-1, 0, 1f))
+        screen.open(entry.uri, entry.name, entry.size, entry)
+    }
+
+    /** Releases any open viewer before another takes the content area. */
+    private fun clearViews() {
+        unzip?.detach(); unzip = null
+        pdf?.detach(); pdf = null
+        apk?.detach(); apk = null
+    }
+
+    private fun startChooser(entry: OeaStorage.Entry, verdict: OeaFileKinds.Verdict) {
         val chooser = OeaFileKinds.systemChooser(entry.uri, verdict.mime, "Open ${entry.name}")
         runCatching { host.startActivity(chooser) }
             .onFailure { toast("No app on this phone can open that file") }
@@ -559,8 +602,7 @@ internal class ConsoleFiles(
      */
     fun detach() {
         generation++
-        unzip?.detach()
-        unzip = null
+        clearViews()
     }
 }
 

@@ -1079,6 +1079,12 @@ jobs:
           ZIP=oea/src/main/java/com/oea/launcher/miniapps/OeaZip.kt
           UZS=oea/src/main/java/com/oea/launcher/miniapps/OeaUnzipScreen.kt
           ZTS=oea/src/test/java/com/oea/launcher/miniapps/OeaZipTest.kt
+          PDF=oea/src/main/java/com/oea/launcher/miniapps/OeaPdf.kt
+          PDS=oea/src/main/java/com/oea/launcher/miniapps/OeaPdfScreen.kt
+          PDT=oea/src/test/java/com/oea/launcher/miniapps/OeaPdfTest.kt
+          APF=oea/src/main/java/com/oea/launcher/miniapps/OeaApk.kt
+          APS=oea/src/main/java/com/oea/launcher/miniapps/OeaApkScreen.kt
+          APT=oea/src/test/java/com/oea/launcher/miniapps/OeaApkTest.kt
           FPV=oea/src/main/res/xml/oea_file_paths.xml
           MAN=oea/src/main/AndroidManifest.xml
           grep -Fq 'internal object OeaFileKinds' "$FLC"
@@ -1107,7 +1113,7 @@ jobs:
           grep -Fq 'fun safeRelativePath(' "$ZIP"
           grep -Fq 'fun extract(' "$ZIP"
           grep -Fq 'fun read(' "$ZIP"
-          grep -Fq 'MAX_MEMBER' "$ZIP"
+          grep -Fq 'MAX_BYTES' "$ZIP"
           # The viewer, and that archives are claimed before the chooser sees them.
           grep -Fq 'internal class OeaUnzipScreen' "$UZS"
           grep -Fq 'OeaUnzipScreen(' "$CFI"
@@ -1122,6 +1128,35 @@ jobs:
           grep -Fq 'aNameThatClimbsOutIsRefused' "$ZTS"
           grep -Fq 'aSymlinkIsNeverFollowed' "$ZTS"
           grep -Fq 'anEncryptedMemberSaysSoRatherThanFailingLater' "$ZTS"
+          # OEA's own PDF reader. The reference trick and object streams are the two
+          # things whose absence makes a valid PDF look empty.
+          grep -Fq 'internal object OeaPdf' "$PDF"
+          grep -Fq 'expandObjectStreams' "$PDF"
+          grep -Fq 'is Ref' "$PDF"
+          grep -Fq 'Ref(asInt)' "$PDF"
+          grep -Fq 'ObjStm' "$PDF"
+          grep -Fq 'Inflater(' "$PDF"
+          grep -Fq 'aReferenceIsOneValueNotThree' "$PDT"
+          grep -Fq 'aLargeKerningOffsetIsASpaceAndASmallOneIsNot' "$PDT"
+          grep -Fq 'internal class OeaPdfScreen' "$PDS"
+          # OEA's APK reader: binary XML, and the permission warnings behind it.
+          grep -Fq 'internal object OeaApk' "$APF"
+          grep -Fq 'CHUNK_STRING_POOL' "$APF"
+          grep -Fq 'TYPE_INT_DEC' "$APF"
+          grep -Fq 'fun warnings()' "$APF"
+          grep -Fq 'aPermissionOeaDoesNotKnowIsStillMentioned' "$APT"
+          grep -Fq 'everyPermissionThatMattersProducesAWarning' "$APT"
+          grep -Fq 'internal class OeaApkScreen' "$APS"
+          # The two viewers are reachable from the browser, and Console is a route.
+          grep -Fq 'showPdf(' "$CFI"
+          grep -Fq 'showApk(' "$CFI"
+          grep -Fq 'Route.CONSOLE' "$FLC"
+          grep -Fq 'Kind.ARCHIVE, Kind.APK -> Route.CONSOLE' "$FLC"
+          # The installer handoff needs the permission declared, or it fails silently.
+          grep -Fq 'REQUEST_INSTALL_PACKAGES' "$MAN"
+          # Streaming extraction is what removed the member size ceiling.
+          grep -Fq 'fun extractTo(' "$ZIP"
+          grep -Fq 'MAX_WINDOW' "$ZIP"
           grep -Fq 'OeaStorage.list(' "$CFI"
           grep -Fq 'OeaFileKinds.intentFor(' "$CFI"
           grep -Fq 'fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean' "$CFI"
