@@ -246,13 +246,13 @@ internal object OeaZip {
             val flags = u16(tail, at + 8)
             val method = u16(tail, at + 10)
             val crc = u32(tail, at + 16)
-            val compressed = u32(tail, at + 20)
-            val uncompressed = u32(tail, at + 24)
+            var compressed = u32(tail, at + 20)
+            var uncompressed = u32(tail, at + 24)
             val nameLength = u16(tail, at + 28)
             val extraLength = u16(tail, at + 30)
             val commentSize = u16(tail, at + 32)
             val external = u32(tail, at + 38)
-            val local = u32(tail, at + 42)
+            var local = u32(tail, at + 42)
 
             if (at + 46 + nameLength > end) break
             // Bit 11 says the name is UTF-8. Without it the name is CP437, and
@@ -262,6 +262,41 @@ internal object OeaZip {
                 tail, at + 46, nameLength,
                 if (flags and 0x800 != 0) Charsets.UTF_8 else Charsets.ISO_8859_1
             )
+
+            // A member of 4 GB or more cannot state its size in the central
+            // directory: the field is 32 bits, so it holds 0xFFFFFFFF and the true
+            // figures are in a zip64 extra field (header id 0x0001) appended to the
+            // directory entry. Not reading that is why a large member used to be
+            // refused as "larger than 512 MB": its size came out as 4294967295,
+            // which is both wrong and enormous.
+            if (uncompressed == 0xFFFFFFFFL || compressed == 0xFFFFFFFFL || local == 0xFFFFFFFFL) {
+                val extraStart = at + 46 + nameLength
+                var cursor = extraStart
+                val extraEnd = extraStart + extraLength
+                while (cursor + 4 <= extraEnd && cursor + 4 <= end) {
+                    val headerId = u16(tail, cursor)
+                    val size = u16(tail, cursor + 2)
+                    val dataAt = cursor + 4
+                    if (headerId == 0x0001) {
+                        // The fields appear in a fixed order, and only the ones
+                        // whose 32-bit slot overflowed are present. Each present
+                        // field is 8 bytes, so the cursor only advances for the
+                        // ones actually needed.
+                        var field = dataAt
+                        if (uncompressed == 0xFFFFFFFFL && field + 8 <= dataAt + size) {
+                            uncompressed = u64(tail, field); field += 8
+                        }
+                        if (compressed == 0xFFFFFFFFL && field + 8 <= dataAt + size) {
+                            compressed = u64(tail, field); field += 8
+                        }
+                        if (local == 0xFFFFFFFFL && field + 8 <= dataAt + size) {
+                            local = u64(tail, field); field += 8
+                        }
+                        break
+                    }
+                    cursor = dataAt + size
+                }
+            }
 
             members += Member(
                 name = name,
@@ -336,12 +371,18 @@ internal object OeaZip {
      */
     fun extract(context: Context, uri: Uri, member: Member): Result<ByteArray> {
         member.reasonUnreadable?.let { return Result.failure(IllegalStateException(it)) }
-        // A size the directory did not state cannot be checked and cannot be
-        // allocated, and every zip64 member over 4 GB is exactly that.
-        if (member.size > MAX_BYTES || member.compressedSize > MAX_BYTES) {
+        // This is the in-memory path, and it is only used for files that are
+        // small *by nature* -- an APK's manifest is a few kilobytes. Anything a
+        // user chose to unpack goes through extractTo, which streams and has no
+        // size ceiling at all. Keeping this ceiling here is what makes the
+        // general claim true: no file the user opens is capped, and the one
+        // place bytes are held in memory is guarded rather than left to OOM.
+        if (member.size > IN_MEMORY_LIMIT) {
             return Result.failure(
-                IllegalStateException("it is larger than ${OeaZip.limitLabel}, which is the most a " +
-                    "single file OEA writes to storage can be")
+                IllegalStateException(
+                    "it is larger than ${IN_MEMORY_LIMIT_LABEL}, so it cannot be read into memory; " +
+                        "unpack it instead, which streams to a file"
+                )
             )
         }
 
@@ -587,21 +628,17 @@ internal object OeaZip {
     }
 
     /**
-     * The largest single member OEA will unpack.
+     * The largest member [extract] will hold in memory.
      *
-     * This is not a limit on the archive, which may be any size: it is the size of
-     * one file, and it exists because the bytes are produced in memory before they
-     * are written. Streaming a member straight to disk from the inflater is the
-     * next step, and until it is done, a limit that is stated is better than an
-     * out-of-memory crash halfway through a write.
-     *
-     * It is 512 MB, which is larger than any file a phone should be asked to unpack
-     * in a launcher, and it is the only ceiling left now that the directory window
-     * grows on demand.
+     * There is no ceiling on what OEA will *unpack*: [extractTo] streams to a file
+     * in 64 KB steps, so a 4 GB member costs two buffers and a long wait. This
+     * limit exists only on the in-memory convenience path, which reads a whole
+     * member into a byte array, and which is used for exactly one thing -- an
+     * APK's manifest, which is measured in kilobytes.
      */
-    private const val MAX_BYTES = 512L * 1024 * 1024
-    private const val MAX_BYTES_LABEL = "512 MB"
+    internal const val IN_MEMORY_LIMIT = 16L * 1024 * 1024
+    internal const val IN_MEMORY_LIMIT_LABEL = "16 MB"
 
-    /** The largest member OEA will unpack, as a sentence for the UI. */
-    val limitLabel: String get() = MAX_BYTES_LABEL
+    /** The largest member [extract] will read into memory, as a sentence. */
+    val limitLabel: String get() = IN_MEMORY_LIMIT_LABEL
 }
