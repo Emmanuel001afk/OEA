@@ -1,0 +1,539 @@
+package com.oea.launcher.miniapps
+
+import android.app.Activity
+import android.content.Intent
+import android.net.Uri
+import android.view.Gravity
+import android.view.View
+import android.widget.LinearLayout
+import android.widget.TextView
+import com.oea.launcher.R
+import com.oea.launcher.ui.OeaAppKit
+import com.oea.launcher.ui.OeaKit
+import com.oea.launcher.ui.OeaTheme
+import com.oea.launcher.ui.OeaType
+import java.util.concurrent.Executors
+
+/**
+ * Console's Files tab: a real file manager, in the launcher, with no extra app.
+ *
+ * ## What makes this a file manager and not a list
+ *
+ * Four things, and a version of this screen without any of them would be a lie:
+ *
+ * 1. **It can be pointed at real folders.** A root is a Storage Access Framework
+ *    tree the user grants once; [OeaStorage] takes the persistable grant and
+ *    [OeaConsoleStorageStore] remembers it across reboots. Without that, a "file
+ *    manager" on modern Android can only show its own sandbox.
+ * 2. **It walks.** Every folder row descends, back walks up, and the path is shown
+ *    so the user always knows where they are.
+ * 3. **Files open in the app that owns them.** That is [OeaFileKinds]'s job: a
+ *    picture goes to EMAGE, a video or a track to VIP, and anything OEA has no app
+ *    for goes to Android's chooser — with the reason shown, so the routing is
+ *    never a mystery. This is the piece that ties the launcher's apps together
+ *    instead of leaving them as islands.
+ * 4. **It can change things, and says what happened.** Rename and delete go
+ *    through the provider and report its real answer; there is no optimistic
+ *    "deleted" for a file the provider refused to touch.
+ *
+ * ## The routing, which is the point
+ *
+ * A file manager inside a launcher should not hand every file to Android's chooser
+ * and hope. It should know that a `.jpg` belongs to EMAGE and a `.mkv` to VIP, and
+ * say so in the row before the tap. [OeaFileKinds] makes that decision from the
+ * file's own bytes first, the provider's MIME type second and the extension third,
+ * so a byte-perfect identification is shown with the reason it was made.
+ *
+ * ## What it deliberately does not claim
+ *
+ * OEA has no PDF reader, no zip extractor and no installer, so those files are
+ * routed to Android rather than to a screen that would show nothing. The browser
+ * says so, in the row, before the user taps. An app that promises to open a `.zip`
+ * and then shows a blank page has lied about what it is.
+ *
+ * ## Threading
+ *
+ * Nothing touches the disk on the UI thread. A folder listing is a provider query
+ * — it can be a network round trip for a cloud provider — and identifying a file
+ * opens its first 512 bytes. Both happen on [worker], and every result is dropped
+ * if the browser has moved on in the meantime ([generation]).
+ */
+internal class ConsoleFiles(
+    private val host: Activity,
+    private val kit: OeaKit,
+    private val content: LinearLayout
+) {
+
+    private companion object {
+        val worker = Executors.newSingleThreadExecutor { Thread(it, "OeaConsoleFiles").apply { isDaemon = true } }
+        const val REQUEST_TREE = 0x0F11
+        const val MAX_ROWS = 400
+    }
+
+    /** Bumped on every navigation; a slow listing for a folder we left is discarded. */
+    private var generation = 0
+
+    private var root: OeaStorage.Root? = null
+    private var folder: Uri? = null
+    private var sort = OeaStorageSort.of(OeaConsoleStorageStore.sort(host))
+    private var rows: List<OeaStorage.Entry> = emptyList()
+    private var query = ""
+    private var busy = false
+
+    private val header = LinearLayout(host).apply { orientation = LinearLayout.VERTICAL; setPadding(0, 0, 0, kit.dp(6)) }
+    private val list = LinearLayout(host).apply { orientation = LinearLayout.VERTICAL }
+    private val status = kit.text("", 12.5f, kit.palette.textTertiary).apply { setPadding(kit.dp(4), kit.dp(4), kit.dp(4), kit.dp(8)) }
+
+    /** The long-press sheet: what can be done to one entry, and what it will cost. */
+    private fun actionsFor(entry: OeaStorage.Entry) {
+        val verdict = entry.verdict()
+        kit.sheet(entry.name, sizeText(entry.size) + " · " + verdict.kind.label) { panel, dialog ->
+            val group = kit.group(panel)
+            kit.row(group, R.drawable.oic_open_in_new, "Open", OeaFileKinds.explain(verdict), chevron = true) {
+                dialog.dismiss()
+                open(entry)
+            }
+            kit.row(group, R.drawable.oic_edit, "Rename", "Change the name; the file stays where it is", chevron = true) {
+                dialog.dismiss()
+                renameEntry(entry)
+            }
+            kit.row(
+                group,
+                R.drawable.oic_delete,
+                "Delete",
+                "Removed by Android's provider; OEA cannot undo it",
+                chevron = true,
+                iconBg = OeaTheme.alpha(kit.palette.danger, 41),
+                iconTint = kit.palette.danger
+            ) {
+                dialog.dismiss()
+                deleteEntry(entry)
+            }
+            if (verdict.route != OeaFileKinds.Route.SYSTEM) {
+                kit.note(panel, "This file opens in ${verdict.route.label}, OEA's own app for it.")
+            }
+        }
+    }
+
+    /** A short message. There is no Kit helper for this; the console uses a Toast. */
+    private fun toast(message: String) {
+        android.widget.Toast.makeText(host, message, android.widget.Toast.LENGTH_SHORT).show()
+    }
+
+    /** Draws the tab. Called by [OeaConsoleApp] each time Files is selected. */
+    fun attach() {
+        content.removeAllViews()
+        content.addView(header)
+        content.addView(list)
+        content.addView(status)
+        val label = root?.label
+        if (label == null) showRoots() else showFolder()
+    }
+
+    // ---------------------------------------------------------------- roots
+
+    /**
+     * The first screen: the folders OEA has been given, and the way to add one.
+     *
+     * A user who has granted nothing sees an explanation of *why* a folder has to
+     * be granted, not an empty list. "No folders" with no reason is how people
+     * conclude the feature is broken.
+     */
+    private fun showRoots() {
+        generation++
+        header.removeAllViews()
+        list.removeAllViews()
+        status.text = ""
+
+        val intro = kit.text(
+            "Android gives no app outright access to your storage. Point Console at a folder once and " +
+                "it keeps it: Downloads, Documents, a memory card, anything the system picker offers.",
+            13f,
+            kit.palette.textSecondary
+        ).apply {
+            setPadding(kit.dp(4), kit.dp(2), kit.dp(4), kit.dp(10))
+            setLineSpacing(kit.dpf(2f), 1f)
+        }
+        header.addView(intro)
+        header.addView(
+            kit.primaryButton("Add a folder", R.drawable.oic_folder) { pickTree() },
+            LinearLayout.LayoutParams(-1, kit.dp(48))
+        )
+
+        val remembered = OeaConsoleStorageStore.roots(host)
+        if (remembered.isEmpty()) {
+            kit.sectionTitle(header, "No folders yet")
+            return
+        }
+        kit.sectionTitle(header, "Your folders")
+        val group = kit.group(list)
+        remembered.forEach { candidate ->
+            kit.row(
+                group,
+                if (candidate.isPrimary) R.drawable.oic_home else R.drawable.oic_folder,
+                candidate.label,
+                if (candidate.isPrimary) "Whole shared storage, granted by you" else "Granted folder",
+                value = "Open",
+                chevron = true
+            ) {
+                if (!OeaStorage.hasAccess(host, candidate) && !OeaStorage.reattach(host, candidate)) {
+                    // The grant is gone — revoked in Settings, or the provider was
+                    // uninstalled. Say so and offer the fix rather than failing on tap.
+                    kit.confirm(
+                        "${candidate.label} needs permission again",
+                        "Android no longer lets OEA read this folder. Grant it again to keep using it; " +
+                            "if the folder itself is gone, remove it from the list.",
+                        "Grant again"
+                    ) { adoptExisting(candidate) }
+                    return@row
+                }
+                root = candidate
+                folder = OeaStorage.treeRoot(candidate.toUri() ?: return@row)
+                attach()
+            }
+        }
+        val utilities = kit.group(list)
+        kit.row(utilities, R.drawable.oic_warning_fill, "Remove a folder", "Forget a grant; the files are never touched", chevron = true) {
+            removeRootSheet()
+        }
+        kit.note(
+            list,
+            "Granting a folder lets OEA read it and, where Android allows it, rename or delete inside it. " +
+                "Nothing is copied, uploaded or indexed; the folder stays exactly where it is."
+        )
+    }
+
+    private fun removeRootSheet() {
+        kit.sheet("Remove a folder", "This forgets OEA's permission. It does not delete anything.") { panel, dialog ->
+            val remembered = OeaConsoleStorageStore.roots(host)
+            if (remembered.isEmpty()) {
+                kit.note(panel, "No folders are remembered.")
+                return@sheet
+            }
+            val group = kit.group(panel)
+            remembered.forEach { candidate ->
+                kit.row(group, R.drawable.oic_close, candidate.label, "Remove from Console", value = "Remove") {
+                    OeaStorage.release(host, candidate)
+                    OeaConsoleStorageStore.remove(host, candidate.uri)
+                    dialog.dismiss()
+                    showRoots()
+                }
+            }
+        }
+    }
+
+    private fun pickTree() {
+        val intent = OeaStorage.pickerIntent()
+        runCatching { host.startActivityForResult(intent, REQUEST_TREE) }
+            .onFailure { toast("This Android build has no folder picker") }
+    }
+
+    private fun adoptExisting(candidate: OeaStorage.Root) {
+        // Re-granting has to go through the picker: the OS will not re-issue a
+        // revoked grant from the app's own request. The remembered entry is kept,
+        // so the new grant replaces it rather than duplicating it.
+        pickTree()
+    }
+
+    /**
+     * Receives the folder picker's result. The host activity forwards it here.
+     *
+     * @return true when this result was ours and has been handled.
+     */
+    fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
+        if (requestCode != REQUEST_TREE) return false
+        if (resultCode != Activity.RESULT_OK) return true
+        val adopted = OeaStorage.adopt(host, data)
+        if (adopted == null) {
+            toast("That folder cannot be kept after a restart — try Downloads or Documents")
+            return true
+        }
+        OeaConsoleStorageStore.add(host, adopted)
+        root = adopted
+        folder = OeaStorage.treeRoot(adopted.toUri() ?: return true)
+        attach()
+        return true
+    }
+
+    // ---------------------------------------------------------------- browsing
+
+    /** Lists the current folder on the worker, then fills the screen. */
+    private fun showFolder() {
+        val tree = root?.toUri()
+        val current = folder
+        if (tree == null || current == null) {
+            showRoots()
+            return
+        }
+        val token = ++generation
+        header.removeAllViews()
+        list.removeAllViews()
+        busy = true
+        status.text = "Reading the folder…"
+
+        // The bar: back, where we are, and the sort.
+        val bar = LinearLayout(host).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, kit.dp(6))
+        }
+        bar.addView(
+            kit.chip("‹ " + (root?.label ?: "Folders"), false) {
+                val parent = OeaStorage.parentOf(host, tree, current)
+                if (parent == null || parent == current) {
+                    root = null
+                    folder = null
+                    attach()
+                } else {
+                    folder = parent
+                    showFolder()
+                }
+            },
+            LinearLayout.LayoutParams(-2, kit.dp(38)).apply { rightMargin = kit.dp(6) }
+        )
+        bar.addView(
+            kit.chip(sort.label, false) {
+                sort = when (sort) {
+                    OeaStorageSort.NAME -> OeaStorageSort.DATE
+                    OeaStorageSort.DATE -> OeaStorageSort.SIZE
+                    OeaStorageSort.SIZE -> OeaStorageSort.KIND
+                    OeaStorageSort.KIND -> OeaStorageSort.NAME
+                }
+                OeaConsoleStorageStore.setSort(host, sort.name)
+                // Re-sort what is already on screen: a stored preference the list
+                // ignores is worse than no preference at all.
+                rows = rows.sortedFor(sort)
+                fill()
+            },
+            LinearLayout.LayoutParams(-2, kit.dp(38)).apply { rightMargin = kit.dp(6) }
+        )
+        bar.addView(
+            kit.chip("Refresh", false) { showFolder() },
+            LinearLayout.LayoutParams(-2, kit.dp(38))
+        )
+        header.addView(kit.hscroll(bar))
+
+        // A folder can hold more rows than it is sane to draw, so the listing is
+        // capped and this narrows it. It filters what has already been read; it does
+        // not go back to the provider, which keeps typing instant.
+        val search = kit.field("Search this folder", query)
+        search.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(t: CharSequence?, a: Int, b: Int, c: Int) = Unit
+            override fun onTextChanged(t: CharSequence?, a: Int, b: Int, c: Int) = Unit
+            override fun afterTextChanged(t: android.text.Editable?) {
+                query = t?.toString().orEmpty().trim()
+                if (!busy && rows.isNotEmpty()) fill()
+            }
+        })
+        header.addView(search, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = kit.dp(6) })
+
+        worker.execute {
+            val entries = OeaStorage.list(host, tree, current)
+            host.runOnUiThread {
+                if (token != generation) return@runOnUiThread
+                busy = false
+                if (entries == null) {
+                    // "Empty" and "not allowed" are opposites. Say which.
+                    status.text = "Android would not list this folder. The grant may have been revoked."
+                    return@runOnUiThread
+                }
+                rows = entries.sortedFor(sort)
+                fill()
+            }
+        }
+    }
+
+    /** Builds the visible rows from [rows]. */
+    private fun fill() {
+        list.removeAllViews()
+        val filtered = if (query.isBlank()) rows else rows.filter { it.name.contains(query, ignoreCase = true) }
+        status.text = when {
+            rows.isEmpty() -> "This folder is empty."
+            filtered.isEmpty() -> "Nothing here matches \"$query\"."
+            else -> "${filtered.count { it.isDirectory }} folders · ${filtered.count { !it.isDirectory }} files"
+        }
+        val shown = filtered.take(MAX_ROWS)
+        val group = kit.group(list)
+        shown.forEach { entry ->
+            if (entry.isDirectory) {
+                kit.row(group, R.drawable.oic_folder, entry.name, "Folder", chevron = true) {
+                    folder = entry.uri
+                    query = ""
+                    showFolder()
+                }
+            } else {
+                // A cheap verdict from name and provider type: no stream is opened
+                // to draw a row. The header is read only when the user taps, where
+                // a few hundred bytes are nothing next to opening the file.
+                val verdict = entry.verdict()
+                val row = kit.row(
+                    group,
+                    iconFor(verdict.kind),
+                    entry.name,
+                    OeaFileKinds.explain(verdict) + " · " + sizeText(entry.size),
+                    chevron = true
+                ) {
+                    open(entry)
+                }
+                // A long press is how every file manager offers rename and delete,
+                // and it keeps the destructive actions off the path of a plain tap.
+                row.setOnLongClickListener {
+                    actionsFor(entry)
+                    true
+                }
+            }
+        }
+        if (filtered.size > MAX_ROWS) {
+            kit.note(list, "Showing the first $MAX_ROWS of ${filtered.size}. Use search to narrow it down.")
+        }
+        if (rows.isNotEmpty()) {
+            kit.sectionTitle(list, "Folder actions")
+            val actions = kit.group(list)
+            kit.row(actions, R.drawable.oic_folder, "Add another folder", "Grant a different tree", chevron = true) { pickTree() }
+            kit.row(actions, R.drawable.oic_history, "Back to your folders", "All granted trees", chevron = true) {
+                root = null
+                folder = null
+                attach()
+            }
+        }
+    }
+
+    private fun iconFor(kind: OeaFileKinds.Kind): Int = when (kind) {
+        OeaFileKinds.Kind.IMAGE -> R.drawable.oic_photo_library
+        OeaFileKinds.Kind.VIDEO -> R.drawable.oic_play_arrow
+        OeaFileKinds.Kind.AUDIO -> R.drawable.oic_music_note
+        OeaFileKinds.Kind.DOCUMENT -> R.drawable.oic_text_fields
+        OeaFileKinds.Kind.ARCHIVE -> R.drawable.oic_file_copy
+        OeaFileKinds.Kind.APK -> R.drawable.oic_rocket_launch
+        OeaFileKinds.Kind.FONT -> R.drawable.oic_text_fields
+        OeaFileKinds.Kind.OTHER -> R.drawable.oic_file_download
+    }
+
+    private fun sizeText(bytes: Long): String = when {
+        bytes < 0 -> "size not reported"
+        bytes < 1024 -> "$bytes B"
+        bytes < 1024 * 1024 -> ((bytes / 1024.0).toInt()).toString() + " KB"
+        bytes < 1024L * 1024 * 1024 -> String.format(java.util.Locale.US, "%.1f MB", bytes / (1024.0 * 1024))
+        else -> String.format(java.util.Locale.US, "%.2f GB", bytes / (1024.0 * 1024 * 1024))
+    }
+
+    // ---------------------------------------------------------------- opening
+
+    /**
+     * Opens one file, after confirming what it is from its own bytes.
+     *
+     * The name may say `.zip` and the bytes may say `ftyp`, so the header wins —
+     * that is the whole point of [OeaFileKinds]. The read happens on the worker so
+     * a tap cannot stall on a cloud provider, and then the route is taken on the
+     * UI thread because starting an activity belongs there.
+     */
+    private fun open(entry: OeaStorage.Entry) {
+        val token = generation
+        status.text = "Identifying ${entry.name}…"
+        worker.execute {
+            val head = OeaStorage.head(host, entry.uri)
+            val verdict = entry.verdict(head)
+            host.runOnUiThread {
+                if (token != generation) return@runOnUiThread
+                status.text = ""
+                dispatch(entry, verdict)
+            }
+        }
+    }
+
+    private fun dispatch(entry: OeaStorage.Entry, verdict: OeaFileKinds.Verdict) {
+        val oea = OeaFileKinds.intentFor(host, entry.uri, verdict)
+        if (oea != null) {
+            // The app this is routed to is a different task with its own grant, so
+            // the flag is added here as well as in the router.
+            oea.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            runCatching { host.startActivity(oea) }
+                .onFailure { toast("${verdict.route.label} could not be started") }
+            return
+        }
+        if (verdict.kind == OeaFileKinds.Kind.APK) {
+            // An installer is the one file family where a wrong or damaged file is
+            // a security problem, so it is handed to Android's own package
+            // installer and nothing is parsed here.
+            kit.confirm(
+                "Install ${entry.name}?",
+                "Android's package installer will check this file and show its permissions. " +
+                    "OEA does not install anything itself.",
+                "Install"
+            ) { startChooser(entry, verdict) }
+            return
+        }
+        kit.confirm(
+            entry.name,
+            OeaFileKinds.explain(verdict) + ".",
+            "Open with"
+        ) { startChooser(entry, verdict) }
+    }
+
+    private fun startChooser(entry: OeaStorage.Entry, verdict: OeaFileKinds.Verdict) {
+        val chooser = OeaFileKinds.systemChooser(entry.uri, verdict.mime, "Open ${entry.name}")
+        runCatching { host.startActivity(chooser) }
+            .onFailure { toast("No app on this phone can open that file") }
+    }
+
+    // ---------------------------------------------------------------- changing
+
+    /**
+     * Renames a file or folder in place.
+     *
+     * The name is validated before the provider sees it: a name containing `/` or
+     * a trailing space is rejected by most providers with an exception, and an
+     * app that lets you type one and then says "failed" is worse than one that
+     * says why.
+     */
+    fun renameEntry(entry: OeaStorage.Entry) {
+        kit.prompt("Rename", "The file stays where it is; only its name changes.", "New name", initial = entry.name) { typed ->
+            val name = typed.trim()
+            when {
+                name.isEmpty() -> "A name is required"
+                name == entry.name -> null
+                name.contains('/') || name.contains('\\') -> "A name cannot contain a slash"
+                name.length > 200 -> "That name is too long"
+                else -> {
+                    worker.execute {
+                        val renamed = OeaStorage.rename(host, entry.uri, name)
+                        host.runOnUiThread {
+                            toast(if (renamed) "Renamed" else "Android would not rename that file")
+                            showFolder()
+                        }
+                    }
+                    null
+                }
+            }
+        }
+    }
+
+    /**
+     * Deletes, after a confirmation that says exactly what will be lost.
+     *
+     * The provider's answer decides what is shown. A failed delete keeps the row,
+     * because it is still there.
+     */
+    fun deleteEntry(entry: OeaStorage.Entry) {
+        kit.confirm(
+            "Delete ${entry.name}?",
+            "This removes it from ${root?.label ?: "the folder"}. Android's provider does the delete; " +
+                "OEA cannot undo it, and a file deleted this way does not go to a recycle bin.",
+            "Delete",
+            destructive = true
+        ) {
+            worker.execute {
+                val deleted = OeaStorage.delete(host, entry.uri)
+                host.runOnUiThread {
+                    toast(if (deleted) "Deleted ${entry.name}" else "Android would not delete that file")
+                    if (deleted) showFolder()
+                }
+            }
+        }
+    }
+
+    /** Called when the tab is left, so a listing for it cannot land on another tab. */
+    fun detach() {
+        generation++
+    }
+}
