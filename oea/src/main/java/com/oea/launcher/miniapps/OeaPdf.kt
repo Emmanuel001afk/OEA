@@ -266,10 +266,12 @@ internal object OeaPdf {
                     if (width > 1f && height > 1f) return width to height
                 }
             }
-            node = resolve(objects, node["Parent"]) as? Map<*, *>?.let {
-                @Suppress("UNCHECKED_CAST")
-                it as Map<String, Any?>
-            }
+            // Bind the cast first, then scope it. Writing `as? Map<*, *>?.let { }`
+            // parses as a safe cast to a nullable function type, which is not what
+            // it looks like and does not compile.
+            val parent = resolve(objects, node["Parent"])
+            @Suppress("UNCHECKED_CAST")
+            node = if (parent is Map<*, *>) parent as Map<String, Any?> else null
             depth++
         }
         return 595f to 842f   // A4, which is what a missing page box looks like
