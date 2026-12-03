@@ -16,16 +16,17 @@ import java.util.concurrent.Executors
  * A PDF, opened inside OEA.
  *
  * This is the screen that replaces "no app on this phone can open that file".
- * It shows the document's text, page by page, in a scrolling column, with the
- * page count and each page's size in the bar.
+ * It draws each page as a picture, through [OeaPdfDraw], and switches to the
+ * document's own text with one chip so the words can be selected and copied.
  *
- * It is a text reader and says so, once, in the bar rather than in a dialog: OEA
- * paints no vectors and no images, so a page that is mostly a photograph shows a
- * caption and not the picture. A viewer that pretended otherwise would be lying
- * about the one thing the user can check in a second.
+ * Both views exist because they answer different questions. The drawing answers
+ * "what does this page look like" -- layout, a table, a signature line. The text
+ * answers "what does it say" in something you can quote. Rendering without
+ * selectable text is a viewer; text without layout is a dump; this is the pair.
  *
- * Parsing runs on a worker because a real PDF is a megabyte of compressed
- * streams, and a launcher that freezes for a second on a tap feels broken.
+ * Parsing and rendering both run on a worker because a real page is a megabyte
+ * of compressed streams and a few million pixels, and a launcher that freezes on
+ * a tap feels broken.
  */
 internal class OeaPdfScreen(
     private val host: Activity,
@@ -44,6 +45,7 @@ internal class OeaPdfScreen(
     private var generation = 0
     private var document: OeaPdf.Document = OeaPdf.Document()
     private var page = 0
+    private var renderToken = 0
 
     init {
         root = LinearLayout(host).apply {
@@ -115,6 +117,9 @@ internal class OeaPdfScreen(
         ).apply { setPadding(0, kit.dp(18), 0, 0); setLineSpacing(kit.dpf(2f), 1f) })
     }
 
+    /** True while the page is drawn rather than read. Rendered by default. */
+    private var showAsImage = true
+
     private fun showPage(index: Int) {
         if (document.pages.isEmpty()) return
         page = index.coerceIn(0, document.pages.lastIndex)
@@ -122,33 +127,96 @@ internal class OeaPdfScreen(
         val current = document.pages[page]
 
         bar.removeAllViews()
-        bar.addView(kit.chip("‹ Pages", false) {
-            showContents()
-        }, LinearLayout.LayoutParams(-2, kit.dp(38)).apply { rightMargin = kit.dp(6) })
+        bar.addView(kit.chip("‹ Pages", false) { showContents() },
+            LinearLayout.LayoutParams(-2, kit.dp(38)).apply { rightMargin = kit.dp(6) })
         if (page > 0) {
             bar.addView(kit.chip("Previous", false) { showPage(page - 1) },
                 LinearLayout.LayoutParams(-2, kit.dp(38)).apply { rightMargin = kit.dp(6) })
         }
         if (page < document.pages.lastIndex) {
             bar.addView(kit.chip("Next", false) { showPage(page + 1) },
-                LinearLayout.LayoutParams(-2, kit.dp(38)))
+                LinearLayout.LayoutParams(-2, kit.dp(38)).apply { rightMargin = kit.dp(6) })
         }
+        bar.addView(
+            kit.chip(if (showAsImage) "Text" else "Page", false) {
+                showAsImage = !showAsImage
+                showPage(page)
+            },
+            LinearLayout.LayoutParams(-2, kit.dp(38))
+        )
         status.text = "Page ${current.number} of ${document.pageCount} · " +
             "${current.widthPt.toInt()} × ${current.heightPt.toInt()} pt"
 
+        if (showAsImage) {
+            drawPage(current)
+        } else {
+            showText(current)
+        }
+        scroller.post { scroller.scrollTo(0, 0) }
+    }
+
+    /**
+     * Renders the page to a bitmap.
+     *
+     * The bitmap is built at a fixed width -- the screen's, minus its margins --
+     * because rendering at the exact pixel width of a landscape page on a small
+     * phone is wasted work and produces a different bitmap for every rotation. The
+     * renderer scales by aspect, so one width is enough.
+     */
+    private fun drawPage(current: OeaPdf.Page) {
+        val widthPx = (host.resources.displayMetrics.widthPixels - kit.dp(36)).coerceAtLeast(kit.dp(200))
+        val aspect = current.heightPt / current.widthPt.coerceAtLeast(1f)
+        val heightPx = (widthPx * aspect).toInt().coerceIn(1, 8000)
+
+        val image = android.widget.ImageView(host).apply {
+            setAdjustViewBounds(true)
+            scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+            setPadding(0, kit.dp(4), 0, kit.dp(18))
+        }
+        column.addView(image, LinearLayout.LayoutParams(-1, -2))
+
+        val job = ++renderToken
+        status.text = status.text.toString() + " · drawing…"
+        worker.execute {
+            val bitmap = runCatching {
+                OeaPdfDraw.render(
+                    content = current.content,
+                    pageWidthPt = current.widthPt,
+                    pageHeightPt = current.heightPt,
+                    width = widthPx,
+                    height = heightPx,
+                    // Ink from the palette, paper from the card, so a page sits in
+                    // the interface rather than glaring out of it in a dark theme.
+                    ink = kit.palette.text,
+                    paper = kit.palette.card
+                )
+            }.getOrNull()
+            host.runOnUiThread {
+                if (job != renderToken) return@runOnUiThread
+                status.text = "Page ${current.number} of ${document.pageCount} · " +
+                    "${current.widthPt.toInt()} × ${current.heightPt.toInt()} pt"
+                if (bitmap == null) {
+                    column.removeView(image)
+                    showText(current)
+                } else {
+                    image.setImageBitmap(bitmap)
+                }
+            }
+        }
+    }
+
+    /** The page as text, which is what "Page" switches away from. */
+    private fun showText(current: OeaPdf.Page) {
         val body = current.text
         if (body.isBlank()) {
             column.addView(kit.text(
-                "Page ${current.number} has no text OEA can read.\n\n" +
-                    "That usually means the page is a scan, an image, or drawn as vector art. " +
-                    "OEA reads the words a PDF carries; it does not paint the page, so there is " +
-                    "nothing here to show.",
+                "Page ${current.number} has no selectable text.\n\n" +
+                    "The drawing above shows whatever could be painted. Text is empty when the " +
+                    "page is a scan, an image, or text OEA's font handling cannot map.",
                 14f, kit.palette.textSecondary
             ).apply { setLineSpacing(kit.dpf(4f), 1f) })
             return
         }
-        // Paragraphs, not one wall of text: a blank line in the extracted text is
-        // where the document itself broke the block.
         body.split(Regex("\n{2,}")).forEach { paragraph ->
             column.addView(kit.text(paragraph.trim(), 15f, kit.palette.text).apply {
                 setLineSpacing(kit.dpf(6f), 1f)
@@ -156,7 +224,6 @@ internal class OeaPdfScreen(
                 setTextIsSelectable(true)
             }, LinearLayout.LayoutParams(-1, -2))
         }
-        scroller.post { scroller.scrollTo(0, 0) }
     }
 
     /** The page list, which is what "Pages" shows. */

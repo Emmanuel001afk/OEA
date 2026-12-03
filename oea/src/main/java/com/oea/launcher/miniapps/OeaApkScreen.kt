@@ -49,6 +49,7 @@ internal class OeaApkScreen(
     private var archiveSize = 0L
     private var entry: OeaStorage.Entry? = null
     private var summary = OeaApk.Summary()
+    private var signature = OeaApkSignature.Result()
     private var fileName = ""
 
     init {
@@ -117,9 +118,20 @@ internal class OeaApkScreen(
                 OeaApk.summary(bytes)
             }.getOrElse { OeaApk.Summary(error = it.message ?: "this file could not be read") }
 
+            // The whole file has to be hashed, which is why this is here and not
+            // on the UI thread: a 200 MB APK takes a moment.
+            val checked = runCatching {
+                val whole = host.contentResolver.openInputStream(target)?.use { it.readBytes() }
+                if (whole == null) OeaApkSignature.Result(error = "Android would not read the file for checking")
+                else OeaApkSignature.verify(whole)
+            }.getOrElse {
+                OeaApkSignature.Result(error = it.message ?: "the signature could not be checked")
+            }
+
             host.runOnUiThread {
                 if (generation != this.generation) return@runOnUiThread
                 summary = readings
+                signature = checked
                 status.text = ""
                 render()
             }
@@ -192,6 +204,59 @@ internal class OeaApkScreen(
             kit.note(column, "This APK is marked debuggable. Debug builds run slower and expose " +
                 "more of the app to anything else on the phone. Most people only see these from " +
                 "a developer, not from a store.")
+        }
+
+        // The signature, before the install rather than after it. This is the
+        // answer to "is this the file its author published", and a repackaged APK
+        // keeps its manifest and swaps its code, so the manifest alone is not it.
+        kit.sectionTitle(column, "Signature")
+        when {
+            signature.verified -> {
+                val group = kit.group(column)
+                kit.row(
+                    group, R.drawable.oic_check_circle_fill, "Signed and unchanged",
+                    signature.signerName.ifBlank { "the certificate in the file" },
+                    value = signature.algorithm,
+                    chevron = false,
+                    iconBg = OeaTheme.alpha(kit.palette.success, 41),
+                    iconTint = kit.palette.success
+                ) {}
+                kit.note(column,
+                    "This file's contents match the digest its signer signed, so it has not been " +
+                        "altered since it was built.\n\n" +
+                        "That is not the same as \"safe\": it says the file is intact and was signed by " +
+                        "the key it carries. Whether that key belongs to the app you are expecting is " +
+                        "a question only you can answer -- and the certificate fingerprint below is " +
+                        "what to compare if you have another copy to check against."
+                )
+                kit.note(column, signature.fingerprint.take(95) + "…")
+            }
+            signature.isSigned -> {
+                kit.group(column).let { group ->
+                    kit.row(
+                        group, R.drawable.oic_warning_fill, "Signature does not match",
+                        signature.error.orEmpty(),
+                        chevron = false,
+                        iconBg = OeaTheme.alpha(kit.palette.danger, 41),
+                        iconTint = kit.palette.danger
+                    ) {}
+                }
+                kit.note(column,
+                    "The file's contents do not match what its signer signed. That means the APK was " +
+                        "altered after it was built -- which is what a repackaged app looks like, where " +
+                        "someone has kept the name and changed the code.\n\n" +
+                        "OEA will still hand it to Android if you ask, because that is your call, but " +
+                        "there is no reading of this result where installing it is a good idea."
+                )
+            }
+            else -> {
+                kit.note(column, signature.error ?: "This file carries no signature OEA can check.")
+                kit.note(column,
+                    "An APK with no v2 signature is either very old or was not signed properly. " +
+                        "Android will refuse to install it unless it has some other valid signature, " +
+                        "so this is mostly a sign that the file is not what it claims to be."
+                )
+            }
         }
 
         kit.sectionTitle(column, "Installing")

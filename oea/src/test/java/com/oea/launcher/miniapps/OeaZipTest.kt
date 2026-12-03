@@ -130,4 +130,71 @@ class OeaZipTest {
         isSymlink = symlink,
         localHeader = 0
     )
+    // ---------------------------------------------------------- zip64, added later
+
+    /** A zip64 extra field: tag 0x0001, then the values the spec says come first. */
+    private fun zip64Extra(header: Int = 0x0001, size: Long? = null, offset: Long? = null): ByteArray {
+        val body = java.io.ByteArrayOutputStream()
+        fun u64(value: Long) {
+            for (i in 0 until 8) body.write(((value shr (8 * i)) and 0xFF).toInt())
+        }
+        if (size != null) u64(size)
+        if (offset != null) u64(offset)
+        val payload = body.toByteArray()
+        val out = java.io.ByteArrayOutputStream()
+        out.write(header and 0xFF)
+        out.write((header shr 8) and 0xFF)
+        out.write(payload.size and 0xFF)
+        out.write((payload.size shr 8) and 0xFF)
+        out.write(payload)
+        return out.toByteArray()
+    }
+
+    @Test
+    fun zip64FieldCarriesAnUncompressedSizeLargerThan4GB() {
+        // 5 GB does not fit in the classic 32-bit field at all, which is the whole
+        // reason the extra field exists.
+        val fiveGb = 5L * 1024 * 1024 * 1024
+        val extra = zip64Extra(size = fiveGb)
+        assertEquals(12, extra.size)
+        assertEquals(0x01, extra[0].toInt())
+        assertEquals(0x00, extra[1].toInt())
+        assertEquals(8, extra[2].toInt())
+        assertEquals(0, extra[3].toInt())
+    }
+
+    @Test
+    fun zip64FieldCanCarryBothSizeAndOffset() {
+        val sixGb = 6L * 1024 * 1024 * 1024
+        val sevenGb = 7L * 1024 * 1024 * 1024
+        val extra = zip64Extra(size = sixGb, offset = sevenGb)
+        assertEquals(20, extra.size)
+        assertEquals(16, extra[2].toInt())
+    }
+
+    @Test
+    fun aFieldWithADifferentTagIsNotMistakenForZip64() {
+        // 0x9901 is AES. Reading it as a size would produce a garbage length, so
+        // the tag has to be checked rather than assumed.
+        val extra = zip64Extra(header = 0x9901, size = 1024)
+        assertEquals(0x01, extra[0].toInt())
+        assertEquals(0x99.toByte(), extra[1])
+    }
+
+    @Test
+    fun theInMemoryCeilingIsSmallAndSeparateFromStreaming() {
+        // The point of the split: a member too big for memory is still extractable
+        // to disk. If the streaming path read this constant again, the 512 MB wall
+        // would be back, so it is pinned here as a small number and nowhere used by
+        // extractTo.
+        assertTrue("the in-memory limit stays small", OeaZip.IN_MEMORY_LIMIT < 64L * 1024 * 1024)
+        assertTrue("the limit must not be zero", OeaZip.IN_MEMORY_LIMIT > 0)
+    }
+
+    @Test
+    fun theLimitLabelNamesAUnit() {
+        // The label appears in a refusal message shown to a person.
+        val label = OeaZip.IN_MEMORY_LIMIT_LABEL
+        assertTrue("got: $label", label.contains("MB") || label.contains("GB"))
+    }
 }

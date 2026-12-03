@@ -20,10 +20,17 @@ import android.net.Uri
  * with line breaks where the content stream moves the text position. It reports
  * the page size so the screen can lay pages out at the right shape.
  *
- * It does **not** render. There is no path painter, no fill, no image blitter and
- * no font rasteriser here: those are a graphics library, not a reader, and a
- * half of one is worse than an honest text view. A PDF is a program, and OEA runs
- * the part of it that carries the words.
+ * This file reads; [OeaPdfDraw] paints. They are separate because reading is a
+ * parser and painting is a graphics job, and mixing them makes both harder to
+ * test -- the parser is checked by comparing extracted text, the renderer by
+ * looking at pixels.
+ *
+ * What the pipeline covers: paths and Bezier curves, fills and strokes, device
+ * grey/RGB/CMYK colour, the text operators, and glyph positioning from the base-14
+ * metrics. What it does not: embedded font programs (glyphs come from a bitmap
+ * face, so a document in a serif typeface is drawn in the same face as the rest
+ * of the app), and image XObjects, which draw as a labelled placeholder with their
+ * measured bounds rather than as nothing.
  *
  * The parts of the format that matter in practice are all here:
  *
@@ -47,8 +54,29 @@ internal object OeaPdf {
         val number: Int,
         val widthPt: Float,
         val heightPt: Float,
-        val text: String
-    )
+        val text: String,
+        /**
+         * The page's content stream, decompressed, for the renderer.
+         *
+         * It is kept rather than re-read from the file because the file is a SAF
+         * document and reading it again costs another full pass; a document of
+         * forty pages would be forty reads to page through.
+         */
+        val content: ByteArray = ByteArray(0)
+    ) {
+        // A ByteArray in a data class needs these written out, or two pages with
+        // identical streams compare as different and every equals() is a lie.
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is Page) return false
+            return number == other.number && widthPt == other.widthPt &&
+                heightPt == other.heightPt && text == other.text && content.contentEquals(other.content)
+        }
+
+        override fun hashCode(): Int =
+            (((number * 31 + widthPt.hashCode()) * 31 + heightPt.hashCode()) * 31 + text.hashCode()) * 31 +
+                content.contentHashCode()
+    }
 
     /** A parsed document, or the reason there is not one. */
     internal data class Document(
@@ -117,7 +145,8 @@ internal object OeaPdf {
                     number = index + 1,
                     widthPt = box.first,
                     heightPt = box.second,
-                    text = pageText(objects, page)
+                    text = pageText(objects, page),
+                    content = pageContent(objects, page)
                 )
             }
             return Document(pages = out, title = title)
@@ -280,7 +309,11 @@ internal object OeaPdf {
     // ---------------------------------------------------------- the content
 
     /** All the text on a page, in the order it is drawn. */
-    private fun pageText(objects: Map<Int, Any?>, page: Map<String, Any?>): String {
+    private fun pageText(objects: Map<Int, Any?>, page: Map<String, Any?>): String =
+        extractText(pageContent(objects, page))
+
+    /** The page's content stream, concatenated and decompressed. */
+    private fun pageContent(objects: Map<Int, Any?>, page: Map<String, Any?>): ByteArray {
         val contents = resolve(objects, page["Contents"])
         val streams = when (contents) {
             is List<*> -> contents
@@ -294,7 +327,7 @@ internal object OeaPdf {
             builder.write(decoded)
             builder.write('\n'.code)
         }
-        return extractText(builder.toByteArray())
+        return builder.toByteArray()
     }
 
     /**
@@ -434,7 +467,10 @@ internal object OeaPdf {
      * not an integer, an integer and a keyword. A parser that misses it builds an
      * object tree full of `[2, 0, "R"]` and every page lookup fails silently.
      */
-    private class Lexer(private val data: ByteArray, var pos: Int) {
+    /** A lexer over content-stream bytes, for the renderer. */
+    fun lexer(content: ByteArray) = Lexer(content, 0)
+
+    internal class Lexer(private val data: ByteArray, var pos: Int) {
 
         private fun atEnd() = pos >= data.size
         private fun current(): Int = data[pos].toInt() and 0xFF
