@@ -61,7 +61,7 @@ import java.security.spec.X509EncodedKeySpec
  */
 internal object OeaApkSignature {
 
-    private const val V2_ID = 0x7109871aL
+    private const val V2_ID = 0x7109871A
     private const val MAGIC = "APK Sig Block 42"
 
     /** Signature algorithm ids, which decide the hash and the key type. */
