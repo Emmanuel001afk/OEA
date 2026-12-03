@@ -1076,6 +1076,10 @@ jobs:
           CFI=oea/src/main/java/com/oea/launcher/miniapps/ConsoleFiles.kt
           FKT=oea/src/test/java/com/oea/launcher/miniapps/OeaFileKindsTest.kt
           CSL=oea/src/main/java/com/oea/launcher/miniapps/OeaConsoleApp.kt
+          ZIP=oea/src/main/java/com/oea/launcher/miniapps/OeaZip.kt
+          UZS=oea/src/main/java/com/oea/launcher/miniapps/OeaUnzipScreen.kt
+          ZTS=oea/src/test/java/com/oea/launcher/miniapps/OeaZipTest.kt
+          FPV=oea/src/main/res/xml/oea_file_paths.xml
           MAN=oea/src/main/AndroidManifest.xml
           grep -Fq 'internal object OeaFileKinds' "$FLC"
           grep -Fq 'fun sniff(head: ByteArray): Kind?' "$FLC"
@@ -1095,6 +1099,29 @@ jobs:
           grep -Fq 'NavItem("files", "Files"' "$CSL"
           grep -Fq '"files" -> "Files"' "$CSL"
           grep -Fq 'internal class ConsoleFiles(' "$CFI"
+          # The archive reader: a real zip parser, not a stub.
+          grep -Fq 'internal object OeaZip' "$ZIP"
+          grep -Fq 'SIG_EOCD = 0x06054B50L' "$ZIP"
+          grep -Fq 'SIG_EOCD64 = 0x06064B50L' "$ZIP"
+          grep -Fq 'Inflater(true)' "$ZIP"
+          grep -Fq 'fun safeRelativePath(' "$ZIP"
+          grep -Fq 'fun extract(' "$ZIP"
+          grep -Fq 'fun read(' "$ZIP"
+          grep -Fq 'MAX_MEMBER' "$ZIP"
+          # The viewer, and that archives are claimed before the chooser sees them.
+          grep -Fq 'internal class OeaUnzipScreen' "$UZS"
+          grep -Fq 'OeaUnzipScreen(' "$CFI"
+          grep -Fq 'Kind.ARCHIVE ->' "$CFI"
+          grep -Fq 'showArchive(' "$CFI"
+          # The provider must be able to lend a file out of the cache and files dirs,
+          # or the archive viewer can unpack a picture it cannot then open.
+          grep -Fq 'cache-path' "$FPV"
+          grep -Fq 'files-path' "$FPV"
+          grep -Fq '.fileprovider' "$UZS"
+          # And the rules that decide what may be written are pinned by name.
+          grep -Fq 'aNameThatClimbsOutIsRefused' "$ZTS"
+          grep -Fq 'aSymlinkIsNeverFollowed' "$ZTS"
+          grep -Fq 'anEncryptedMemberSaysSoRatherThanFailingLater' "$ZTS"
           grep -Fq 'OeaStorage.list(' "$CFI"
           grep -Fq 'OeaFileKinds.intentFor(' "$CFI"
           grep -Fq 'fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean' "$CFI"

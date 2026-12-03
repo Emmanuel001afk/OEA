@@ -1,4 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  What OEA will hand out through its file provider.
+
+  Every entry here is a folder OEA may lend a single file from, with an explicit
+  read grant, to an app the user just chose. A grant is per URI, so listing a
+  folder does not expose it; a URI that was never granted stays unreadable.
+
+  `oea_files` and `oea_cache` are what the archive viewer unpacks into: a zip
+  member has no file on disk until OEA writes one, and a media preview lives in
+  the cache so Android can clear it. Without these two entries the provider
+  throws for exactly the files the viewer just created.
+-->
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <external-files-path name="oea_external_files" path="." />
+    <files-path name="oea_files" path="." />
+    <cache-path name="oea_cache" path="." />
 </paths>
