@@ -323,7 +323,7 @@ internal object OeaFileKinds {
 
         // --- video containers
         if (bytes(0, 0x1A, 0x45, 0xDF, 0xA3)) return Kind.VIDEO                  // Matroska / WebM
-        if (ascii(0, 4) == "FLV\x01") return Kind.VIDEO
+        if (ascii(0, 3) == "FLV" && head.size > 3 && head[3].toInt() == 0x01) return Kind.VIDEO
         if (bytes(0, 0x00, 0x00, 0x01, 0xBA)) return Kind.VIDEO                  // MPEG program stream
         if (bytes(0, 0x00, 0x00, 0x01, 0xB3)) return Kind.VIDEO                  // MPEG video
         if (bytes(0, 0x47) && head.size > 188 && (head[188].toInt() and 0xFF) == 0x47) return Kind.VIDEO // MPEG-TS

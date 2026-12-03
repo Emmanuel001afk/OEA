@@ -52,6 +52,17 @@ object OeaVideoApp {
 
     private var active: WeakReference<VipScreen>? = null
 
+        /**
+         * A video or audio URI handed over by Console's file browser, as a string.
+         *
+         * It exists as well as `data` because the router sets both: `data` is what
+         * Android's own "open with" delivers and what a share sheet expects, and the
+         * extra survives a task that was already alive and received the intent
+         * through `onNewIntent`, where `data` is not always what a reader picks up
+         * first. Both are read, and neither alone is trusted.
+         */
+    const val EXTRA_OPEN_URI = "oea.vip.open_uri"
+
     fun build(host: Activity, palette: OeaPalette): View {
         val screen = VipScreen(host, palette)
         active = WeakReference(screen)
@@ -251,7 +262,7 @@ internal class VipScreen(val host: Activity, val palette: OeaPalette) {
         // explicit intent to this activity may arrive without a data URI at all when
         // the caller needed to keep the MIME type out of intent resolution.
         val uri = intent.data
-            ?: intent.getStringExtra(EXTRA_OPEN_URI)?.let { raw -> runCatching { android.net.Uri.parse(raw) }.getOrNull() }
+            ?: intent.getStringExtra(OeaVideoApp.EXTRA_OPEN_URI)?.let { raw -> runCatching { android.net.Uri.parse(raw) }.getOrNull() }
             ?: return
         if (intent.action != Intent.ACTION_VIEW && intent.action != Intent.ACTION_GET_CONTENT) return
         if (intent.getBooleanExtra(EXTRA_HANDLED, false)) return
@@ -1253,8 +1264,6 @@ internal class VipScreen(val host: Activity, val palette: OeaPalette) {
         private const val REQUEST_DELETE = 4320
         const val EXTRA_HANDLED = "oea.vip.view_handled"
 
-        /** A video or audio URI handed over by Console's file browser. See EMAGE's. */
-        const val EXTRA_OPEN_URI = "oea.vip.open_uri"
         private val FILTER_TABS = listOf(
             "all" to "All",
             "continue" to "Continue",

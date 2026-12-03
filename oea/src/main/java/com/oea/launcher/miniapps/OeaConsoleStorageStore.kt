@@ -20,7 +20,15 @@ import org.json.JSONObject
  * and a corrupt row should lose one folder rather than fail the whole list —
  * [load] drops unreadable entries individually for exactly that reason.
  */
-object OeaConsoleStorageStore {
+/**
+ * Remembers which trees the user granted Console, so the browser has roots on the
+ * next launch.
+ *
+ * It is internal because every type it deals in (`OeaStorage.Root`, `OeaStorage.Entry`)
+ * is internal to the mini-app package: a public function here would expose them and
+ * the compiler refuses exactly that.
+ */
+internal object OeaConsoleStorageStore {
 
     private const val PREFS = "oea_console_files_v1"
     private const val KEY_ROOTS = "roots"
@@ -32,7 +40,7 @@ object OeaConsoleStorageStore {
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     /** The remembered roots, in the order the user added them. */
-    fun roots(context: Context): List<OeaStorage.Root> {
+    internal fun roots(context: Context): List<OeaStorage.Root> {
         val raw = prefs(context).getString(KEY_ROOTS, "").orEmpty()
         if (raw.isBlank()) return emptyList()
         val out = ArrayList<OeaStorage.Root>()
@@ -56,17 +64,17 @@ object OeaConsoleStorageStore {
     }
 
     /** Adds a root, replacing an existing grant of the same tree rather than duplicating it. */
-    fun add(context: Context, root: OeaStorage.Root): List<OeaStorage.Root> {
+    internal fun add(context: Context, root: OeaStorage.Root): List<OeaStorage.Root> {
         val current = roots(context).filterNot { it.uri == root.uri }
         return save(context, current + root)
     }
 
     /** Forgets a root. The OS grant is released by the caller, because that can fail. */
-    fun remove(context: Context, uri: String): List<OeaStorage.Root> =
+    internal fun remove(context: Context, uri: String): List<OeaStorage.Root> =
         save(context, roots(context).filterNot { it.uri == uri })
 
     /** Renames a root's label only; the grant is untouched. */
-    fun relabel(context: Context, uri: String, label: String): List<OeaStorage.Root> =
+    internal fun relabel(context: Context, uri: String, label: String): List<OeaStorage.Root> =
         save(context, roots(context).map { if (it.uri == uri) it.copy(label = label) else it })
 
     private fun save(context: Context, list: List<OeaStorage.Root>): List<OeaStorage.Root> {
@@ -91,7 +99,7 @@ object OeaConsoleStorageStore {
      * when you tap a folder has lost your trust faster than one that says "this
      * folder needs permission again".
      */
-    fun pruneRevoked(context: Context): List<OeaStorage.Root> {
+    internal fun pruneRevoked(context: Context): List<OeaStorage.Root> {
         val held = OeaStorage.heldTrees(context).map { it.toString() }.toSet()
         val current = roots(context)
         val keep = current.filter { it.uri in held || OeaStorage.hasAccess(context, it) }

@@ -10,6 +10,7 @@ import android.widget.TextView
 import com.oea.launcher.R
 import com.oea.launcher.ui.OeaAppKit
 import com.oea.launcher.ui.OeaKit
+import com.oea.launcher.ui.OeaTheme
 import com.oea.launcher.ui.OeaType
 import java.util.concurrent.Executors
 
@@ -74,7 +75,7 @@ internal class ConsoleFiles(
 
     private var root: OeaStorage.Root? = null
     private var folder: Uri? = null
-    private var sort = OeaStorageSort.NAME
+    private var sort = OeaStorageSort.of(OeaConsoleStorageStore.sort(host))
     private var rows: List<OeaStorage.Entry> = emptyList()
     private var query = ""
     private var busy = false
@@ -102,7 +103,7 @@ internal class ConsoleFiles(
                 "Delete",
                 "Removed by Android's provider; OEA cannot undo it",
                 chevron = true,
-                iconBg = kit.palette.danger.copy(alpha = 0.16f),
+                iconBg = OeaTheme.alpha(kit.palette.danger, 41),
                 iconTint = kit.palette.danger
             ) {
                 dialog.dismiss()
@@ -299,7 +300,10 @@ internal class ConsoleFiles(
                     OeaStorageSort.KIND -> OeaStorageSort.NAME
                 }
                 OeaConsoleStorageStore.setSort(host, sort.name)
-                showFolder()
+                // Re-sort what is already on screen: a stored preference the list
+                // ignores is worse than no preference at all.
+                rows = rows.sortedFor(sort)
+                fill()
             },
             LinearLayout.LayoutParams(-2, kit.dp(38)).apply { rightMargin = kit.dp(6) }
         )
@@ -333,7 +337,7 @@ internal class ConsoleFiles(
                     status.text = "Android would not list this folder. The grant may have been revoked."
                     return@runOnUiThread
                 }
-                rows = entries
+                rows = entries.sortedFor(sort)
                 fill()
             }
         }
