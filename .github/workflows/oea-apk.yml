@@ -1083,6 +1083,11 @@ jobs:
           PDS=oea/src/main/java/com/oea/launcher/miniapps/OeaPdfScreen.kt
           PDD=oea/src/main/java/com/oea/launcher/miniapps/OeaPdfDraw.kt
           APV=oea/src/main/java/com/oea/launcher/miniapps/OeaApkSignature.kt
+          AMW=oea/src/main/java/com/oea/launcher/security/OeaMalwareEngine.kt
+          AMS=oea/src/main/java/com/oea/launcher/security/OeaMalwareScanner.kt
+          SSA=oea/src/main/java/com/oea/launcher/security/OeaSecurityScanActivity.kt
+          SUB=oea/src/main/java/com/oea/launcher/miniapps/OeaSubtitles.kt
+          SUT=oea/src/test/java/com/oea/launcher/miniapps/OeaSubtitlesTest.kt
           PDT=oea/src/test/java/com/oea/launcher/miniapps/OeaPdfTest.kt
           APF=oea/src/main/java/com/oea/launcher/miniapps/OeaApk.kt
           APS=oea/src/main/java/com/oea/launcher/miniapps/OeaApkScreen.kt
@@ -1173,6 +1178,22 @@ jobs:
           ! grep -Fq 'This app is safe' "$APS"
           ! grep -Fq 'the app is safe' "$APS"
           grep -Fq 'TYPE_INT_DEC' "$APF"
+          # Antivirus: OEA's own rules, which need no imported list. The DEX string
+          # table is the view of the code that survives obfuscation, and the engine
+          # must stay a pure function over Facts or its tests stop meaning anything.
+          grep -Fq 'object OeaMalwareEngine' "$AMW"
+          grep -Fq 'internal fun detect(facts: Facts)' "$AMW"
+          grep -Fq 'internal object OeaMalwareScanner' "$AMS"
+          grep -Fq 'readDexStrings' "$AMS"
+          grep -Fq 'android/telephony/SmsManager' "$AMW"
+          grep -Fq 'OeaMalwareScanner.scan' "$SSA"
+          grep -Fq 'OeaMalwareEngine.methodSentence' "$SSA"
+          # It must never claim a file is safe.
+          ! grep -Fq 'is safe.' "$AMW"
+          grep -Fq 'not the same as safe' "$AMW"
+          # Subtitles: a cue that is still on screen must never read as nothing.
+          grep -Fq 'OVERLAP_SCAN' "$SUB"
+          grep -Fq 'aLongCueIsNotBlankedByAShortOneInsideIt' "$SUT"
           grep -Fq 'fun warnings()' "$APF"
           grep -Fq 'aPermissionOeaDoesNotKnowIsStillMentioned' "$APT"
           grep -Fq 'everyPermissionThatMattersProducesAWarning' "$APT"
@@ -1303,7 +1324,7 @@ jobs:
       - name: Threat engine tests
         run: |
           set -o pipefail
-          if ! ./gradlew :oea:testDebugUnitTest --tests 'com.oea.launcher.security.OeaThreatEngineTest' --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle-threat.log"; then
+          if ! ./gradlew :oea:testDebugUnitTest --tests 'com.oea.launcher.security.OeaThreatEngineTest' --tests 'com.oea.launcher.security.OeaMalwareEngineTest' --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle-threat.log"; then
             { grep -E '^e: |FAILED|AssertionError|Exception:|What went wrong' "$RUNNER_TEMP/gradle-threat.log" || true; } | head -60 | while IFS= read -r line; do
               printf '::error::%s\n' "${line//%/%25}"
             done
