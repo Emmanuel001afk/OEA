@@ -239,4 +239,74 @@ class OeaSubtitlesTest {
         assertEquals(track.cues, again.cues)
         assertEquals(track.count, again.count)
     }
+    // ------------------------------------------------- overlapping cues, fixed
+
+    /**
+     * A cue that is still on screen must never read as nothing.
+     *
+     * This is the regression test for the bug that made subtitles look broken:
+     * a chapter card up for a minute, with one line of narration starting inside
+     * it, used to come back null a second into the card and stay null until the
+     * next cue -- so the picture had a caption, and VIP drew none of it.
+     */
+    @Test fun aLongCueIsNotBlankedByAShortOneInsideIt() {
+        val cues = listOf(
+            OeaSubtitles.Cue(0L, 60_000L, "CHAPTER ONE"),
+            OeaSubtitles.Cue(1_000L, 2_000L, "narration"),
+            OeaSubtitles.Cue(3_000L, 4_000L, "more")
+        )
+        val track = OeaSubtitles.Track("test.srt", cues)
+        // Every instant inside the card has something to show.
+        listOf(500L, 1_500L, 2_500L, 3_500L, 30_000L, 59_999L).forEach { at ->
+            assertTrue("nothing drawn at ${at}ms", track.at(at) != null)
+        }
+        // And the card is what is drawn where it is the longer cue, because a
+        // heading that vanishes for a one-word caption reads as a glitch.
+        assertEquals("CHAPTER ONE", track.at(2_500L))
+        assertEquals("CHAPTER ONE", track.at(30_000L))
+    }
+
+    @Test fun aCueOutsideEverySpanIsStillNothing() {
+        // The fix must not become "always show the last cue".
+        val cues = listOf(
+            OeaSubtitles.Cue(1_000L, 2_000L, "a"),
+            OeaSubtitles.Cue(5_000L, 6_000L, "b")
+        )
+        val track = OeaSubtitles.Track("test.srt", cues)
+        assertNull(track.at(2_500L))
+        assertNull(track.at(6_001L))
+        assertNull(track.at(0L))
+    }
+
+    @Test fun theFurthestCueBeforeTheFirstIsNothing() {
+        val track = OeaSubtitles.Track("test.srt", listOf(OeaSubtitles.Cue(10_000L, 11_000L, "late")))
+        assertNull(track.at(0L))
+        assertNull(track.at(9_999L))
+        assertEquals("late", track.at(10_000L))
+    }
+
+    @Test fun aCueEndsExactlyWhenItSaysItDoes() {
+        val track = OeaSubtitles.Track("test.srt", listOf(OeaSubtitles.Cue(1_000L, 2_000L, "x")))
+        assertEquals("x", track.at(1_000L))
+        assertEquals("x", track.at(2_000L))
+        assertNull(track.at(2_001L))
+    }
+
+    @Test fun anOutOfOrderFileIsStillRead() {
+        // parse() sorts; at() depends on that ordering, so it is asserted here
+        // rather than assumed.
+        val text = """
+            1
+            00:00:05,000 --> 00:00:06,000
+            Later
+
+            2
+            00:00:01,000 --> 00:00:02,000
+            Earlier
+        """.trimIndent()
+        val track = OeaSubtitles.parse("film.srt", text)!!
+        assertEquals("Earlier", track.cues[0].text)
+        assertEquals("Earlier", track.at(1_500L))
+        assertEquals("Later", track.at(5_500L))
+    }
 }

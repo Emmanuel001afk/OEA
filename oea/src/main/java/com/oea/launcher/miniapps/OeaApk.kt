@@ -124,6 +124,25 @@ internal object OeaApk {
     }
 
     /**
+     * The permissions a compiled manifest declares, for a caller that only wants
+     * those.
+     *
+     * [summary] returns everything, which is right for the review screen and wrong
+     * for the malware scanner: it looks at nine apps a second and only needs the
+     * permission names. Reading the whole summary to throw most of it away would be
+     * the same parse twice.
+     */
+    fun permissions(manifest: ByteArray): Set<String> = runCatching {
+        val root = BinaryXml.parse(manifest).root ?: return emptySet()
+        root.children("uses-permission").mapNotNull { it.attribute("name")?.string }.toSet()
+    }.getOrDefault(emptySet())
+
+    /** The package name a compiled manifest declares, or "" when unreadable. */
+    fun packageName(manifest: ByteArray): String = runCatching {
+        BinaryXml.parse(manifest).root?.attribute("package")?.string.orEmpty()
+    }.getOrDefault("")
+
+    /**
      * A label like `@string/app_name` is a resource reference, not text, and it
      * lives in `resources.arsc`, which is another whole format. Saying so is
      * better than showing the reference.

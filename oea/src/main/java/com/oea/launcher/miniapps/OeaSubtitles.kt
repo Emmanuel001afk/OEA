@@ -51,31 +51,65 @@ object OeaSubtitles {
         /** "French · Français", or an honest "language not named". */
         val languageLabel: String get() = language?.label ?: "Language not named"
 
-        /** The cue to show at [timeMs], or null. Fast enough for 60 fps. */
+        /**
+         * The cue to show at [timeMs], or null when nothing is on screen.
+         *
+         * Cues are sorted by start but they *overlap*: a sign that stays up for
+         * two minutes, a song lyric, a chapter card, a narrator over dialogue.
+         * That breaks the obvious binary search, and it broke the old one here in
+         * the worst possible way -- the search would reject the candidate, then
+         * the "nearest preceding cue" fallback looked at the cue before the one
+         * that was still on screen, found it had ended, and returned null. So the
+         * subtitle vanished in the middle of a card that was still showing, which
+         * reads as a broken subtitle system rather than as a lookup bug.
+         *
+         * The fix is order-dependent, not arithmetic: find the last cue that has
+         * started, then walk back over the ones still open. The walk is bounded by
+         * how many cues can overlap at one instant, which is one or two in every
+         * real file, so this stays fast enough for a 60 fps tick.
+         */
         fun at(timeMs: Long): String? {
             if (cues.isEmpty()) return null
+            // Last index whose cue has started at or before this instant.
             var low = 0
             var high = cues.size - 1
-            var found: Cue? = null
+            var last = -1
             while (low <= high) {
                 val mid = (low + high) ushr 1
-                val cue = cues[mid]
-                when {
-                    cue.startMs > timeMs -> high = mid - 1
-                    cue.endMs < timeMs -> low = mid + 1
-                    else -> {
-                        found = cue
-                        break
-                    }
+                if (cues[mid].startMs <= timeMs) {
+                    last = mid
+                    low = mid + 1
+                } else {
+                    high = mid - 1
                 }
             }
-            return found?.text ?: runCatching {
-                // Overlaps and gaps: fall back to the nearest preceding cue.
-                val index = cues.indexOfLast { it.startMs <= timeMs }
-                cues.getOrNull(index)?.takeIf { timeMs - it.startMs < 1500L }?.text
-            }.getOrNull()
+            if (last < 0) return null
+            // Walk back to the first of the cues still open, and take the *longest*
+            // running one: a card that is up for two minutes should not be
+            // interrupted by a one-word caption that starts inside it.
+            var index = last
+            var best: Cue? = null
+            while (index >= 0 && index >= last - OVERLAP_SCAN) {
+                val cue = cues[index]
+                if (cue.endMs >= timeMs) {
+                    if (best == null || cue.endMs - cue.startMs > best.endMs - best.startMs) best = cue
+                } else if (best != null) {
+                    // Everything before this one ended even earlier than the one
+                    // that just ended, so nothing further back can still be open.
+                    break
+                }
+                index--
+            }
+            return best?.text
         }
     }
+
+    /**
+     * How far back the overlap walk may go. A file with more than this many cues
+     * stacked at one instant is not a subtitle file, and the bound keeps a
+     * pathological one from turning a per-frame lookup into a scan.
+     */
+    private const val OVERLAP_SCAN = 32
 
     private val TIME = Pattern.compile("""(\d{1,2}):(\d{2}):(\d{2})[.,](\d{1,3})""")
     private val SHORT_TIME = Pattern.compile("""(\d{1,3}):(\d{2})[.,](\d{1,3})""")

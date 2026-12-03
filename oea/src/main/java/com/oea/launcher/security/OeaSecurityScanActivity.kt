@@ -30,7 +30,18 @@ import java.text.DateFormat
 import java.util.Date
 import java.util.concurrent.Executors
 
-/** On-demand local SHA-256 malware signature scanner. No files or hashes leave the device. */
+/**
+ * The security scan screen: two kinds of check, both on the phone.
+ *
+ *  * [OeaSignatureEngine] matches a file against a SHA-256 list the user imports.
+ *    Exact and only as good as the list: it knows named files and nothing newer.
+ *  * [OeaMalwareEngine] reads the app itself -- permissions, DEX string table,
+ *    certificate, structure -- and needs no list at all, so it works on a fresh
+ *    install and on an app nobody has seen before.
+ *
+ * They are shown together because they fail in opposite directions. No file or hash
+ * ever leaves the device, and neither check ever writes "safe".
+ */
 class OeaSecurityScanActivity : Activity() {
     private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "OeaSecurityScan").apply { isDaemon = true } }
     private lateinit var palette: OeaPalette
@@ -67,7 +78,7 @@ class OeaSecurityScanActivity : Activity() {
 
         val shell = kit.appShell(
             title = "Security Scan",
-            subtitle = "On-device SHA-256 checks · never uploaded",
+            subtitle = "Code, permissions and hashes · nothing leaves the phone",
             onBack = { finish() }
         )
         content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -86,8 +97,11 @@ class OeaSecurityScanActivity : Activity() {
             kit.banner(
                 content,
                 R.drawable.oic_shield,
-                "No signature list imported yet",
-                "Import a plain-text SHA-256 hash list from a trusted threat-intelligence source. Without one, only the EICAR test file is detected.",
+                "No hash list imported",
+                "That only affects hash matching, which needs a list somebody else wrote. The " +
+                    "code scan below needs nothing: it reads an app's permissions and its DEX " +
+                    "and reports what they can do. Import a plain-text SHA-256 list to add " +
+                    "exact-file matching on top.",
                 OeaKit.Tone.INFO,
                 "Import list"
             ) { pick(DATABASE_REQUEST) }
@@ -110,6 +124,23 @@ class OeaSecurityScanActivity : Activity() {
         )
         scanRow.alpha = if (busy) 0.55f else 1f
         content.addView(scanRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = kit.dp(8) })
+
+        // The scan that needs nothing from anyone. The rows above compare a file
+        // against a list someone else has to supply; this one reads the app's own
+        // code and permissions and says what it finds. It is the OEA-built half of
+        // the antivirus, and it is the half that still works on a fresh install
+        // with no list imported and no network.
+        val deepRow = kit.buttonRow(
+            kit.tonalButton("Read app code", R.drawable.oic_search) { deepScanApps() },
+            kit.tonalButton("Read a file", R.drawable.oic_folder) { pick(DEEP_FILE_REQUEST) }
+        )
+        deepRow.alpha = if (busy) 0.55f else 1f
+        content.addView(deepRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = kit.dp(8) })
+        kit.note(
+            content,
+            OeaMalwareEngine.methodSentence() + " It reads what an app asks for and what its " +
+                "code can reach; it does not run the app, so code fetched later is invisible to it."
+        )
 
         // Report card
         reportCard = kit.card(paddingDp = 16).apply {
@@ -220,6 +251,7 @@ class OeaSecurityScanActivity : Activity() {
         when (requestCode) {
             DATABASE_REQUEST -> importDatabase(uri)
             FILE_REQUEST -> scanFile(uri)
+            DEEP_FILE_REQUEST -> deepScanFile(uri)
         }
     }
 
@@ -310,6 +342,139 @@ class OeaSecurityScanActivity : Activity() {
             "\n\n" + limitation(db.hashes.size)
     }
 
+    // ------------------------------------------------- OEA's own code analysis
+
+    /**
+     * Reads the code of every app the user installed.
+     *
+     * The hash scan above answers "is this file one somebody has already named",
+     * which needs a list. This answers "what can this app do", which needs nothing.
+     * Both are reported because they fail in opposite directions: a hash match is
+     * proof about a known file, and the code read is a judgement about any file.
+     */
+    private fun deepScanApps() = runTask(
+        "App code scan",
+        "Reading installed app code…"
+    ) {
+        val apps = packageManager.getInstalledApplications(0)
+            .filter { it.flags and ApplicationInfo.FLAG_SYSTEM == 0 }
+        if (apps.isEmpty()) {
+            return@runTask "There are no apps installed by you to read."
+        }
+        var read = 0
+        var unread = 0
+        val flagged = ArrayList<String>()
+        var worst = OeaMalwareEngine.Verdict.LIKELY_CLEAN
+        apps.forEach { app ->
+            if (Thread.currentThread().isInterrupted) throw InterruptedIOException("Scan cancelled")
+            val apk = app.sourceDir?.let(::File)
+            if (apk == null || !apk.isFile) {
+                unread++
+                return@forEach
+            }
+            val report = OeaMalwareScanner.scan(apk)
+            if (report.verdict == OeaMalwareEngine.Verdict.UNSCANNED) {
+                unread++
+                return@forEach
+            }
+            read++
+            if (report.verdict.ordinal < worst.ordinal) worst = report.verdict
+            if (report.detections.isEmpty()) return@forEach
+            val label = runCatching { packageManager.getApplicationLabel(app).toString() }
+                .getOrDefault(app.packageName)
+            flagged += buildString {
+                append("• ").append(label).append(" (").append(app.packageName).append(")\n")
+                append("  ").append(OeaMalwareEngine.verdictLabel(report.verdict))
+                append(" — ").append(report.detections.size)
+                append(if (report.detections.size == 1) " finding\n" else " findings\n")
+                report.detections.forEach { detection ->
+                    append("    ◦ ").append(detection.title)
+                    append(" [").append(detection.weight.label).append("]\n")
+                    if (detection.evidence.isNotEmpty()) {
+                        append("      ").append(detection.evidence.take(3).joinToString(", ").take(120)).append("\n")
+                    }
+                }
+                append("  ").append(OeaMalwareEngine.verdictSentence(report)).append("\n")
+            }
+        }
+        buildString {
+            append("Read the code of ").append(read)
+            append(if (read == 1) " app" else " apps").append('.')
+            if (unread > 0) append(" ").append(unread).append(" could not be read and were not judged.")
+            append("\n\n")
+            if (flagged.isEmpty()) {
+                append("No rule matched.\n\n")
+                append(OeaMalwareEngine.verdictSentence(OeaMalwareEngine.Report(OeaMalwareEngine.Facts(), emptyList())))
+            } else {
+                append(flagged.size).append(if (flagged.size == 1) " app" else " apps")
+                append(" worth reading:\n\n")
+                append(flagged.joinToString("\n"))
+            }
+            append("\n\n").append(OeaMalwareEngine.methodSentence())
+        }
+    }
+
+    /** The same read for one file the user picked, APK or not. */
+    private fun deepScanFile(uri: Uri) = runTask(
+        "File code scan",
+        "Reading the file's code…"
+    ) {
+        // The scanner wants a File, and the picker hands back a URI that may live
+        // in another app's storage. It is copied once, then read, then removed:
+        // there is no way to walk a zip over a content stream.
+        val name = runCatching {
+            contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                val index = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                if (index >= 0 && cursor.moveToFirst()) cursor.getString(index) else null
+            }
+        }.getOrNull() ?: uri.lastPathSegment ?: "file.apk"
+        if (!name.endsWith(".apk", ignoreCase = true)) {
+            return@runTask(
+                "$name is not an APK. OEA reads app code, which means the DEX inside an APK; " +
+                    "a plain file has no permissions or classes to judge. Use the hash scan above " +
+                    "for a file you already have a signature for."
+            )
+        }
+        val copy = File(cacheDir, "scan-${System.currentTimeMillis()}.apk")
+        try {
+            contentResolver.openInputStream(uri)?.use { input ->
+                copy.outputStream().use { output -> input.copyTo(output) }
+            } ?: error("Android would not open the file")
+            val report = OeaMalwareScanner.scan(copy)
+            buildString {
+                append(OeaMalwareEngine.verdictLabel(report.verdict)).append("\n\n")
+                append(OeaMalwareEngine.verdictSentence(report)).append("\n\n")
+                if (!report.facts.packageName.isNullOrBlank()) {
+                    append("Package: ").append(report.facts.packageName).append('\n')
+                }
+                if (report.facts.sha256.isNotBlank()) {
+                    append("SHA-256: ").append(report.facts.sha256).append('\n')
+                }
+                if (report.facts.permissions.isNotEmpty()) {
+                    append("Permissions: ").append(report.facts.permissions.size).append('\n')
+                }
+                if (report.facts.dexClassCount > 0) {
+                    append("Classes: ").append(report.facts.dexClassCount).append('\n')
+                }
+                if (report.detections.isNotEmpty()) {
+                    append('\n')
+                    report.detections.forEach { detection ->
+                        append("◦ ").append(detection.title)
+                        append(" [").append(detection.weight.label).append("]\n")
+                        append("  ").append(detection.detail).append('\n')
+                        if (detection.evidence.isNotEmpty()) {
+                            append("  Saw: ").append(detection.evidence.joinToString(", ")).append('\n')
+                        }
+                        append('\n')
+                    }
+                }
+                append(OeaMalwareEngine.methodSentence())
+            }
+        } finally {
+            copy.delete()
+        }
+    }
+
     private fun describe(result: OeaSignatureEngine.Result) = when {
         result.testFile -> "EICAR antivirus test file detected (harmless test file)."
         result.matched -> "Exact SHA-256 match in your imported list. Verify with the list provider before acting."
@@ -326,5 +491,6 @@ class OeaSecurityScanActivity : Activity() {
     companion object {
         private const val FILE_REQUEST = 7211
         private const val DATABASE_REQUEST = 7212
+        private const val DEEP_FILE_REQUEST = 7214
     }
 }
