@@ -96,8 +96,7 @@ class LanAdvertiser(private val context: Context, private val beacon: LanBeacon)
         if (running) return
         running = true
         lock = acquireLock(context)
-        val s = runCatching { DatagramSocket(null).apply { reuseAddress = true; broadcast = true; bind(InetSocketAddress(DISCOVERY_PORT)) } }.getOrNull()
-            ?: runCatching { DatagramSocket().apply { broadcast = true } }.getOrNull()
+        val s = openDiscoverySocket()
         socket = s
         if (s != null) {
             OeaGuard.start("oea-lan-beacon", "lan-discovery") { sendLoop(s) }
@@ -160,6 +159,7 @@ class LanAdvertiser(private val context: Context, private val beacon: LanBeacon)
 
     fun stop() {
         running = false
+        discoveryDegraded = false
         runCatching { socket?.close() }
         socket = null
         nsdListener?.let { l -> runCatching { context.getSystemService(NsdManager::class.java)?.unregisterService(l) } }
@@ -172,6 +172,48 @@ class LanAdvertiser(private val context: Context, private val beacon: LanBeacon)
         const val DISCOVERY_PORT = 47811
         const val NSD_TYPE = "_oeagame._tcp."
         private const val TAG = "OeaLanAdvertiser"
+
+        /**
+         * True once a beacon or browser found a port it could not listen on.
+         *
+         * Two of these sockets want the same fixed port, so when the host's lobby
+         * is already open and the player also taps Join nearby — or the other way
+         * round — the second one cannot bind. It used to fall through to an
+         * ephemeral port in silence: the browser then sent queries from a socket
+         * nobody replied to, and the host's beacon never reached DISCOVERY_PORT, so
+         * "Join nearby" and "Host on Wi-Fi" both looked broken with no error at all.
+         * Exposing it lets the lobby say what happened and offer the join code.
+         */
+        @Volatile
+        var discoveryDegraded = false
+            private set
+
+        /**
+         * Binds the fixed discovery port.
+         *
+         * The broadcast socket is tried first and used for *sending* only; the
+         * listening socket must be bound to [DISCOVERY_PORT] or it will never hear a
+         * broadcast, so falling back to an ephemeral port is not a degraded success —
+         * it is a guaranteed failure that hides itself. When this returns null the
+         * caller has no working discovery and says so.
+         */
+        internal fun openDiscoverySocket(): DatagramSocket? {
+            val fixed = runCatching {
+                DatagramSocket(null).apply {
+                    reuseAddress = true
+                    broadcast = true
+                    bind(InetSocketAddress(DISCOVERY_PORT))
+                }
+            }.getOrNull()
+            if (fixed == null) {
+                discoveryDegraded = true
+                Log.w(TAG, "discovery port $DISCOVERY_PORT is unavailable; LAN discovery is off")
+                return null
+            }
+            // Broadcast needs the option on this socket; the fallback send-only socket
+            // is unnecessary once the fixed one bound.
+            return fixed
+        }
 
         internal fun acquireLock(context: Context): WifiManager.MulticastLock? = runCatching {
             context.applicationContext.getSystemService(WifiManager::class.java)?.createMulticastLock("oea-games")?.apply {
@@ -202,8 +244,7 @@ class LanBrowser(private val context: Context, private val gameId: String?, priv
         if (running) return
         running = true
         lock = LanAdvertiser.acquireLock(context)
-        val s = runCatching { DatagramSocket(null).apply { reuseAddress = true; broadcast = true; bind(InetSocketAddress(LanAdvertiser.DISCOVERY_PORT)) } }.getOrNull()
-            ?: runCatching { DatagramSocket().apply { broadcast = true } }.getOrNull()
+        val s = LanAdvertiser.openDiscoverySocket()
         socket = s
         if (s != null) {
             OeaGuard.start("oea-lan-browse", "lan-discovery") { receiveLoop(s) }
