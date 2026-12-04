@@ -58,6 +58,43 @@ enum class Privilege(val title: String, val summary: String) {
 
     /** Camera: the island's camera view and any capture OEA itself offers. */
     CAMERA("Camera", "Android's runtime permission dialog."),
+
+    /*
+     * The doctor used to stop at OEA's own permissions. That left the one class of
+     * problem it could not describe: an app the user installed being blocked —
+     * an accessibility service switched on in Settings but never bound, overlays
+     * denied by firmware, a runtime permission the app needs and never asked for
+     * again. Those are exactly what [OeaCrossAppAccess] can repair, so the doctor
+     * now reports them too, per app and per problem.
+     *
+     * They are separate enum values rather than one "other apps" row because each
+     * has a different fix, a different verification, and a different reason it can
+     * fail on a given phone.
+     */
+
+    /** Another app's accessibility service: switched on and actually bound. */
+    OTHER_APP_ACCESSIBILITY(
+        "Another app's accessibility",
+        "A service that is switched on but never bound is dead, and Android reports it as on."
+    ),
+
+    /** Another app's display-over-other-apps AppOp. */
+    OTHER_APP_OVERLAY(
+        "Another app's overlays",
+        "Some firmware gates the AppOp while Settings shows the switch as on."
+    ),
+
+    /** A runtime permission another app declares but does not hold. */
+    OTHER_APP_PERMISSION(
+        "Another app's permissions",
+        "A permission an app declares but was never granted, so the feature it needs stays dark."
+    ),
+
+    /** Whether OEA can write another app's state at all on this phone. */
+    PRIVILEGED_WRITE(
+        "Writing other apps' settings",
+        "OEA writes Settings.Secure directly when it holds the permission, or through its own shell."
+    ),
 }
 
 /** Whether a privilege is in effect. [PENDING] means granted but not yet live. */

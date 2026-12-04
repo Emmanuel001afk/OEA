@@ -117,6 +117,9 @@ object OeaPrivileges {
     fun selfGrantable(context: Context, privilege: Privilege): Boolean = when (privilege) {
         Privilege.DEVICE_OWNER, Privilege.DEVICE_ADMIN, Privilege.DIALER_ROLE,
         Privilege.CALL_SCREENING_ROLE, Privilege.ROOT -> false
+        // Not OEA's own permissions: these act on another app and are repaired by
+        // OeaCrossAppAccess, which decides its own channel.
+        in CROSS_APP -> false
         else -> (isDeviceOwner(context) && privilege.runtimePermission != null) ||
             ((OeaShell.available() || OeaAdbAuthority.isSessionReady()) && rootCommand(context, privilege) != null)
     }
@@ -142,6 +145,23 @@ object OeaPrivileges {
         Privilege.NOTIFICATIONS -> if (hasRuntimePermission(context, "android.permission.POST_NOTIFICATIONS")) Grant.GRANTED else Grant.DENIED
         Privilege.CONTACTS -> if (hasRuntimePermission(context, "android.permission.READ_CONTACTS")) Grant.GRANTED else Grant.DENIED
         Privilege.CAMERA -> if (hasRuntimePermission(context, "android.permission.CAMERA")) Grant.GRANTED else Grant.DENIED
+
+        // The cross-app rows are answered by the doctor's own cross-app pass, which
+        // knows which app and which problem. Here they only need to be honest about
+        // the one thing that gates all of them: whether OEA can write at all.
+        Privilege.PRIVILEGED_WRITE -> when {
+            OeaCrossAppAccess.holdsSecureSettings(context) -> Grant.GRANTED
+            OeaCrossAppAccess.shellChannel(context).canWrite -> Grant.GRANTED
+            else -> Grant.DENIED
+        }
+        Privilege.OTHER_APP_ACCESSIBILITY, Privilege.OTHER_APP_OVERLAY,
+        Privilege.OTHER_APP_PERMISSION -> when {
+            // No write channel means nothing here can be changed, whatever the
+            // individual apps' state is; saying "denied" is the useful answer.
+            !OeaCrossAppAccess.holdsSecureSettings(context) &&
+                !OeaCrossAppAccess.shellChannel(context).canWrite -> Grant.DENIED
+            else -> Grant.GRANTED
+        }
     }
 
     private fun readAll(context: Context): Map<Privilege, Grant> {
@@ -327,6 +347,14 @@ object OeaPrivileges {
     }
 
     private fun apply(context: Context, privilege: Privilege): Outcome {
+        // Cross-app privileges are not OEA's to grant: the target is another app, and
+        // the repair needs that app chosen. Reaching here would otherwise fall through
+        // to "no command can do it", which is false — a command can, just not for OEA.
+        if (privilege in CROSS_APP) {
+            return Outcome.blocked(
+                "This one is repaired for another app, not for OEA. Open Fix another app's access."
+            )
+        }
         val pkg = context.packageName
         // 1. Device owner: Android lets OEA grant runtime permissions itself.
         val runtime = privilege.runtimePermission
@@ -461,6 +489,14 @@ object OeaPrivileges {
             Privilege.DIALER_ROLE, Privilege.CALL_SCREENING_ROLE -> {
                 intent = Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS); label = "Default apps"
             }
+
+            // The cross-app rows have no Android page that could fix them: the target
+            // is another app, and the fix is a shell write OEA performs, not a switch
+            // the user flips. Returning null here is what makes grant() report that
+            // this device cannot open a repair page, rather than launching a settings
+            // screen for OEA that would change nothing about the blocked app.
+            Privilege.OTHER_APP_ACCESSIBILITY, Privilege.OTHER_APP_OVERLAY,
+            Privilege.OTHER_APP_PERMISSION, Privilege.PRIVILEGED_WRITE -> Unit
         }
         val target = intent ?: return null
         return Pair(target, label)
@@ -578,6 +614,20 @@ object OeaPrivileges {
         }
     }
 }
+
+/**
+ * The privileges whose subject is another app rather than OEA.
+ *
+ * One definition rather than a list repeated in every `when`: the doctor, the
+ * grant path and the settings screen all need the same answer to "is this OEA's
+ * own permission?", and three copies of that answer is how they drift apart.
+ */
+internal val CROSS_APP: Set<Privilege> = setOf(
+    Privilege.OTHER_APP_ACCESSIBILITY,
+    Privilege.OTHER_APP_OVERLAY,
+    Privilege.OTHER_APP_PERMISSION,
+    Privilege.PRIVILEGED_WRITE,
+)
 
 /** The runtime permission behind a privilege, when the privilege is a runtime one. */
 internal val Privilege.runtimePermission: String?
