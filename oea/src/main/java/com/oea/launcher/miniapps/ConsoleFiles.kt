@@ -487,33 +487,21 @@ internal class ConsoleFiles(
      * asked to move a folder inside itself, and the result is a lost subtree.
      */
     private fun copyTo(entry: OeaStorage.Entry, move: Boolean) {
-        val tree = root?.toUri() ?: return
+        val treeUri = root?.toUri() ?: return
         val here = folder ?: return
-        val title = if (move) "Move \"${entry.name}\" to" else "Copy \"${entry.name}\" to"
-        kit.sheet(title, "The folders below are the one you are in and the ones inside it.") { panel, dialog ->
-            val group = kit.group(panel)
-            kit.row(group, R.drawable.oic_folder, root?.label ?: "Here", "The folder you are in", chevron = true) {
-                dialog.dismiss()
-                transferTo(entry, here, move)
-            }
-            // One level of the current folder is offered directly; deeper nests are
-            // reached by opening them and trying again, which keeps this list short
-            // and honest about what it is showing.
-            val subfolders = rows.filter { it.isDirectory }.take(20)
-            if (subfolders.isEmpty()) {
-                kit.note(panel, "There are no folders inside this one. Open a folder first to move into it.")
-            }
-            subfolders.forEach { sub ->
-                kit.row(group, R.drawable.oic_folder, sub.name, "Inside this folder", chevron = true) {
-                    dialog.dismiss()
-                    if (sub.documentId == entry.documentId) {
-                        toast("A folder cannot be ${if (move) "moved" else "copied"} into itself.")
-                    } else {
-                        transferTo(entry, sub.uri, move)
-                    }
-                }
-            }
-        }
+        // The old picker listed "here" plus the first twenty folders inside it and
+        // stopped, so anything deeper was unreachable and anything past the twentieth
+        // looked like it did not exist. This one browses the whole tree.
+        OeaCopyDestination(
+            kit = kit,
+            tree = treeUri,
+            start = here,
+            moving = move,
+            origin = entry,
+            list = { target -> OeaStorage.list(host, treeUri, target) },
+            parent = { target -> OeaStorage.parentOf(host, treeUri, target) },
+            onChoose = { destination -> transferTo(entry, destination, move) },
+        ).open()
     }
 
     /** Runs the copy or move on the worker and reports what the provider actually did. */
