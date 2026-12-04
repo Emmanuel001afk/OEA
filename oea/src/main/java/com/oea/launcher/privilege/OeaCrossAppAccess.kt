@@ -188,6 +188,22 @@ internal object OeaCrossAppAccess {
         }.getOrDefault(false)
     }
 
+    /**
+     * The best channel that can run a shell command.
+     *
+     * Deliberately excludes [Channel.SELF_WRITE]: holding `WRITE_SECURE_SETTINGS` lets
+     * OEA write `Settings.Secure` directly, but it does **not** let OEA set another
+     * app's AppOps or run `pm grant` for a foreign package. Those need a shell, so
+     * offering the direct channel there would report a failure that reads like the
+     * device refused something it was never asked.
+     */
+    fun shellChannel(context: Context): Channel = when {
+        OeaAdbAuthority.isSessionReady() -> Channel.WIRELESS_DEBUGGING
+        OeaShell.available() -> Channel.ROOT
+        isDeviceOwner(context) -> Channel.DEVICE_OWNER
+        else -> Channel.NONE
+    }
+
     private fun isDeviceOwner(context: Context): Boolean = runCatching {
         val dpm = context.getSystemService(android.app.admin.DevicePolicyManager::class.java)
         dpm?.isDeviceOwnerApp(context.packageName) == true
@@ -266,7 +282,7 @@ internal object OeaCrossAppAccess {
             }
         }
 
-        return run(context, command) { channel ->
+        return run(context, command, needsShell = false) { channel ->
             // Verified by reading the setting back, then by asking whether Android
             // bound it. A shell exit code is not evidence.
             val now = enabledSetting(context)
@@ -324,7 +340,7 @@ internal object OeaCrossAppAccess {
         }
         val op = OP_OVERLAY
         val mode = if (allowed) "allow" else "deny"
-        return run(context, "cmd appops set $packageName $op $mode") { channel ->
+        return run(context, "cmd appops set $packageName $op $mode", needsShell = true) { channel ->
             val after = readOpMode(channel, packageName, op)
             val wanted = if (allowed) "allow" else "deny"
             if (after != null && after != wanted) {
@@ -367,7 +383,7 @@ internal object OeaCrossAppAccess {
                     "blocked on without a reason anyone can see."
             )
         }
-        return run(context, "pm grant $packageName $permission") { channel ->
+        return run(context, "pm grant $packageName $permission", needsShell = true) { channel ->
             val granted = runCatching {
                 context.packageManager.checkPermission(permission, packageName) ==
                     PackageManager.PERMISSION_GRANTED
@@ -393,9 +409,28 @@ internal object OeaCrossAppAccess {
      * validated service list — never from user input — so the shell is handed only
      * values that have already passed a regex.
      */
-    private fun run(context: Context, command: String, verify: (Channel) -> Outcome): Outcome {
-        val channel = channel(context)
+    private fun run(
+        context: Context,
+        command: String,
+        needsShell: Boolean,
+        verify: (Channel) -> Outcome
+    ): Outcome {
+        // AppOps and foreign `pm grant` only exist behind a shell, so those callers ask
+        // for a shell channel explicitly; a Settings write takes the direct path first.
+        val channel = if (needsShell) shellChannel(context) else channel(context)
         return when (channel) {
+            // Reached only if the direct write was skipped for a reason other than
+            // holding the permission — since `channel()` reports SELF_WRITE exactly
+            // when the permission is held, this means the write itself failed. Say
+            // so rather than silently doing nothing.
+            // Only reachable through the direct path, which returns before this when it
+            // succeeds, so this means the write itself failed.
+            Channel.SELF_WRITE -> Outcome(
+                false, channel,
+                "OEA holds WRITE_SECURE_SETTINGS but did not perform the write.",
+                "Retry; if it repeats, reconnect the Wireless debugging bridge so the shell " +
+                    "path can be used instead."
+            )
             Channel.WIRELESS_DEBUGGING -> {
                 val (ok, text) = OeaAdbAuthority.runShell(command)
                 if (!ok && text.isNotBlank()) {
@@ -434,7 +469,10 @@ internal object OeaCrossAppAccess {
         val text = when (channel) {
             Channel.WIRELESS_DEBUGGING -> OeaAdbAuthority.runShell(command).second
             Channel.ROOT -> OeaShell.run(command).text
-            else -> return null
+            // AppOps reads need a shell: the mode is not exposed to a plain app, and
+            // an unreadable mode is reported as null so the caller says it cannot
+            // confirm rather than implying it confirmed.
+            Channel.SELF_WRITE, Channel.DEVICE_OWNER, Channel.NONE -> return null
         }
         // Output looks like "SYSTEM_ALERT_WINDOW: allow" or "SYSTEM_ALERT_WINDOW: deny".
         val match = Regex("""$op:\s*(\w+)""").find(text) ?: return null

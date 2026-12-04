@@ -390,13 +390,20 @@ class OeaAuthorityActivity : Activity() {
      * Settings page instead of failing silently.
      */
     private fun openCrossAppAccess() {
-        val channel = OeaCrossAppAccess.channel(this)
+        // Two different questions, because the answer genuinely differs: a Settings write
+        // can go through OEA's own permission, an AppOp or foreign `pm grant` cannot.
+        val settingsChannel = OeaCrossAppAccess.channel(this)
+        val shellChannel = OeaCrossAppAccess.shellChannel(this)
         val services = OeaCrossAppAccess.services(this)
         val foreign = services.filterNot { it.isOurs }
 
         val shell = kit.appShell(
             title = "Fix another app's access",
-            subtitle = if (channel.canWrite) "Via ${channel.label}" else "No shell channel yet",
+            subtitle = if (shellChannel.canWrite || settingsChannel.canWrite) {
+                "Via ${if (settingsChannel.canWrite) settingsChannel.label else shellChannel.label}"
+            } else {
+                "No shell channel yet"
+            },
             onBack = { finish() }
         )
         setContentView(shell.root)
@@ -405,13 +412,26 @@ class OeaAuthorityActivity : Activity() {
         // What can actually be done, stated before any button is pressed.
         val statusCard = kit.card(paddingDp = 16)
         statusCard.addView(kit.text(
-            if (channel.canWrite) "Channel: ${channel.label}" else "Channel: none available",
+            if (settingsChannel.canWrite) "Accessibility: ${settingsChannel.label}"
+            else "Accessibility: none available",
             16.5f, palette.text, OeaType.medium
         ))
-        statusCard.addView(kit.text(channel.detail, 13.5f, palette.textSecondary).apply {
+        statusCard.addView(kit.text(settingsChannel.detail, 13.5f, palette.textSecondary).apply {
             setPadding(0, kit.dp(6), 0, 0)
             setLineSpacing(kit.dpf(2f), 1f)
         })
+        // The AppOp and pm-grant rows need a shell whatever else is held, so the card
+        // says so rather than letting those rows fail with a misleading message.
+        statusCard.addView(kit.text(
+            if (shellChannel.canWrite) {
+                "\nOverlays and app permissions: ${shellChannel.label}."
+            } else {
+                "\nOverlays and app permissions need a shell session, and none is connected. " +
+                    "Those rows will open Android's own screen instead."
+            },
+            13.5f,
+            if (shellChannel.canWrite) palette.textSecondary else palette.danger
+        ).apply { setLineSpacing(kit.dpf(1.5f), 1f) })
         if (!OeaCrossAppAccess.holdsSecureSettings(this) && OeaAdbAuthority.isSessionReady()) {
             // One-time, and it makes every later write independent of the ADB session:
             // with the permission held, OEA writes Settings directly and the repair keeps
@@ -425,7 +445,7 @@ class OeaAuthorityActivity : Activity() {
                 12.5f, palette.textSecondary
             ).apply { setPadding(0, kit.dp(8), 0, 0); setLineSpacing(kit.dpf(1.5f), 1f) })
         }
-        if (!channel.canWrite) {
+        if (!shellChannel.canWrite) {
             statusCard.addView(kit.tonalButton("Open Wireless debugging") {
                 startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
             }, LinearLayout.LayoutParams(-1, kit.dp(44)).apply { topMargin = kit.dp(12) })

@@ -201,6 +201,16 @@ class OeaCrossAppAccessTest {
         assertFalse(OeaCrossAppAccess.Channel.NONE.needsShell)
     }
 
+    @Test fun theDirectWriteChannelCannotRunAShellCommand() {
+        // Holding WRITE_SECURE_SETTINGS lets OEA write Settings.Secure directly, but it
+        // does not let OEA set another app's AppOps or run `pm grant` for it. Those rows
+        // must therefore resolve to a shell channel, never to SELF_WRITE — otherwise the
+        // screen reports a device refusal for something it never asked the device.
+        assertFalse(OeaCrossAppAccess.Channel.SELF_WRITE.needsShell)
+        assertTrue(OeaCrossAppAccess.Channel.WIRELESS_DEBUGGING.needsShell)
+        assertTrue(OeaCrossAppAccess.Channel.ROOT.needsShell)
+    }
+
     @Test fun everyChannelExplainsItself() {
         OeaCrossAppAccess.Channel.values().forEach {
             assertTrue("${it.name} needs a label", it.label.isNotBlank())
