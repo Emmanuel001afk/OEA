@@ -1714,7 +1714,7 @@ jobs:
             fi
             TABLE="$TABLE"$'\n'"| $NAME | $SIZE | $((LIB / 1024))k | $((DEX / 1024))k | $((RES / 1024))k | $((ASS / 1024))k | $((OTH / 1024))k |"
             TOP=$(unzip -v "$apk" | awk '
-              $1 ~ /^[0-9]+$/ && $4 ~ /^[0-9]+%$/ { printf "%9d  %s\n", $3, $8 }' | sort -k1 -n -r | head -12)
+              $1 ~ /^[0-9]+$/ && $4 ~ /^[0-9]+%$/ { printf "%9d  %s\n", $3, $8 }' | sort -k1 -n -r | sed -n '1,12p')
             DETAILS="$DETAILS"$'\n'"<details><summary>$NAME - largest entries</summary>"$'\n\n'"\`\`\`"$'\n'"$TOP"$'\n'"\`\`\`"$'\n'"</details>"$'\n'
           done
           {
