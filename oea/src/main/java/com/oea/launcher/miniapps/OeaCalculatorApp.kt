@@ -70,20 +70,8 @@ object OeaCalculatorApp {
      * than as `inv(` and `sqr(`, and the expression beside it still has to be
      * something the evaluator can parse.
      */
-    private val KEY_INSERT = mapOf(
-        "1/x" to "inv(",
-        "x²" to "sqr(",
-        // The inverse functions, spelled the way they are written on paper. The engine
-        // already accepted the `arc*` spellings as well, so a student who types either
-        // gets the inverse — and never the reciprocal, which is the trap the two
-        // families set for each other: sin⁻¹(x) is not 1/sin(x), and sec(x) is.
-        "sin⁻¹(" to "asin(",
-        "cos⁻¹(" to "acos(",
-        "tan⁻¹(" to "atan(",
-        "sinh⁻¹(" to "asinh(",
-        "cosh⁻¹(" to "acosh(",
-        "tanh⁻¹(" to "atanh("
-    )
+    /** The insert table lives in [OeaCalculatorKeys] so a test can hold it to the keypad. */
+    private val KEY_INSERT = OeaCalculatorKeys.INSERT
 
     enum class CalcMode(val label: String) {
         STANDARD("Standard"),
@@ -356,7 +344,7 @@ object OeaCalculatorApp {
                 }
                 else -> {
                     result = ""
-                    if (expression.length < 200) expression += (KEY_INSERT[key] ?: key)
+                    if (expression.length < 200) expression += OeaCalculatorKeys.insert(key)
                 }
             }
             show()
@@ -392,13 +380,7 @@ object OeaCalculatorApp {
                         )
                     }
                     content.addView(memRow)
-                    val rows = listOf(
-                        listOf("AC", "( )", "%", "÷"),
-                        listOf("7", "8", "9", "×"),
-                        listOf("4", "5", "6", "−"),
-                        listOf("1", "2", "3", "+"),
-                        listOf("0", ".", "⌫", "=")
-                    )
+                    val rows = OeaCalculatorKeys.rows(CalcMode.STANDARD, second)
                     rows.forEach { keys ->
                         val row = LinearLayout(host).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, kit.dp(8), 0, 0) }
                         keys.forEachIndexed { idx, key ->
@@ -419,28 +401,7 @@ object OeaCalculatorApp {
                     // The gap this closes: sec, cosec and cot had no key at all, and
                     // neither did sigma, log base 2 or the inverse hyperbolics -- so
                     // they could not be typed at all, though the evaluator implements them all.
-                    val trig = if (second) listOf("sin⁻¹(", "cos⁻¹(", "tan⁻¹(") else listOf("sin(", "cos(", "tan(")
-                    val rows = if (!second) listOf(
-                        listOf("2nd", "DEG/RAD", trig[0], trig[1], trig[2], "AC"),
-                        listOf("sec(", "cosec(", "cot(", "π", "e", "^"),
-                        listOf("log(", "ln(", "e^(", "√(", "x²", "!"),
-                        listOf("sinh(", "cosh(", "tanh(", "1/x", "Ans", "x³"),
-                        listOf("Σ", "Π", "nCr", "nPr", "gcd", "fib"),
-                        listOf("(", ")", "%", "÷", "×", "⌫"),
-                        listOf("7", "8", "9", "−", "MC", "MR"),
-                        listOf("4", "5", "6", "+", "M+", "M−"),
-                        listOf("1", "2", "3", "0", ".", "=")
-                    ) else listOf(
-                        listOf("2nd", "DEG/RAD", trig[0], trig[1], trig[2], "AC"),
-                        listOf("sin⁻¹(", "cos⁻¹(", "tan⁻¹(", "π", "e", "^"),
-                        listOf("sinh⁻¹(", "cosh⁻¹(", "tanh⁻¹(", "csc(", "exp(", "!"),
-                        listOf("log₂", "log_b", "10^(", "∛(", "x³", "abs("),
-                        listOf("Σ", "Π", "nCr", "nPr", "lcm", "fib"),
-                        listOf("(", ")", "%", "÷", "×", "⌫"),
-                        listOf("7", "8", "9", "−", "MC", "MR"),
-                        listOf("4", "5", "6", "+", "M+", "M−"),
-                        listOf("1", "2", "3", "0", ".", "=")
-                    )
+                    val rows = OeaCalculatorKeys.rows(CalcMode.SCIENTIFIC, second)
                     rows.forEach { keys ->
                         val row = LinearLayout(host).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, kit.dp(6), 0, 0) }
                         keys.forEachIndexed { idx, key ->
@@ -455,14 +416,7 @@ object OeaCalculatorApp {
                 CalcMode.PROGRAMMER -> {
                     // Integer arithmetic: no decimal point (a Long has none), and `%` is
                     // modulo here because that is what a programmer reaches for.
-                    val rows = listOf(
-                        listOf("0x", "0b", "0o", "(", ")", "AC"),
-                        listOf("A", "B", "C", "D", "E", "F"),
-                        listOf("7", "8", "9", "AND", "OR", "⌫"),
-                        listOf("4", "5", "6", "XOR", "NOT", "÷"),
-                        listOf("1", "2", "3", "<<", ">>", "×"),
-                        listOf("0", "Ans", "+", "−", "%", "=")
-                    )
+                    val rows = OeaCalculatorKeys.rows(CalcMode.PROGRAMMER, second)
                     rows.forEach { keys ->
                         val row = LinearLayout(host).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, kit.dp(6), 0, 0) }
                         keys.forEachIndexed { idx, key ->

@@ -138,11 +138,17 @@ internal object OeaCalcEngine {
      * shifts, then `+ -`, then `* / %`, then unary `NOT`/`~`/`-`, then brackets.
      */
     fun programmer(raw: String): Long? {
+        // The internal spaces matter here: the 0x/0b/0o keys sit side by side on the
+        // keypad, so `1` then `0x` produced `10x` -- which the parser rejected, and the
+        // key did nothing. A prefix is only a prefix at the start of a number, so the
+        // space is what tells the parser where one literal ends and the next begins.
+        // The parser indexes the text itself, so the separators must survive the strip
+        // that [normalise] would otherwise do; each is removed by the parser in turn.
         val text = normalise(raw)
-            .replace(" ", "")
+            .replace(" ", ProgrammerParser.SEP.toString())
             .uppercase()
         if (text.isBlank()) return null
-        val parser = ProgrammerParser(text.trimEnd('+', '-', '*', '/', '&', '|', '^'))
+        val parser = ProgrammerParser(text.trimEnd('+', '-', '*', '/', '&', '|', '^', ProgrammerParser.SEP))
         val value = runCatching { parser.parse() }.getOrNull() ?: return null
         if (!parser.atEnd()) return null
         return value
@@ -389,7 +395,7 @@ internal object OeaCalcEngine {
      * `unary := ('-'|'+')* power`, `power := postfix ('^' unary)?`,
      * `postfix := atom ('%'|'!')*`, `atom := number | 'π' | 'e' | func '(' expression ')' | '(' expression ')'`.
      */
-    private class Parser(
+    internal class Parser(
         private val text: String,
         private val isDeg: Boolean,
         private val variables: Map<String, Double> = emptyMap()
@@ -747,6 +753,8 @@ internal object OeaCalcEngine {
                 "log2" -> if (argument <= 0.0) null else ln(argument) / ln(2.0)
                 "ln" -> if (argument <= 0.0) null else ln(argument)
                 "exp" -> exp(argument)
+                // `10^(x)` is written on the keypad as a power, not as a function.
+                "pow10" -> 10.0.pow(argument)
                 "sqrt", "√" -> if (argument < 0.0) null else sqrt(argument)
                 "cbrt", "∛" -> cbrt(argument)
                 "sqr" -> argument * argument
@@ -791,7 +799,7 @@ internal object OeaCalcEngine {
         private fun fromRadians(angle: Double): Double =
             if (isDeg) Math.toDegrees(angle) else angle
 
-        private companion object {
+        companion object {
             /**
              * The vocabulary, longest name first so `sinh` is never read as `sin`
              * followed by a stray `h`, and `asinh` never as `asin` followed by `h`.
@@ -824,7 +832,7 @@ internal object OeaCalcEngine {
                 "asin", "acos", "atan",
                 "cosec", "sin", "cos", "tan", "sec", "csc", "cot",
                 "log10", "log2", "logb", "log", "ln", "lg",
-                "sqrt", "cbrt", "sqr", "cube", "inv", "abs", "exp",
+                "sqrt", "cbrt", "sqr", "cube", "inv", "abs", "exp", "pow10",
                 "gcd", "lcm", "nCr", "nPr", "fib",
                 "√", "∛"
             ).sortedByDescending { it.length }
@@ -847,6 +855,17 @@ internal object OeaCalcEngine {
              * guess where one argument ends.
              */
             val RANGE = setOf("sum(", "prod(", "sigma(", "product(")
+
+            /**
+             * Every name [evaluate] can produce, for the keypad tripwire.
+             *
+             * A key that inserts `name(` where no such name exists is a key that does
+             * nothing: the parser reaches the bracket, finds no function and fails.
+             * [OeaCalculatorKeys] is checked against this list in a unit test.
+             */
+            fun vocabulary(): Set<String> =
+                FUNCTIONS.map { "$it(" }.toSet() + RANGE +
+                    setOf("(", ")", "+", "−", "-", "×", "*", "÷", "/", "%", "^", "!", ".")
         }
     }
 
@@ -948,6 +967,8 @@ internal object OeaCalcEngine {
         }
 
         private fun primary(): Long? {
+            // Adjacent literals are separated by SEP; a literal never contains one.
+            while (i < text.length && text[i] == SEP) i++
             if (i < text.length && text[i] == '(') {
                 i++
                 val value = or() ?: return null
@@ -982,5 +1003,10 @@ internal object OeaCalcEngine {
 
         /** A shift count is a bit offset: only the low six bits are meaningful. */
         private fun count(value: Long): Int = (value and 63L).toInt()
+
+        companion object {
+            /** Separates two adjacent literals; not a character any literal can hold. */
+            const val SEP: Char = '\u0001'
+        }
     }
 }

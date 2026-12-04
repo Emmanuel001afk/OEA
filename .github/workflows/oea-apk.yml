@@ -1003,8 +1003,33 @@ jobs:
           grep -Fq 'Find the origin' "$CAL"
           grep -Fq 'fun originOnScreen(): Boolean' "$CAL"
           # The scientific keypad can reach every function the evaluator implements.
-          grep -Fq '"sec(", "cosec(", "cot("' "$CAL"
-          grep -Fq '"Σ", "Π"' "$CAL"
+          # The keypad tables moved to OeaCalculatorKeys.kt so that a test can hold
+          # every label to the parser's own vocabulary; the guards follow them, and
+          # they are now stronger than a substring: each label that looks like a
+          # function must have an insert mapping, and the mapping must name a call.
+          KEYS=oea/src/main/java/com/oea/launcher/miniapps/OeaCalculatorKeys.kt
+          grep -Fq 'listOf("sec(", "cosec(", "cot(", "π", "e", "^")' "$KEYS"
+          grep -Fq 'listOf("Σ", "Π", "nCr", "nPr", "gcd", "fib")' "$KEYS"
+          grep -Fq '"x³" to "cube("' "$KEYS"
+          grep -Fq '"log₂" to "log2("' "$KEYS"
+          grep -Fq '"log_b" to "logb("' "$KEYS"
+          grep -Fq '"10^(" to "pow10("' "$KEYS"
+          grep -Fq '"e^(" to "exp("' "$KEYS"
+          grep -Fq '"Σ" to "sum(k,1,10,"' "$KEYS"
+          grep -Fq '"Π" to "prod(k,1,10,"' "$KEYS"
+          grep -Fq '"fib" to "fib("' "$KEYS"
+          grep -Fq 'fun vocabulary(): Set<String>' "$ENG"
+          ! grep -Fq 'private val KEY_INSERT = mapOf(' "$CAL"
+          grep -Fq 'private val KEY_INSERT = OeaCalculatorKeys.INSERT' "$CAL"
+          grep -Fq 'OeaCalculatorKeys.rows(CalcMode.SCIENTIFIC, second)' "$CAL"
+          # The programmer base prefixes survive the space strip, or `1` then `0x`
+          # becomes `10x` and the key does nothing.
+          grep -Fq 'ProgrammerParser.SEP.toString()' "$ENG"
+          # Copy and move browse the whole tree, not the first twenty subfolders.
+          DEST=oea/src/main/java/com/oea/launcher/miniapps/OeaCopyDestination.kt
+          grep -Fq 'OeaCopyDestination(' oea/src/main/java/com/oea/launcher/miniapps/ConsoleFiles.kt
+          ! grep -Fq 'take(20)' oea/src/main/java/com/oea/launcher/miniapps/ConsoleFiles.kt
+          grep -Fq 'fun swallows(' "$DEST"
           grep -Fq 'R.drawable.oic_location_on' "$CAL"
           grep -Fq 'private val scaler = android.view.ScaleGestureDetector(' "$CAL"
           grep -Fq 'fun onTouchEvent(event: android.view.MotionEvent): Boolean' "$CAL"
@@ -1065,8 +1090,8 @@ jobs:
           grep -Fq 'override fun onScale(' "$CAL"
           grep -Fq 'private fun zoomAround(' "$CAL"
           # The keypad can now spell the inverse hyperbolics as well as the inverses.
-          grep -Fq '"sinh⁻¹(" to "asinh("' "$CAL"
-          grep -Fq '"tanh⁻¹(" to "atanh("' "$CAL"
+          grep -Fq '"sinh⁻¹(" to "asinh("' "$KEYS"
+          grep -Fq '"tanh⁻¹(" to "atanh("' "$KEYS"
           # And the arithmetic itself is pinned by tests that use known answers.
           grep -Fq 'fun theMandelbrotSetContainsWhatItContains()' "$FTST"
           # Console is a file manager, and it routes files to the app that owns them.
