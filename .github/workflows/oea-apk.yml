@@ -1090,8 +1090,8 @@ jobs:
           grep -Fq 'override fun onScale(' "$CAL"
           grep -Fq 'private fun zoomAround(' "$CAL"
           # The keypad can now spell the inverse hyperbolics as well as the inverses.
-          grep -Fq '"sinh⁻¹(" to "asinh("' "$CAL"
-          grep -Fq '"tanh⁻¹(" to "atanh("' "$CAL"
+          grep -Fq '"sinh⁻¹(" to "asinh("' "$KEYS"
+          grep -Fq '"tanh⁻¹(" to "atanh("' "$KEYS"
           # And the arithmetic itself is pinned by tests that use known answers.
           grep -Fq 'fun theMandelbrotSetContainsWhatItContains()' "$FTST"
           # Console is a file manager, and it routes files to the app that owns them.
