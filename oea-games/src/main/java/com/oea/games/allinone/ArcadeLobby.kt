@@ -18,6 +18,7 @@ import com.oea.engine.core.GameDimension
 import com.oea.engine.core.GameOrientation
 import com.oea.engine.core.OeaGame
 import com.oea.engine.core.PlayMode
+import com.oea.engine.net.lan.LanAdvertiser
 import com.oea.engine.net.lan.LanBrowser
 import com.oea.engine.net.lan.LanGame
 import com.oea.engine.net.lan.LanJoinCode
@@ -140,7 +141,25 @@ class ArcadeLobby(
 
     // ------------------------------------------------------------------ entry
 
+    /**
+     * Repaints the open sheet from the session.
+     *
+     * The engine pushes an update on every roster change, but the host's own
+     * screen also shows text the engine does not own ("waiting for a friend",
+     * the guest count when a link drops). A one-second tick while a sheet is up
+     * keeps it honest, and does nothing when no sheet is open.
+     */
+    private val repaint = object : Runnable {
+        override fun run() {
+            val s = session
+            if (s != null && sheet?.isShowing == true) refresh(s)
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(this, 1000L)
+        }
+    }
+
     fun open(preferred: ArcadeSpec? = null) {
+        android.os.Handler(android.os.Looper.getMainLooper()).removeCallbacks(repaint)
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(repaint, 1000L)
         if (preferred != null && preferred.create != null) {
             chosenSpec = preferred
             chosenLevel = progress.unlocked(preferred.id)
@@ -162,6 +181,9 @@ class ArcadeLobby(
 
     fun closeAll() {
         stopDiscovery()
+        // Stop the repaint tick with the sheet; a handler that outlives the screen
+        // holds it alive and keeps painting into a dismissed dialog.
+        android.os.Handler(android.os.Looper.getMainLooper()).removeCallbacks(repaint)
         sheet?.dismiss()
         sheet = null
     }
@@ -224,6 +246,11 @@ class ArcadeLobby(
         s.startLan { info, warning ->
             activity.runOnUiThread {
                 if (warning != null) toast(warning)
+                // A host whose beacon could not bind still has a join code, and that
+                // is the path which always works. Say which one they are on.
+                if (LanAdvertiser.discoveryDegraded) {
+                    toast("Discovery is off on this phone, so phones nearby cannot see this lobby. Share your Wi-Fi code instead.")
+                }
                 codeView?.text = info?.joinCode
                     ?: "No network address yet. Turn on Wi-Fi or the hotspot, then tap Refresh network."
                 refresh(s)
@@ -320,6 +347,18 @@ class ArcadeLobby(
     // ------------------------------------------------------------------ guest
 
     private fun nearby() {
+        // Browsing for somebody else's lobby and hosting your own are mutually
+        // exclusive: both need the same discovery port, and the host's advertiser
+        // holds it. Leaving the host session open therefore made "Join nearby" find
+        // nothing at all. Close the lobby we are hosting first, and say so.
+        val hosting = session?.takeIf {
+            it.isHost && it.phase == com.oea.engine.net.session.SessionPhase.LOBBY
+        }
+        if (hosting != null) {
+            hosting.close("Looking for another game")
+            session = null
+            toast("Your lobby was closed so this phone can look for a game.")
+        }
         stopDiscovery()
         val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         nearbyHolder = list
@@ -330,6 +369,20 @@ class ArcadeLobby(
                     .apply { setPadding(0, ArcadeUi.dp(activity, 8f), 0, ArcadeUi.dp(activity, 8f)) },
                 LinearLayout.LayoutParams(-1, -2)
             )
+            // Discovery listens on one fixed port. If this phone already has a lobby
+            // open, that port is taken, and a browser which fell back to a random
+            // port hears nothing at all. Saying so, with the way out, beats "Looking…".
+            if (LanAdvertiser.discoveryDegraded) {
+                body.addView(
+                    ArcadeUi.text(
+                        activity,
+                        "This phone's discovery port is already in use — usually because your own lobby is open. " +
+                            "Close it, or join with the host's Wi-Fi code instead.",
+                        11.5f, ArcadeColors.PINK
+                    ).apply { setPadding(0, 0, 0, ArcadeUi.dp(activity, 8f)) },
+                    LinearLayout.LayoutParams(-1, -2)
+                )
+            }
             body.addView(ArcadeUi.outlineButton(activity, "Scan again", ArcadeColors.INK_SOFT) {
                 list.removeAllViews()
                 list.addView(ArcadeUi.text(activity, "Looking…", 12.5f, ArcadeColors.INK_SOFT))

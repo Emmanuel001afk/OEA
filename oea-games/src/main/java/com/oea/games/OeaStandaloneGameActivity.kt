@@ -816,6 +816,15 @@ open class OeaStandaloneGameActivity : Activity(), HostUi, GameFrontHost {
 
     private fun showNearbyBrowser() {
         val d = descriptor ?: return
+        // Hosting and browsing both need the same discovery port, so a host who
+        // tapped "Join nearby" used to find nothing. Close our own lobby first.
+        val hosting = NetSession.current?.takeIf {
+            it.isHost && it.phase == SessionPhase.LOBBY
+        }
+        if (hosting != null) {
+            hosting.close("Looking for another game")
+            toast("Your lobby was closed so this phone can look for a game.")
+        }
         toast("Looking for games on this network…")
         browser?.stop()
         nearbyList = null

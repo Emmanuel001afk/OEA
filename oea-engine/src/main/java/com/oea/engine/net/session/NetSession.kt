@@ -190,6 +190,8 @@ class NetSession private constructor(
     private class PlayerState(
         val id: Int, var name: String, var color: Int, val token: Long,
         var ready: Boolean, var connected: Boolean, var rtt: Int, var link: Link?, var connection: String,
+        /** True once this seat has actually been occupied; see the returning check. */
+        var everConnected: Boolean = false,
     )
 
     // ---------------------------------------------------------------- listeners
@@ -338,6 +340,16 @@ class NetSession private constructor(
     /** Refreshes [lanInfo] (e.g. after the hotspot was switched on). */
     fun refreshLanAddresses() = startLan { _, _ -> }
 
+    /**
+     * Host: the lobby's own screen is drawn from [players], [status] and the
+     * match settings, all of which the host changes itself. Nothing pushed a
+     * listener update for those, so a host sheet built once never moved.
+     *
+     * Callers that mutate host-visible state and do not route through
+     * [rebuildAndBroadcast] (which is session-thread only) use this to repaint.
+     */
+    fun notifyLobbyChanged() = notifyUpdate()
+
     /** Host: creates a new online invite (one per remote player). */
     fun createOnlineInvite(): OnlineInvite {
         check(isHost)
@@ -428,7 +440,13 @@ class NetSession private constructor(
             val pid = link.playerId
             if (pid < 0 || from != pid) return
             when {
-                type == MSG_READY -> { roster[pid]?.ready = r.bool(); rebuildAndBroadcast() }
+                type == MSG_READY -> {
+                    val ready = r.bool()
+                    roster[pid]?.ready = ready
+                    // A guest pressing Ready used to change the roster without the
+                    // host's own sheet hearing about it.
+                    rebuildAndBroadcast()
+                }
                 type == MSG_PING -> link.send(Channel.UNRELIABLE, build(MSG_PONG, localId, pid) { w -> w.u16(r.u16()).i64(r.i64()).i64(now()) })
                 type == MSG_PONG -> { r.u16(); val t0 = r.i64(); roster[pid]?.rtt = (SystemClock.elapsedRealtime() - t0).toInt().coerceIn(0, 9999) }
                 type == MSG_BYE -> link.close(r.string(200).ifBlank { "Left the game" })
@@ -505,7 +523,15 @@ class NetSession private constructor(
             gameId != descriptor.id -> return reject("The host is playing ${descriptor.title}, not the game you opened.")
             gameVersion != descriptor.version -> return reject("${descriptor.title} versions differ. Update OEA on both phones.")
         }
-        val returning = synchronized(roster) { roster.values.firstOrNull { it.token == token && !it.connected } }
+        // A returning player is matched on their private token so a dropped link can
+        // rejoin without losing their seat. That is safe because the token is a
+        // secret the host handed out — so it is only honoured for a player the host
+        // has actually seen connect at least once. Honouring it for a seat that has
+        // *never* been up would let any phone replay a hello and take the seat
+        // before its owner arrives.
+        val returning = synchronized(roster) {
+            roster.values.firstOrNull { it.token == token && !it.connected && it.everConnected }
+        }
         val player: PlayerState
         if (returning != null) {
             player = returning
@@ -519,7 +545,7 @@ class NetSession private constructor(
             if (name.lowercase() in names) { var n = 2; while ("$name $n".lowercase() in names) n++; name = "$name $n" }
             val colors = synchronized(roster) { roster.values.map { it.color }.toSet() }
             if (color in colors || color == 0) color = EngineSettings.PLAYER_COLORS.firstOrNull { it !in colors } ?: color
-            player = PlayerState(id, name, color, token, ready = false, connected = true, rtt = 0, link = link, connection = link.description)
+            player = PlayerState(id, name, color, token, ready = false, connected = true, rtt = 0, link = link, connection = link.description, everConnected = true)
             synchronized(roster) { roster[id] = player }
         }
         player.connection = link.description
@@ -658,7 +684,7 @@ class NetSession private constructor(
         if (role == SessionRole.HOST) {
             synchronized(roster) {
                 roster[HOST_ID] = PlayerState(HOST_ID, settingsStore.playerName, settingsStore.playerColor, settingsStore.playerToken,
-                    ready = true, connected = true, rtt = 0, link = null, connection = "Host")
+                    ready = true, connected = true, rtt = 0, link = null, connection = "Host", everConnected = true)
             }
             exec.execute { rebuildAndBroadcast() }
         }
@@ -771,8 +797,13 @@ class NetSession private constructor(
                 s.status = "Send your reply code to ${p.playerName.ifBlank { "the host" }}"
                 s.notifyUpdate()
                 onReply(code, null)
+                // Give up loudly *and* close: leaving a CONNECTING session in
+                // `current` made the next join replace something still holding a
+                // WebRTC link, which is how "the second invite never connects".
                 s.exec.schedule({
-                    if (s.phase == SessionPhase.CONNECTING) s.shutdown("The host didn't enter your reply code in time. Ask for a new invite.", sendBye = false)
+                    if (s.phase == SessionPhase.CONNECTING) {
+                        s.shutdown("The host didn't enter your reply code in time. Ask for a new invite.", sendBye = false)
+                    }
                 }, 15, TimeUnit.MINUTES)
             }
             s.hostLinkPending = link
