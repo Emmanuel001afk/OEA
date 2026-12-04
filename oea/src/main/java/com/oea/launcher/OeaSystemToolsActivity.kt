@@ -3551,11 +3551,42 @@ open class OeaSystemToolsActivity : Activity() {
             }
         }
 
+        // The per-app detail the summary rows can only count. Built here rather
+        // than in examine() so the doctor's one-row-per-privilege shape still holds
+        // on the screens that only want the summary.
+        val appList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        box.addView(appList, LinearLayout.LayoutParams(-1, -2))
+
+        fun renderOtherApps(found: List<com.oea.launcher.privilege.OeaAccessDoctor.Finding>) {
+            appList.removeAllViews()
+            if (found.isEmpty()) return
+            kit.sectionTitle(appList, "Other apps on this phone")
+            kit.note(appList, "These are apps you installed, not OEA. Each one is a feature that " +
+                "cannot work while it stays like this.")
+            val group = kit.group(appList)
+            found.forEach { finding ->
+                kit.row(
+                    group,
+                    if (finding.privilege == Privilege.OTHER_APP_PERMISSION) R.drawable.oic_apps else R.drawable.oic_warning_fill,
+                    finding.privilege.title,
+                    finding.evidence + if (finding.advice.isBlank()) "" else "\n\n" + finding.advice,
+                    value = "Fix"
+                ) {
+                    startActivity(Intent(this, com.oea.launcher.privilege.OeaAuthorityActivity::class.java))
+                }
+            }
+        }
+
         fun check() {
             status.text = "Checking what OEA can actually do…"
             doctorWorkers.execute {
                 val findings = runCatching { com.oea.launcher.privilege.OeaAccessDoctor.examine(this) }.getOrDefault(emptyList())
-                runOnUiThread { if (!isDestroyed) render(findings) }
+                val other = runCatching { com.oea.launcher.privilege.OeaAccessDoctor.otherAppFindings(this) }.getOrDefault(emptyList())
+                runOnUiThread {
+                    if (isDestroyed) return@runOnUiThread
+                    render(findings)
+                    renderOtherApps(other)
+                }
             }
         }
         doctorCheck = ::check
@@ -3568,8 +3599,12 @@ open class OeaSystemToolsActivity : Activity() {
             }
         }
         kit.row(actions, R.drawable.oic_refresh, "Check again", "Verifies each permission live, including drawing a test window") { check() }
-        kit.row(actions, R.drawable.oic_info, "Why some rows stay manual", "Android only lets the user turn on accessibility and notification access on most phones. OEA shows exactly which screen.") {
-            toast("Accessibility and notification access have no API a normal app can call; OEA opens the exact page instead.")
+        kit.row(actions, R.drawable.oic_info, "Why some rows stay manual", "Android only lets the user turn on accessibility and notification access on most phones — unless OEA has its own shell.") {
+            toast(
+                "Accessibility and notification access have no API a normal app can call. With the " +
+                    "Wireless debugging bridge paired, OEA holds the shell identity that does, so it " +
+                    "can switch them on for OEA and for other apps. Without it, OEA opens the exact page."
+            )
         }
         kit.note(
             box,
@@ -3756,6 +3791,12 @@ open class OeaSystemToolsActivity : Activity() {
         Privilege.NOTIFICATIONS -> R.drawable.oic_notifications
         Privilege.CONTACTS -> R.drawable.oic_person
         Privilege.CAMERA -> R.drawable.oic_photo_library
+        // The cross-app rows use the "someone else's app" picture on purpose: they
+        // are not OEA's own permissions and must not look like them.
+        Privilege.OTHER_APP_ACCESSIBILITY -> R.drawable.oic_accessibility_new
+        Privilege.OTHER_APP_OVERLAY -> R.drawable.oic_layers
+        Privilege.OTHER_APP_PERMISSION -> R.drawable.oic_apps
+        Privilege.PRIVILEGED_WRITE -> R.drawable.oic_lock_open
     }
 
     private fun explainCapability(capability: Capability) {
@@ -3775,6 +3816,14 @@ open class OeaSystemToolsActivity : Activity() {
     /** One tap: OEA grants it, or opens exactly the page that can. */
     private fun requestPrivilege(privilege: Privilege, state: Grant) {
         when (privilege) {
+            // These are not OEA's own permissions, so there is no Android page for
+            // them here and no runtime dialog: the fix lives on the cross-app screen,
+            // which picks the app and the problem.
+            Privilege.OTHER_APP_ACCESSIBILITY, Privilege.OTHER_APP_OVERLAY,
+            Privilege.OTHER_APP_PERMISSION, Privilege.PRIVILEGED_WRITE -> {
+                startActivity(Intent(this, com.oea.launcher.privilege.OeaAuthorityActivity::class.java))
+                toast("OEA Authority › Fix another app's access.")
+            }
             Privilege.CONTACTS, Privilege.CAMERA, Privilege.NOTIFICATIONS -> {
                 val permission = when (privilege) {
                     Privilege.CONTACTS -> Manifest.permission.READ_CONTACTS

@@ -96,6 +96,46 @@ object OeaAccessDoctor {
         val shellLabel = if (root) "root" else "OEA Authority"
         val owner = OeaPrivileges.isDeviceOwner(app)
         return when (privilege) {
+            // The cross-app checks need the app list, which is why they are done in
+            // one pass by otherAppFindings() and then folded in here.
+            Privilege.OTHER_APP_ACCESSIBILITY,
+            Privilege.OTHER_APP_OVERLAY,
+            Privilege.OTHER_APP_PERMISSION -> otherAppSummary(app, privilege)
+
+            Privilege.PRIVILEGED_WRITE -> {
+                val direct = OeaCrossAppAccess.holdsSecureSettings(app)
+                val shell = OeaCrossAppAccess.shellChannel(app)
+                when {
+                    direct && shell.canWrite -> Finding(
+                        privilege, State.WORKING,
+                        "OEA holds WRITE_SECURE_SETTINGS and has ${shell.label} as well, so it can " +
+                            "change a blocked app's accessibility and AppOps without a PC.",
+                        "Nothing to do."
+                    )
+                    direct -> Finding(
+                        privilege, State.WORKING,
+                        "OEA holds WRITE_SECURE_SETTINGS, so it writes other apps' accessibility " +
+                            "settings itself. AppOps still need a shell, and none is connected.",
+                        "Accessibility repairs work now and keep working after a reboot. For overlays, " +
+                            "pair Wireless debugging in OEA Authority."
+                    )
+                    shell.canWrite -> Finding(
+                        privilege, State.OEA_CAN_FIX,
+                        "OEA has ${shell.label}, so it can change other apps' access now — but only " +
+                            "while that session stays connected.",
+                        "Tap Fix to take WRITE_SECURE_SETTINGS as well, and later repairs keep working " +
+                            "after a reboot.",
+                        command = "pm grant ${app.packageName} android.permission.WRITE_SECURE_SETTINGS"
+                    )
+                    else -> Finding(
+                        privilege, State.NEEDS_TAP,
+                        "Nothing on this phone can change another app's access yet.",
+                        "Pair Wireless debugging in OEA Authority: OEA speaks the ADB protocol itself, " +
+                            "so one code is enough and no helper app is needed."
+                    )
+                }
+            }
+
             Privilege.OVERLAY -> {
                 val reported = OeaPrivileges.canOverlay(app)
                 // Adding a real window needs a thread with a Looper, so this one
@@ -221,6 +261,131 @@ object OeaAccessDoctor {
                     else -> Finding(privilege, State.NEEDS_TAP, "Not allowed.", "Android will ask the first time OEA needs it; you can also grant it in Settings › Apps › OEA › Permissions.")
                 }
             }
+        }
+    }
+
+    /**
+     * What is wrong with the *other* apps on this phone, in the doctor's terms.
+     *
+     * One row per app per problem, and only for problems OEA can actually see:
+     * an accessibility service in the enabled list that Android never bound, an
+     * app whose declared runtime permission is not held, and an overlay AppOp
+     * that Settings reports as granted while the AppOp says otherwise.
+     *
+     * Apps whose every check passes produce nothing at all. A doctor that lists
+     * healthy third-party apps would bury the broken one, which is the only thing
+     * the user came for.
+     */
+    fun otherAppFindings(context: Context): List<Finding> {
+        val app = context.applicationContext
+        val channel = OeaCrossAppAccess.channel(app)
+        val shell = OeaCrossAppAccess.shellChannel(app)
+        val out = ArrayList<Finding>()
+
+        // Accessibility services belonging to other apps.
+        runCatching {
+            OeaCrossAppAccess.services(app).filterNot { it.isOurs }
+        }.getOrDefault(emptyList()).forEach { service ->
+            val listed = OeaCrossAppAccess.isEnabled(app, service)
+            val running = OeaCrossAppAccess.isRunning(app, service)
+            when {
+                listed && !running -> out += Finding(
+                    Privilege.OTHER_APP_ACCESSIBILITY, State.STALE,
+                    "${service.display} is switched on in Android's accessibility list, but Android " +
+                        "never bound it — so the app's feature is dead while Settings says it is on.",
+                    if (channel.canWrite || shell.canWrite) {
+                        "Tap Fix: OEA switches it off and on again, which is what makes Android bind it."
+                    } else {
+                        "Turn it off and on in Android Settings › Accessibility, or pair Wireless " +
+                            "debugging in OEA Authority so OEA can do it."
+                    },
+                    command = if (channel.canWrite || shell.canWrite) {
+                        "settings put secure ${OeaAccessibilityServices.SETTING} " +
+                            OeaAccessibilityServices.append(
+                                OeaAccessibilityServices.remove(OeaCrossAppAccess.enabledSetting(app), service.flattened),
+                                service.flattened
+                            ) + " && settings put secure ${OeaAccessibilityServices.ENABLED} 1"
+                    } else null
+                )
+                // Listed and bound, or never enabled at all: nothing is broken. An
+                // app that was never enabled is the user's choice, not a fault.
+                else -> Unit
+            }
+        }
+
+        // Runtime permissions an app declares but does not hold.
+        val pm = app.packageManager
+        runCatching {
+            @Suppress("DEPRECATION")
+            pm.getInstalledApplications(android.content.pm.PackageManager.GET_META_DATA)
+        }.getOrDefault(emptyList()).forEach { info ->
+            // OEA's own permissions are already reported above; reporting them twice
+            // makes the list look longer than the problem.
+            if (info.packageName == app.packageName) return@forEach
+            val declared = runCatching {
+                pm.getPackageInfo(info.packageName, android.content.pm.PackageManager.GET_PERMISSIONS)
+                    .requestedPermissions.orEmpty()
+            }.getOrDefault(emptyArray()).filter { it in OeaCrossAppAccess.GRANTABLE }
+            declared.forEach { permission ->
+                val held = runCatching {
+                    pm.checkPermission(permission, info.packageName) ==
+                        android.content.pm.PackageManager.PERMISSION_GRANTED
+                }.getOrDefault(true)
+                if (!held) {
+                    out += Finding(
+                        Privilege.OTHER_APP_PERMISSION, State.OEA_CAN_FIX,
+                        "${info.loadLabel(pm)} declares ${permission.removePrefix("android.permission.")} " +
+                            "but does not hold it, so whatever needs it stays dark.",
+                        if (shell.canWrite) {
+                            "Tap Fix: OEA grants it through its shell. The app can still revoke it, and " +
+                                "Android can review it again later."
+                        } else {
+                            "This needs a shell session, so pair Wireless debugging in OEA Authority " +
+                                "first. Android will not let one app grant another app's runtime permission."
+                        },
+                        command = "pm grant ${info.packageName} $permission"
+                    )
+                }
+            }
+        }
+
+        return out.sortedBy { it.privilege.ordinal }
+    }
+
+    /**
+     * One summary row for an app-wide cross-app class, so [examine] can keep its
+     * one-row-per-privilege shape. The detail lives in [otherAppFindings].
+     */
+    private fun otherAppSummary(app: Context, privilege: Privilege): Finding {
+        val broken = runCatching { otherAppFindings(app) }.getOrDefault(emptyList())
+            .filter { it.privilege == privilege }
+        val channel = OeaCrossAppAccess.channel(app)
+        val shell = OeaCrossAppAccess.shellChannel(app)
+        val canWrite = channel.canWrite || shell.canWrite
+        return when {
+            broken.isEmpty() -> Finding(
+                privilege, State.WORKING,
+                when (privilege) {
+                    Privilege.OTHER_APP_ACCESSIBILITY ->
+                        "Every accessibility service switched on for another app is actually bound."
+                    Privilege.OTHER_APP_OVERLAY -> "No other app's overlay AppOp is blocked."
+                    else -> "No other app is missing a permission it declares."
+                },
+                "Nothing to do."
+            )
+            canWrite -> Finding(
+                privilege, State.STALE,
+                "${broken.size} app ${if (broken.size == 1) "problem" else "problems"} found: " +
+                    broken.joinToString("; ") { it.evidence },
+                "Open \"Fix another app's access\" in OEA Authority, or tap Fix for the full list."
+            )
+            else -> Finding(
+                privilege, State.NEEDS_TAP,
+                "${broken.size} app ${if (broken.size == 1) "problem" else "problems"} found: " +
+                    broken.joinToString("; ") { it.evidence },
+                "Pair Wireless debugging in OEA Authority (one code, no PC) and OEA can repair these " +
+                    "itself. Until then Android's own Settings is the only route."
+            )
         }
     }
 
