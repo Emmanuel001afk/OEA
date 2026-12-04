@@ -274,6 +274,119 @@ internal object OeaStorage {
         DocumentsContract.renameDocument(context.contentResolver, uri, name) != null
     }.getOrDefault(false)
 
+    /**
+     * Creates a folder inside [parent], returning its URI, or null.
+     *
+     * The MIME type is what tells a provider to make a directory: there is no
+     * "createFolder" call, only `createDocument` with the directory type. A
+     * provider that refuses (many cloud providers do) returns null rather than
+     * throwing, so the caller can say which provider said no instead of the app
+     * dying on a tap.
+     */
+    fun createFolder(context: Context, parent: Uri, name: String): Uri? = runCatching {
+        val clean = safeName(name) ?: return@runCatching null
+        DocumentsContract.createDocument(
+            context.contentResolver,
+            parent,
+            DocumentsContract.Document.MIME_TYPE_DIR,
+            clean
+        )
+    }.getOrNull()
+
+    /**
+     * Copies [source] into [targetFolder], returning the new document or null.
+     *
+     * The copy is done by streaming: `DocumentsContract.copyDocument` exists but is
+     * unsupported on enough providers (and on enough Android versions) that relying
+     * on it means a copy button that does nothing on half of phones. Reading and
+     * writing through the resolver works everywhere a folder can be listed, which
+     * is the same set of providers this browser can browse at all.
+     *
+     * [onProgress] receives bytes written so far, and is called from the caller's
+     * thread — the caller is expected to be on a worker already.
+     */
+    fun copy(
+        context: Context,
+        source: Uri,
+        targetFolder: Uri,
+        onProgress: ((Long) -> Unit)? = null
+    ): Uri? = runCatching {
+        val resolver = context.contentResolver
+        val name = documentName(context, source) ?: return@runCatching null
+        val mime = resolver.getType(source) ?: "application/octet-stream"
+        val created = DocumentsContract.createDocument(resolver, targetFolder, mime, name)
+            ?: return@runCatching null
+        transfer(resolver, source, created, onProgress) ?: return@runCatching null
+        created
+    }.getOrNull()
+
+    /**
+     * Moves [source] into [targetFolder], returning the new document or null.
+     *
+     * Tried as `DocumentsContract.moveDocument` first, because a provider that
+     * supports it moves without touching the bytes — which is what makes moving a
+     * 3 GB video instant. When the provider refuses, this falls back to copy and
+     * delete, and only reports success if the copy finished.
+     */
+    fun move(context: Context, source: Uri, targetFolder: Uri): Uri? {
+        val direct = runCatching {
+            DocumentsContract.moveDocument(
+                context.contentResolver,
+                source,
+                parentOf(context, targetFolder, targetFolder) ?: targetFolder,
+                targetFolder
+            )
+        }.getOrNull()
+        if (direct != null) return direct
+        val copied = copy(context, source, targetFolder) ?: return null
+        return if (delete(context, source)) copied else null
+    }
+
+    /** Streams [from] into [to], returning the byte count, or null on any failure. */
+    private fun transfer(
+        resolver: android.content.ContentResolver,
+        from: Uri,
+        to: Uri,
+        onProgress: ((Long) -> Unit)?
+    ): Long? = runCatching {
+        val input = resolver.openInputStream(from) ?: return@runCatching null
+        val output = resolver.openOutputStream(to) ?: run { input.close(); return@runCatching null }
+        input.use { source ->
+            output.use { sink ->
+                val buffer = ByteArray(64 * 1024)
+                var total = 0L
+                while (true) {
+                    if (Thread.currentThread().isInterrupted) throw java.io.InterruptedIOException("Cancelled")
+                    val read = source.read(buffer)
+                    if (read < 0) break
+                    sink.write(buffer, 0, read)
+                    total += read
+                    // Report at most every quarter megabyte: a progress callback per
+                    // 64 KB chunk on a big file is a UI-thread flood, not progress.
+                    if (total % (256 * 1024) < 64 * 1024) onProgress?.invoke(total)
+                }
+                sink.flush()
+                total
+            }
+        }
+    }.getOrNull()
+
+    /**
+     * A name a provider will accept, or null when there is nothing usable.
+     *
+     * Path separators and the NUL byte are the two things that turn a rename into a
+     * path traversal or a truncated name, and a name of dots is `.` or `..`, which
+     * is neither a file nor a folder. Everything else is the user's business.
+     */
+    fun safeName(raw: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        if (trimmed.any { it == '/' || it == '\\' || it == '\u0000' }) return null
+        if (trimmed.all { it == '.' }) return null
+        if (trimmed.length > 255) return null
+        return trimmed
+    }
+
     /** True when the tree has been granted read access right now. */
     fun hasAccess(context: Context, root: Root): Boolean = runCatching {
         val uri = root.toUri() ?: return false
