@@ -1088,6 +1088,8 @@ jobs:
           SSA=oea/src/main/java/com/oea/launcher/security/OeaSecurityScanActivity.kt
           SUB=oea/src/main/java/com/oea/launcher/miniapps/OeaSubtitles.kt
           SUT=oea/src/test/java/com/oea/launcher/miniapps/OeaSubtitlesTest.kt
+          STO=oea/src/main/java/com/oea/launcher/miniapps/OeaStorage.kt
+          SNT=oea/src/test/java/com/oea/launcher/miniapps/OeaStorageNameTest.kt
           PDT=oea/src/test/java/com/oea/launcher/miniapps/OeaPdfTest.kt
           APF=oea/src/main/java/com/oea/launcher/miniapps/OeaApk.kt
           APS=oea/src/main/java/com/oea/launcher/miniapps/OeaApkScreen.kt
@@ -1118,6 +1120,18 @@ jobs:
           grep -Fq 'SIG_EOCD64 = 0x06064B50L' "$ZIP"
           grep -Fq 'Inflater(true)' "$ZIP"
           grep -Fq 'fun safeRelativePath(' "$ZIP"
+          # The browser can change things, not just look at them: a folder made, a
+          # file copied or moved, and a destination that cannot escape the grant.
+          grep -Fq 'fun createFolder(' "$STO"
+          grep -Fq 'fun copy(' "$STO"
+          grep -Fq 'fun move(' "$STO"
+          grep -Fq 'fun safeName(' "$STO"
+          grep -Fq 'newFolderHere()' "$CFI"
+          grep -Fq 'copyTo(' "$CFI"
+          grep -Fq 'aNameThatClimbsOutIsRefused' "$SNT"
+          # The antivirus must not gate on an imported list.
+          grep -Fq 'ruleCount()' "$AMW"
+          ! grep -Fq 'No signature list imported yet' "$SSA"
           grep -Fq 'fun extract(' "$ZIP"
           grep -Fq 'fun read(' "$ZIP"
           # The size ceiling is gone from the streaming path and lives only on the
@@ -1324,7 +1338,7 @@ jobs:
       - name: Threat engine tests
         run: |
           set -o pipefail
-          if ! ./gradlew :oea:testDebugUnitTest --tests 'com.oea.launcher.security.OeaThreatEngineTest' --tests 'com.oea.launcher.security.OeaMalwareEngineTest' --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle-threat.log"; then
+          if ! ./gradlew :oea:testDebugUnitTest --tests 'com.oea.launcher.security.OeaThreatEngineTest' --tests 'com.oea.launcher.security.OeaMalwareEngineTest' --tests 'com.oea.launcher.miniapps.OeaStorageNameTest' --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle-threat.log"; then
             { grep -E '^e: |FAILED|AssertionError|Exception:|What went wrong' "$RUNNER_TEMP/gradle-threat.log" || true; } | head -60 | while IFS= read -r line; do
               printf '::error::%s\n' "${line//%/%25}"
             done

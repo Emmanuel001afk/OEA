@@ -93,27 +93,21 @@ class OeaSecurityScanActivity : Activity() {
         val imported = prefs.getLong("imported", 0L)
         val monitorOn = prefs.getBoolean("monitor", false)
 
-        if (count == 0) {
-            kit.banner(
-                content,
-                R.drawable.oic_shield,
-                "No hash list imported",
-                "That only affects hash matching, which needs a list somebody else wrote. The " +
-                    "code scan below needs nothing: it reads an app's permissions and its DEX " +
-                    "and reports what they can do. Import a plain-text SHA-256 list to add " +
-                    "exact-file matching on top.",
-                OeaKit.Tone.INFO,
-                "Import list"
-            ) { pick(DATABASE_REQUEST) }
-        }
+        // No banner nagging for a list. The code scan is complete on its own; a list
+        // is an optional extra that answers a different question, and treating it as
+        // required was the thing that made this screen look unfinished.
+
 
         val stats = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        // The first tile is the engine that needs nothing. Putting the imported
+        // count first made the screen read as "useless until you find a list",
+        // which was never true of the code scan and is now not true of the screen.
         stats.addView(
-            kit.statTile("Signatures", if (count == 0) "EICAR" else count.toString(), if (count > 0) palette.success else palette.text),
+            kit.statTile("Code rules", OeaMalwareEngine.ruleCount().toString(), palette.success),
             LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = kit.dp(8) }
         )
         stats.addView(
-            kit.statTile("Install watch", if (monitorOn) "Active" else "Off", if (monitorOn) palette.accent else palette.textSecondary),
+            kit.statTile("Hash list", if (count == 0) "None" else count.toString(), if (count > 0) palette.accent else palette.textSecondary),
             LinearLayout.LayoutParams(0, -2, 1f)
         )
         content.addView(stats, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = kit.dp(10) })
@@ -170,7 +164,7 @@ class OeaSecurityScanActivity : Activity() {
             protectGroup,
             R.drawable.oic_shield,
             "Check new & updated apps",
-            "Runs a delayed hash check after package installs (needs notifications & signatures)",
+            "Reads each new install's code after Android installs it; needs notifications for alerts",
             monitorOn
         ) { checked ->
             prefs.edit().putBoolean("monitor", checked).apply()
@@ -182,19 +176,22 @@ class OeaSecurityScanActivity : Activity() {
             if (checked) {
                 showReport(
                     "Install checks enabled",
-                    "Checks run after install when Android schedules them. Alerts require notification permission and an imported signature list; this is not real-time or pre-install protection."
+                    "OEA's own rules run after install when Android schedules them, so a new " +
+                        "app is read even with no hash list imported and no network. Alerts " +
+                        "need notification permission. This is not real-time or pre-install " +
+                        "protection: the app is checked after Android has installed it."
                 )
             } else {
                 render()
             }
         }
 
-        kit.sectionTitle(content, "Signature database")
+        kit.sectionTitle(content, "Optional: hash list")
         val dbGroup = kit.group(content)
         val importedSub = if (count > 0 && imported > 0L) {
             "Imported " + DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(imported))
         } else {
-            "Select a plain-text SHA-256 hash list (max 20 MB)"
+            "Optional. Matches exact files somebody has already named (max 20 MB)"
         }
         kit.row(dbGroup, R.drawable.oic_add, "Import SHA-256 signature list", importedSub, chevron = true) {
             pick(DATABASE_REQUEST)

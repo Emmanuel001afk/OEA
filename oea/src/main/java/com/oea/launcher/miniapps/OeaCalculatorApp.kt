@@ -899,29 +899,6 @@ object OeaCalculatorApp {
     }
 
     /**
-     * A plot of `y = f(x)`, or `x = f(y)` with the axis swapped.
-     *
-     * What was wrong with the first two versions, and why this is a rewrite again:
-     *
-     * 1. the curve was evaluated in degrees, so the default `sin(x)` — a dozen degrees
-     *    across the whole screen — was a nearly flat line, not a wave;
-     * 2. the grid started at the view's corner while the curve was drawn from the
-     *    centre, so a gridline was never where it claimed to be;
-     * 3. only the x axis was labelled. The y axis had lines with no numbers, so you
-     *    could see a curve cross "somewhere up there" and could not say where — the
-     *    grid was decoration on one side and information on the other;
-     * 4. the grid step was a fixed pixel distance labelled with rounded world values,
-     *    so at high zoom the labels repeated ("1 1 1") and at low zoom they skipped;
-     * 5. `tan(x)` was drawn as one line with vertical walls through every pole,
-     *    because the renderer had no notion of a discontinuity;
-     * 6. once panned away from the origin there was no way back except pinching until
-     *    something lined up.
-     *
-     * All six are addressed here: both axes are labelled from one nice-number step,
-     * the curve is sampled through [OeaCalcEngine.plot] so poles break the path, and
-     * [originOnScreen] answers "is the origin even visible" for the caller's button.
-     */
-    /**
      * The camera in front of [OeaFractalEngine]: pinch to zoom, drag to move, and a
      * bitmap that fills in from the top as each row of the image is finished.
      *
@@ -1275,6 +1252,29 @@ object OeaCalculatorApp {
         }
     }
 
+    /**
+     * A plot of `y = f(x)`, or `x = f(y)` with the axis swapped.
+     *
+     * What was wrong with the first two versions, and why this is a rewrite again:
+     *
+     * 1. the curve was evaluated in degrees, so the default `sin(x)` — a dozen degrees
+     *    across the whole screen — was a nearly flat line, not a wave;
+     * 2. the grid started at the view's corner while the curve was drawn from the
+     *    centre, so a gridline was never where it claimed to be;
+     * 3. only the x axis was labelled. The y axis had lines with no numbers, so you
+     *    could see a curve cross "somewhere up there" and could not say where — the
+     *    grid was decoration on one side and information on the other;
+     * 4. the grid step was a fixed pixel distance labelled with rounded world values,
+     *    so at high zoom the labels repeated ("1 1 1") and at low zoom they skipped;
+     * 5. `tan(x)` was drawn as one line with vertical walls through every pole,
+     *    because the renderer had no notion of a discontinuity;
+     * 6. once panned away from the origin there was no way back except pinching until
+     *    something lined up.
+     *
+     * All six are addressed here: both axes are labelled from one nice-number step,
+     * the curve is sampled through [OeaCalcEngine.plot] so poles break the path, and
+     * [originOnScreen] answers "is the origin even visible" for the caller's button.
+     */
     private class GraphView(ctx: Context, private val palette: OeaPalette) : View(ctx) {
         private var function: String = "sin(x)"
 

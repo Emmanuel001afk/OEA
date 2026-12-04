@@ -108,6 +108,26 @@ internal class ConsoleFiles(
             }
             kit.row(
                 group,
+                R.drawable.oic_file_copy,
+                "Copy to…",
+                if (entry.isDirectory) "Duplicate this folder inside another folder" else "Put a copy in another folder",
+                chevron = true
+            ) {
+                dialog.dismiss()
+                copyTo(entry, move = false)
+            }
+            kit.row(
+                group,
+                R.drawable.oic_drive_file_move,
+                "Move to…",
+                "The original leaves its folder",
+                chevron = true
+            ) {
+                dialog.dismiss()
+                copyTo(entry, move = true)
+            }
+            kit.row(
+                group,
                 R.drawable.oic_delete,
                 "Delete",
                 "Removed by Android's provider; OEA cannot undo it",
@@ -398,11 +418,124 @@ internal class ConsoleFiles(
         if (rows.isNotEmpty()) {
             kit.sectionTitle(list, "Folder actions")
             val actions = kit.group(list)
+            kit.row(actions, R.drawable.oic_create_new_folder, "New folder here", "Created inside this folder", chevron = true) {
+                newFolderHere()
+            }
             kit.row(actions, R.drawable.oic_folder, "Add another folder", "Grant a different tree", chevron = true) { pickTree() }
             kit.row(actions, R.drawable.oic_history, "Back to your folders", "All granted trees", chevron = true) {
                 root = null
                 folder = null
                 attach()
+            }
+        }
+    }
+
+    // ------------------------------------------------------------- changing things
+
+    /**
+     * Makes a folder in the one on screen.
+     *
+     * The name is checked before it reaches the provider, because the failures a
+     * provider reports for a bad name are inconsistent: some throw, some return
+     * null, some silently make a file called `..`. Refusing here means one clear
+     * message instead of three different silent outcomes.
+     */
+    private fun newFolderHere() {
+        val parent = folder ?: return
+        var typed = "New folder"
+        val sheet = kit.sheet("New folder", "It is created inside ${root?.label ?: "this folder"}.") { panel, dialog ->
+            val field = kit.field("Folder name", typed)
+            field.addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(t: CharSequence?, a: Int, b: Int, c: Int) = Unit
+                override fun onTextChanged(t: CharSequence?, a: Int, b: Int, c: Int) = Unit
+                override fun afterTextChanged(t: android.text.Editable?) { typed = t?.toString().orEmpty() }
+            })
+            panel.addView(field, LinearLayout.LayoutParams(-1, -2))
+            panel.addView(
+                kit.primaryButton("Create", R.drawable.oic_create_new_folder) {
+                    val name = OeaStorage.safeName(typed)
+                    if (name == null) {
+                        toast("That name will not work: a folder name cannot be blank, contain / or \\, or be only dots.")
+                        return@primaryButton
+                    }
+                    dialog.dismiss()
+                    status.text = "Creating \"$name\"…"
+                    worker.execute {
+                        val made = OeaStorage.createFolder(host, parent, name)
+                        host.runOnUiThread {
+                            if (made == null) {
+                                toast("Android's provider would not create a folder here.")
+                                status.text = ""
+                            } else {
+                                toast("Created \"$name\"")
+                                showFolder()
+                            }
+                        }
+                    }
+                },
+                LinearLayout.LayoutParams(-1, kit.dp(46)).apply { topMargin = kit.dp(10) }
+            )
+        }
+    }
+
+    /**
+     * Copies or moves [entry] into a folder the user picks.
+     *
+     * The picker is the folder currently open plus everything inside it, because a
+     * destination is almost always somewhere you can see. Picking a subfolder of
+     * the entry being moved is refused: a provider that allowed it would still be
+     * asked to move a folder inside itself, and the result is a lost subtree.
+     */
+    private fun copyTo(entry: OeaStorage.Entry, move: Boolean) {
+        val tree = root?.toUri() ?: return
+        val here = folder ?: return
+        val title = if (move) "Move \"${entry.name}\" to" else "Copy \"${entry.name}\" to"
+        kit.sheet(title, "The folders below are the one you are in and the ones inside it.") { panel, dialog ->
+            val group = kit.group(panel)
+            kit.row(group, R.drawable.oic_folder, root?.label ?: "Here", "The folder you are in", chevron = true) {
+                dialog.dismiss()
+                transferTo(entry, here, move)
+            }
+            // One level of the current folder is offered directly; deeper nests are
+            // reached by opening them and trying again, which keeps this list short
+            // and honest about what it is showing.
+            val subfolders = rows.filter { it.isDirectory }.take(20)
+            if (subfolders.isEmpty()) {
+                kit.note(panel, "There are no folders inside this one. Open a folder first to move into it.")
+            }
+            subfolders.forEach { sub ->
+                kit.row(group, R.drawable.oic_folder, sub.name, "Inside this folder", chevron = true) {
+                    dialog.dismiss()
+                    if (sub.documentId == entry.documentId) {
+                        toast("A folder cannot be ${if (move) "moved" else "copied"} into itself.")
+                    } else {
+                        transferTo(entry, sub.uri, move)
+                    }
+                }
+            }
+        }
+    }
+
+    /** Runs the copy or move on the worker and reports what the provider actually did. */
+    private fun transferTo(entry: OeaStorage.Entry, destination: Uri, move: Boolean) {
+        status.text = if (move) "Moving \"${entry.name}\"…" else "Copying \"${entry.name}\"…"
+        worker.execute {
+            val done = if (move) {
+                OeaStorage.move(host, entry.uri, destination)
+            } else {
+                OeaStorage.copy(host, entry.uri, destination)
+            }
+            host.runOnUiThread {
+                status.text = ""
+                if (done == null) {
+                    // A provider that refused says nothing useful, so the message
+                    // names the action and leaves the reason to the next attempt
+                    // rather than inventing one.
+                    toast("Android's provider would not ${if (move) "move" else "copy"} this. Nothing was changed.")
+                } else {
+                    toast(if (move) "Moved \"${entry.name}\"" else "Copied \"${entry.name}\"")
+                }
+                showFolder()
             }
         }
     }
