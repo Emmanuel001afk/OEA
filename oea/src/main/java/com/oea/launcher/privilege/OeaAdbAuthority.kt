@@ -279,6 +279,12 @@ object OeaAdbAuthority {
      */
     private fun validServiceList(value: String): Boolean {
         if (value.length > 8_192) return false
+        // The empty value must be written as a quoted empty string, because
+        // `settings put secure <key>` with nothing after it is a usage error rather
+        // than a write — so the caller sends `''`. Accept exactly that one quoted
+        // form and nothing else: quotes are allowed in this position only, which
+        // keeps the metacharacter bar for every real component list.
+        if (value == "''") return true
         if (value.isEmpty()) return true
         if (!value.matches(Regex("[A-Za-z0-9_./:+-]+"))) return false
         return value.split(':').all { entry ->

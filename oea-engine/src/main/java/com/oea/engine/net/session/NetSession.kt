@@ -340,16 +340,6 @@ class NetSession private constructor(
     /** Refreshes [lanInfo] (e.g. after the hotspot was switched on). */
     fun refreshLanAddresses() = startLan { _, _ -> }
 
-    /**
-     * Host: the lobby's own screen is drawn from [players], [status] and the
-     * match settings, all of which the host changes itself. Nothing pushed a
-     * listener update for those, so a host sheet built once never moved.
-     *
-     * Callers that mutate host-visible state and do not route through
-     * [rebuildAndBroadcast] (which is session-thread only) use this to repaint.
-     */
-    fun notifyLobbyChanged() = notifyUpdate()
-
     /** Host: creates a new online invite (one per remote player). */
     fun createOnlineInvite(): OnlineInvite {
         check(isHost)

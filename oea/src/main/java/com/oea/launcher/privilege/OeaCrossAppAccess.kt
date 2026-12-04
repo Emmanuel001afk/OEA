@@ -118,6 +118,11 @@ internal object OeaCrossAppAccess {
         Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
     }.getOrNull().orEmpty()
 
+    /** The raw `accessibility_enabled` value, or null when it has never been set. */
+    fun enabledFlag(context: Context): String? = runCatching {
+        Settings.Secure.getString(context.contentResolver, Settings.Secure.ACCESSIBILITY_ENABLED)
+    }.getOrNull()
+
     /** True when [service] is in the enabled list, in either spelling. */
     fun isEnabled(context: Context, service: OeaAccessibilityServices.Service): Boolean =
         OeaAccessibilityServices.contains(enabledSetting(context), service.flattened)
@@ -236,17 +241,26 @@ internal object OeaCrossAppAccess {
             )
         }
 
+        val changed = if (enable) {
+            OeaAccessibilityServices.appendChanged(current, service.flattened)
+        } else {
+            OeaAccessibilityServices.contains(current, service.flattened)
+        }
         val updated = if (enable) {
             OeaAccessibilityServices.append(current, service.flattened)
         } else {
             OeaAccessibilityServices.remove(current, service.flattened)
         }
-        // Enabling needs both writes; disabling only needs the list, and leaving
-        // accessibility_enabled at 1 with an empty list is what Settings itself does.
-        val command = if (enable) {
-            OeaAccessibilityServices.enableCommand(updated)
-        } else {
-            OeaAccessibilityServices.disableCommand(updated)
+        // Enabling needs both writes *when the flag is not already on*: writing the
+        // list alone does nothing if accessibility is switched off, and re-writing
+        // the flag when it is already on re-binds every service on some builds. This
+        // was also the no-op case — appending an already-listed service left the
+        // list identical, so a phone whose master switch was off stayed off while
+        // OEA reported the service enabled.
+        val writeFlag = enable && OeaAccessibilityServices.shouldSetEnabledFlag(enabledFlag(context), changed)
+        val command = when {
+            writeFlag -> OeaAccessibilityServices.enableCommand(updated)
+            else -> OeaAccessibilityServices.disableCommand(updated)
         }
 
         // The direct path: OEA holds WRITE_SECURE_SETTINGS, so it writes both keys
@@ -254,15 +268,18 @@ internal object OeaCrossAppAccess {
         // is actually held — otherwise `null` and the shell channel handles it.
         if (holdsSecureSettings(context)) {
             val wroteList = writeSecure(context, OeaAccessibilityServices.SETTING, updated)
-            val wroteFlag = if (enable) writeSecure(context, OeaAccessibilityServices.ENABLED, "1") else true
+            val wroteFlag = if (writeFlag) writeSecure(context, OeaAccessibilityServices.ENABLED, "1") else true
             if (wroteList != null && wroteFlag != null) {
                 val listed = OeaAccessibilityServices.contains(enabledSetting(context), service.flattened)
                 if (wroteList && wroteFlag && listed == enable) {
                     return Outcome(
                         true, Channel.SELF_WRITE,
                         if (enable) {
-                            "OEA wrote the enabled-services list and switched accessibility on. " +
-                                "Read back: " + (if (isRunning(context, service)) "bound and running." else "listed, though Android has not bound it yet.")
+                            "OEA wrote the enabled-services list" +
+                                (if (writeFlag) " and switched accessibility on." else " — accessibility was already on.") +
+                                " Read back: " +
+                                (if (isRunning(context, service)) "bound and running."
+                                 else "listed, though Android has not bound it yet.")
                         } else {
                             "OEA removed this service from the enabled list. Read back: it is gone, " +
                                 "and every other service is still listed."
