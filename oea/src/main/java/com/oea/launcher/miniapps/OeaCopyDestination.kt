@@ -42,6 +42,7 @@ internal class OeaCopyDestination(
 
     private companion object {
         const val PAGE = 20
+        val main = android.os.Handler(android.os.Looper.getMainLooper())
     }
 
     private var cursor: Uri = start
@@ -140,10 +141,11 @@ internal class OeaCopyDestination(
         kit.note(body, "Reading…")
         Thread {
             val listing = list(target)
-            kit.context.runOnUiThread {
+            // The kit holds a Context, not an Activity, so the posting is explicit.
+            main.post {
                 // The user may have pressed up while this was reading; a listing for a
                 // folder we have left would otherwise replace the one on screen.
-                if (cursor != target) return@runOnUiThread
+                if (cursor != target) return@post
                 if (listing == null) {
                     body.removeAllViews()
                     kit.note(
@@ -151,7 +153,7 @@ internal class OeaCopyDestination(
                         "Android did not let OEA read this folder. It may be read-only, or the " +
                             "grant may have been taken away."
                     )
-                    return@runOnUiThread
+                    return@post
                 }
                 rows = listing
                 render(body, dialog)

@@ -145,7 +145,7 @@ internal object OeaCalcEngine {
         // The parser indexes the text itself, so the separators must survive the strip
         // that [normalise] would otherwise do; each is removed by the parser in turn.
         val text = normalise(raw)
-            .replace(" ", ProgrammerParser.SEP)
+            .replace(" ", ProgrammerParser.SEP.toString())
             .uppercase()
         if (text.isBlank()) return null
         val parser = ProgrammerParser(text.trimEnd('+', '-', '*', '/', '&', '|', '^', ProgrammerParser.SEP))
@@ -754,7 +754,7 @@ internal object OeaCalcEngine {
                 "ln" -> if (argument <= 0.0) null else ln(argument)
                 "exp" -> exp(argument)
                 // `10^(x)` is written on the keypad as a power, not as a function.
-                "pow10" -> pow(10.0, argument)
+                "pow10" -> 10.0.pow(argument)
                 "sqrt", "√" -> if (argument < 0.0) null else sqrt(argument)
                 "cbrt", "∛" -> cbrt(argument)
                 "sqr" -> argument * argument
