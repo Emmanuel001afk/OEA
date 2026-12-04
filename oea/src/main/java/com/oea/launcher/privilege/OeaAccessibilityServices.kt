@@ -102,26 +102,55 @@ internal object OeaAccessibilityServices {
     fun sameComponent(a: String, b: String): Boolean = normalise(a) == normalise(b)
 
     /**
+     * Every entry as written, including ones [isWellFormed] would reject.
+     *
+     * This is what gets written back. [parse] is the strict view used for comparing
+     * and for display; using it to rebuild the value would delete any entry it did
+     * not recognise — and an unrecognised entry is another app's accessibility
+     * service, silently switched off by a repair that was only asked to add one.
+     * Only genuinely empty pieces are dropped, since those are the artefact of a
+     * trailing separator rather than a service.
+     */
+    fun entries(current: String?): List<String> {
+        if (current.isNullOrBlank()) return emptyList()
+        return current.split(SEPARATOR).map { it.trim() }.filter { it.isNotEmpty() }
+    }
+
+    /**
      * Adds [service] to [current] without disturbing anything already there.
      *
-     * The order is preserved and the existing entries are written back exactly as
-     * they were read — not re-normalised — because the accessibility framework
-     * stores what the user's Settings wrote, and rewriting everyone else's entries
-     * in a different spelling is a change nobody asked for.
+     * The order is preserved and unrecognised entries are written back verbatim,
+     * because the accessibility framework stores what the user's Settings wrote and
+     * rewriting someone else's entry — or dropping it — is a change nobody asked for.
      */
     fun append(current: String?, add: String): String {
-        val existing = parse(current)
+        val existing = entries(current)
         if (existing.any { sameComponent(it, add) }) {
             return existing.joinToString(SEPARATOR)
         }
         return (existing + add).joinToString(SEPARATOR)
     }
 
-    /** Removes [service] from [current], keeping every other entry. */
+    /** True when [append] would actually add something. */
+    fun appendChanged(current: String?, add: String): Boolean =
+        entries(current).none { sameComponent(it, add) }
+
+    /** Removes [service] from [current], keeping every other entry verbatim. */
     fun remove(current: String?, remove: String): String {
-        val existing = parse(current)
+        val existing = entries(current)
         return existing.filterNot { sameComponent(it, remove) }.joinToString(SEPARATOR)
     }
+
+    /**
+     * True when the `accessibility_enabled` flag should be written.
+     *
+     * Appending is how a service is switched on, so the flag must be written with
+     * it — but only when it would do something. Re-writing `1` while it is already
+     * `1` re-binds every enabled service on some builds, which drops the live
+     * service the user is relying on.
+     */
+    fun shouldSetEnabledFlag(currentFlag: String?, changed: Boolean): Boolean =
+        currentFlag?.trim() != "1" || changed
 
     /** True when [service] is already in [current], in either spelling. */
     fun contains(current: String?, service: String): Boolean =
@@ -135,11 +164,22 @@ internal object OeaAccessibilityServices {
      * They are sent as one command so a failure cannot half-apply them.
      */
     fun enableCommand(flattenedList: String): String =
-        "settings put secure $SETTING $flattenedList && settings put secure $ENABLED 1"
+        "settings put secure $SETTING ${quote(flattenedList)} && settings put secure $ENABLED 1"
 
-    /** The shell command that is safe to run when the list ends up empty. */
+    /**
+     * The shell command for a list that may be empty.
+     *
+     * `settings put secure <key> <value>` splits its arguments on whitespace, so an
+     * empty list becomes `settings put secure <key>` — a usage error, not a write.
+     * Disabling the last enabled service produces exactly that, and the service
+     * stayed on while the caller was told it had been removed. Quoting the empty
+     * value makes it a real empty string, which is what Android's own Settings writes.
+     */
     fun disableCommand(flattenedList: String): String =
-        "settings put secure $SETTING $flattenedList"
+        "settings put secure $SETTING " + quote(flattenedList)
+
+    /** A shell-safe value: quoted only when it would otherwise become no argument. */
+    fun quote(value: String): String = if (value.isEmpty()) "''" else value
 
     private val PACKAGE = Regex("[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z0-9_]+)+")
     private val CLASS = Regex("[A-Za-z][A-Za-z0-9_]*(?:[.$][A-Za-z0-9_$]+)*")
