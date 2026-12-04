@@ -233,6 +233,9 @@ class OeaAuthorityActivity : Activity() {
         kit.row(diagGroup, R.drawable.oic_tune, "Permission diagnostics & repair", "Inspect each permission and open its repair step") {
             reviewPermissionRepairs()
         }
+        kit.row(diagGroup, R.drawable.oic_lock_open, "Fix another app's access", "Switch on a blocked app's accessibility service, or un-block its overlays") {
+            openCrossAppAccess()
+        }
         forgetButton = kit.row(diagGroup, R.drawable.oic_delete, "Forget saved endpoint", "Clears OEA's saved host & port", value = "Clear") {
             kit.confirm("Forget saved endpoint?", "Clears OEA's stored endpoint. To revoke Android trust, open Wireless debugging › Paired devices.", "Forget", destructive = true) {
                 OeaAdbAuthority.forget(this@OeaAuthorityActivity)
@@ -376,6 +379,324 @@ class OeaAuthorityActivity : Activity() {
         }
     }
 
+    /**
+     * Cross-app access: another app's accessibility service, overlays and blocked
+     * runtime permissions, changed from here rather than from Android Settings.
+     *
+     * The screen is built around one honest question — *which authority is doing
+     * this* — because the same button is a real repair on a phone with the bridge
+     * paired and a dead end on a phone without it. Every row states the channel,
+     * every result is read back, and where no channel exists the row opens the exact
+     * Settings page instead of failing silently.
+     */
+    private fun openCrossAppAccess() {
+        // Two different questions, because the answer genuinely differs: a Settings write
+        // can go through OEA's own permission, an AppOp or foreign `pm grant` cannot.
+        val settingsChannel = OeaCrossAppAccess.channel(this)
+        val shellChannel = OeaCrossAppAccess.shellChannel(this)
+        val services = OeaCrossAppAccess.services(this)
+        val foreign = services.filterNot { it.isOurs }
+
+        val shell = kit.appShell(
+            title = "Fix another app's access",
+            subtitle = if (shellChannel.canWrite || settingsChannel.canWrite) {
+                "Via ${if (settingsChannel.canWrite) settingsChannel.label else shellChannel.label}"
+            } else {
+                "No shell channel yet"
+            },
+            onBack = { finish() }
+        )
+        setContentView(shell.root)
+        val root = shell.body
+
+        // What can actually be done, stated before any button is pressed.
+        val statusCard = kit.card(paddingDp = 16)
+        statusCard.addView(kit.text(
+            if (settingsChannel.canWrite) "Accessibility: ${settingsChannel.label}"
+            else "Accessibility: none available",
+            16.5f, palette.text, OeaType.medium
+        ))
+        statusCard.addView(kit.text(settingsChannel.detail, 13.5f, palette.textSecondary).apply {
+            setPadding(0, kit.dp(6), 0, 0)
+            setLineSpacing(kit.dpf(2f), 1f)
+        })
+        // The AppOp and pm-grant rows need a shell whatever else is held, so the card
+        // says so rather than letting those rows fail with a misleading message.
+        statusCard.addView(kit.text(
+            if (shellChannel.canWrite) {
+                "\nOverlays and app permissions: ${shellChannel.label}."
+            } else {
+                "\nOverlays and app permissions need a shell session, and none is connected. " +
+                    "Those rows will open Android's own screen instead."
+            },
+            13.5f,
+            if (shellChannel.canWrite) palette.textSecondary else palette.danger
+        ).apply { setLineSpacing(kit.dpf(1.5f), 1f) })
+        if (!OeaCrossAppAccess.holdsSecureSettings(this) && OeaAdbAuthority.isSessionReady()) {
+            // One-time, and it makes every later write independent of the ADB session:
+            // with the permission held, OEA writes Settings directly and the repair keeps
+            // working after a reboot or a dropped Wi-Fi link.
+            statusCard.addView(kit.tonalButton("Let OEA write Settings directly") {
+                grantSecureSettings()
+            }, LinearLayout.LayoutParams(-1, kit.dp(44)).apply { topMargin = kit.dp(12) })
+            statusCard.addView(kit.text(
+                "One-time grant of WRITE_SECURE_SETTINGS to OEA through the bridge. It cannot be " +
+                    "self-granted by an app, and without it every repair needs the bridge connected.",
+                12.5f, palette.textSecondary
+            ).apply { setPadding(0, kit.dp(8), 0, 0); setLineSpacing(kit.dpf(1.5f), 1f) })
+        }
+        if (!shellChannel.canWrite) {
+            statusCard.addView(kit.tonalButton("Open Wireless debugging") {
+                startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
+            }, LinearLayout.LayoutParams(-1, kit.dp(44)).apply { topMargin = kit.dp(12) })
+        }
+        root.addView(statusCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = kit.dp(8) })
+
+        // ---- accessibility services belonging to other apps
+        kit.sectionTitle(root, "Accessibility services")
+        val a11yCard = kit.card(paddingDp = 16)
+        a11yCard.addView(kit.text(
+            "Enabling a service here writes it into Android's enabled-services list alongside " +
+                "any service already on — TalkBack and OEA's own are never switched off.",
+            13f, palette.textSecondary
+        ).apply { setLineSpacing(kit.dpf(1.5f), 1f) })
+        if (foreign.isEmpty()) {
+            a11yCard.addView(kit.text(
+                "No other installed app provides an accessibility service.",
+                13.5f, palette.textSecondary
+            ).apply { setPadding(0, kit.dp(10), 0, 0) })
+        } else {
+            foreign.forEach { service ->
+                val on = OeaCrossAppAccess.isEnabled(this, service)
+                val running = OeaCrossAppAccess.isRunning(this, service)
+                val state = when {
+                    on && running -> "On · running"
+                    on -> "On · not running"
+                    else -> "Off"
+                }
+                kit.row(
+                    a11yCard, R.drawable.oic_accessibility_new, service.display, service.flattened,
+                    value = state, chevron = true
+                ) {
+                    applyServiceToggle(service, !on)
+                }
+            }
+        }
+        root.addView(a11yCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = kit.dp(8) })
+
+        // ---- overlays and blocked permissions, per app
+        kit.sectionTitle(root, "Blocked app access")
+        val appCard = kit.card(paddingDp = 16)
+        appCard.addView(kit.text(
+            "Display over other apps is governed by an AppOp that some phones (Infinix, Tecno, " +
+                "itel and other Transsion builds among them) gate even when Settings shows it on. " +
+                "Writing the AppOp is what clears the block.",
+            13f, palette.textSecondary
+        ).apply { setLineSpacing(kit.dpf(1.5f), 1f) })
+        appCard.addView(kit.tonalButton("Choose an app", R.drawable.oic_apps) {
+            chooseCrossAppTarget()
+        }, LinearLayout.LayoutParams(-1, kit.dp(44)).apply { topMargin = kit.dp(12) })
+        root.addView(appCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = kit.dp(8) })
+
+        kit.note(
+            root,
+            "OEA writes these through its own ADB session (the same identity a USB cable " +
+                "gives) or root. Nothing is granted that Android's own Settings could not, " +
+                "and every change is read back before OEA reports it."
+        )
+    }
+
+    /**
+     * Grants OEA its own `WRITE_SECURE_SETTINGS` over the bridge.
+     *
+     * The permission is `signature|privileged`, so the manifest line declares intent
+     * but cannot deliver it, and an app cannot grant it to itself at runtime. A shell
+     * can — which is exactly what the bridge is — and the grant survives until OEA is
+     * uninstalled. After this the direct write path in [OeaCrossAppAccess] takes over.
+     */
+    private fun grantSecureSettings() {
+        setBusy(true, "Granting WRITE_SECURE_SETTINGS…")
+        work.launch {
+            val result = withContext(Dispatchers.IO) {
+                OeaAdbAuthority.runShell("pm grant com.oea.launcher android.permission.WRITE_SECURE_SETTINGS")
+            }
+            val held = OeaCrossAppAccess.holdsSecureSettings(this@OeaAuthorityActivity)
+            setBusy(false, null)
+            val channel = OeaCrossAppAccess.channel(this@OeaAuthorityActivity)
+            val outcome = OeaCrossAppAccess.Outcome(
+                ok = held,
+                channel = channel,
+                evidence = if (held) {
+                    "Android now reports WRITE_SECURE_SETTINGS as granted. Future repairs write " +
+                        "Settings directly, with no shell session needed."
+                } else {
+                    "The shell command returned: ${result.second.ifBlank { "no output" }} — but OEA " +
+                        "still does not hold the permission."
+                },
+                advice = if (held) "" else {
+                    "This phone refused the grant. On OEM builds that restrict it (Samsung One UI, " +
+                        "and many Infinix, Tecno and itel firmwares), Developer options has a " +
+                        "toggle that gates signature-permission grants — 'Disable permission " +
+                        "monitoring' or 'USB debugging (Security settings)'. Turn it on, reboot, " +
+                        "and retry. Until then, repairs still work whenever the bridge is connected."
+                }
+            )
+            showOutcome("WRITE_SECURE_SETTINGS", outcome) { openCrossAppAccess() }
+        }
+    }
+
+    /** Enables or disables one accessibility service and reports exactly what happened. */
+    private fun applyServiceToggle(service: OeaAccessibilityServices.Service, enable: Boolean) {
+        val verb = if (enable) "Enable" else "Disable"
+        kit.confirm(
+            "$verb ${service.display}?",
+            if (enable) {
+                "This adds ${service.flattened} to Android's enabled accessibility services " +
+                    "and switches accessibility on. Services already enabled stay on."
+            } else {
+                "This removes ${service.flattened} from the enabled list. Other services stay on."
+            },
+            verb
+        ) {
+            setBusy(true, "$verb ${service.display}…")
+            work.launch {
+                val outcome = withContext(Dispatchers.IO) {
+                    OeaCrossAppAccess.setAccessibilityService(this@OeaAuthorityActivity, service, enable)
+                }
+                setBusy(false, null)
+                showOutcome("$verb ${service.display}", outcome) { openCrossAppAccess() }
+            }
+        }
+    }
+
+    /** Picks a third-party app, then offers the repairs OEA will actually attempt. */
+    private fun chooseCrossAppTarget() {
+        val pm = packageManager
+        val apps = runCatching {
+            pm.getInstalledApplications(PackageManager.GET_META_DATA)
+                .filter { it.packageName != packageName }
+                .sortedBy { pm.getApplicationLabel(it).toString().lowercase(java.util.Locale.ROOT) }
+        }.getOrDefault(emptyList())
+        if (apps.isEmpty()) {
+            toast("No other apps are installed.")
+            return
+        }
+        kit.choose(
+            "Choose an app",
+            "OEA will fix access for this app only. Nothing here changes OEA's own permissions.",
+            apps.map { pm.getApplicationLabel(it).toString() },
+            -1,
+            apps.map { it.packageName }
+        ) { which ->
+            openAppRepairs(apps[which])
+        }
+    }
+
+    /** The repair options for one app, each stated with what it will and will not do. */
+    private fun openAppRepairs(app: ApplicationInfo) {
+        val pm = packageManager
+        val label = runCatching { pm.getApplicationLabel(app).toString() }.getOrDefault(app.packageName)
+        val pkg = app.packageName
+
+        val shell = kit.appShell(title = label, subtitle = pkg, onBack = { openCrossAppAccess() })
+        setContentView(shell.root)
+        val root = shell.body
+
+        kit.sectionTitle(root, "Display over other apps")
+        val overlayGroup = kit.group(root)
+        kit.row(overlayGroup, R.drawable.oic_layers, "Allow drawing over other apps",
+            "Sets the SYSTEM_ALERT_WINDOW AppOp to allow") {
+            runRepair("Allow overlays for $label") {
+                OeaCrossAppAccess.setOverlay(this, pkg, allowed = true)
+            }
+        }
+        kit.row(overlayGroup, R.drawable.oic_block, "Block drawing over other apps",
+            "Sets the SYSTEM_ALERT_WINDOW AppOp to deny") {
+            runRepair("Block overlays for $label") {
+                OeaCrossAppAccess.setOverlay(this, pkg, allowed = false)
+            }
+        }
+
+        kit.sectionTitle(root, "Runtime permissions")
+        val permGroup = kit.group(root)
+        OeaCrossAppAccess.GRANTABLE
+            .filter { OeaCrossAppAccess.isSafePackage(pkg) && declares(pkg, it) }
+            .forEach { permission ->
+                val granted = runCatching {
+                    pm.checkPermission(permission, pkg) == PackageManager.PERMISSION_GRANTED
+                }.getOrDefault(false)
+                kit.row(
+                    permGroup, R.drawable.oic_check_circle_fill,
+                    permission.removePrefix("android.permission.").lowercase()
+                        .replace('_', ' ')
+                        .replaceFirstChar { it.uppercase() },
+                    if (granted) "Already granted" else "Not granted",
+                    value = if (granted) "Granted" else "Grant",
+                    chevron = !granted
+                ) {
+                    if (!granted) {
+                        runRepair("Grant $permission to $label") {
+                            OeaCrossAppAccess.grantRuntimePermission(this, pkg, permission)
+                        }
+                    }
+                }
+            }
+
+        kit.note(
+            root,
+            "Only permissions this app declares are listed. A permission granted here can still " +
+                "be revoked by the app, and by Android on the next permission review."
+        )
+    }
+
+    /** True when [pkg] declares [permission], so the row is not offered for nothing. */
+    private fun declares(pkg: String, permission: String): Boolean = runCatching {
+        packageManager.getPackageInfo(pkg, PackageManager.GET_PERMISSIONS)
+            .requestedPermissions?.any { it == permission } == true
+    }.getOrDefault(false)
+
+    /** Runs one repair off the main thread and reports the read-back result. */
+    private fun runRepair(@Suppress("UNUSED_PARAMETER") title: String, action: () -> OeaCrossAppAccess.Outcome) {
+        setBusy(true, "Applying…")
+        work.launch {
+            val outcome = withContext(Dispatchers.IO) { action() }
+            setBusy(false, null)
+            showOutcome(title, outcome) { openCrossAppAccess() }
+        }
+    }
+
+    /** One consistent report: what happened, through what, and what to do if it did not. */
+    private fun showOutcome(title: String, outcome: OeaCrossAppAccess.Outcome, onDismiss: () -> Unit) {
+        val headline = if (outcome.ok) "$title — done" else "$title — not applied"
+        val body = buildString {
+            append("Channel: ${outcome.channel.label}\n\n")
+            append(outcome.evidence)
+            if (!outcome.ok && outcome.advice.isNotBlank()) {
+                append("\n\nNext step: ")
+                append(outcome.advice)
+            }
+        }
+        // A read-back report, not a question, so both buttons only dismiss. It scrolls
+        // because a refusal carries the advice that makes it actionable.
+        kit.sheet(headline, null) { panel, dialog ->
+            val bodyView = kit.text(body, 12.5f, palette.text).apply {
+                setTextIsSelectable(true)
+                setLineSpacing(kit.dpf(2f), 1f)
+                setPadding(kit.dp(14), kit.dp(12), kit.dp(14), kit.dp(14))
+                background = kit.rounded(palette.card, 18, palette.stroke, 1)
+            }
+            panel.addView(kit.boundedScroll(bodyView, 0.55f), LinearLayout.LayoutParams(-1, -2))
+            panel.addView(kit.buttonRow(
+                kit.quietButton("Copy") {
+                    getSystemService(ClipboardManager::class.java)
+                        ?.setPrimaryClip(ClipData.newPlainText(headline, body))
+                    toastShort("Report copied")
+                },
+                kit.primaryButton("Back to the list") { dialog.dismiss(); onDismiss() }
+            ))
+        }
+    }
+
     /** Tests a real Android package suspension and immediately restores the chosen app. */
     private fun chooseSuspensionTestApp() {
         if (!OeaAdbAuthority.isSessionReady()) {
@@ -483,13 +804,18 @@ class OeaAuthorityActivity : Activity() {
         forgetButton.alpha = if (status.configured) 1f else 0.5f
     }
 
-    private fun setBusy(busy: Boolean, message: String) {
+    private fun setBusy(busy: Boolean, message: String?) {
+        // Cross-app screens reuse this, and they are built after the pairing card,
+        // so the two widgets may legitimately not exist yet.
+        if (!::pairButton.isInitialized || !::statusText.isInitialized) return
         pairButton.isEnabled = !busy
         pairButton.alpha = if (busy) 0.55f else 1f
         val canReconnect = !busy && OeaAdbAuthority.status(this).configured
         reconnectButton.isEnabled = canReconnect
         reconnectButton.alpha = if (canReconnect) 1f else 0.5f
-        statusText.text = message
+        // A null message means "stop showing progress, leave the last result alone" —
+        // the cross-app flow reports through its own sheet, not this line.
+        if (message != null) statusText.text = message
         statusText.setTextColor(if (busy) palette.accent else palette.text)
     }
 

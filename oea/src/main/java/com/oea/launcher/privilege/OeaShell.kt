@@ -188,6 +188,12 @@ object OeaShell {
     /**
      * Only OEA's own package may appear in a command. Anything else is refused,
      * which keeps a future caller from turning this into a general shell.
+     *
+     * Cross-app repairs are the one deliberate exception, and they do not come
+     * through here: [OeaCrossAppAccess] builds those commands itself from a package
+     * name it has checked against [OeaCrossAppAccess.isSafePackage] and confirmed is
+     * installed. Keeping this function own-only means a future caller cannot casually
+     * widen the root channel by passing a string it happened to have.
      */
     fun sanitizeTarget(packageName: String, own: String): String? {
         if (packageName != own) return null

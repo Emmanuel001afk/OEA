@@ -220,12 +220,33 @@ object OeaAdbAuthority {
         if (Regex("cmd package (?:suspend|unsuspend) --user 0 $packageName").matches(command) ||
             Regex("dumpsys package $packageName").matches(command)) return true
 
-        // Permission-repair commands are scoped to OEA's own package only.
-        if (Regex("appops set com\\.oea\\.launcher (?:SYSTEM_ALERT_WINDOW|GET_USAGE_STATS) allow").matches(command)) return true
-        if (Regex("dumpsys deviceidle whitelist \\+com\\.oea\\.launcher").matches(command)) return true
-        if (command == "cmd notification allow_dnd com.oea.launcher") return true
-        if (Regex("cmd package set-home-activity com\\.oea\\.launcher/com\\.oea\\.launcher\\.[A-Za-z0-9_.]+").matches(command)) return true
-        if (Regex("pm grant com\\.oea\\.launcher android\\.permission\\.[A-Z0-9_]+").matches(command)) return true
+        // Cross-app permission repair.
+        //
+        // These accept *any* well-formed package name, not just OEA's, because
+        // repairing a blocked third-party app is the point of the bridge. What is
+        // still refused is everything that would make this a general shell:
+        //
+        //   * the package must match the same strict dotted-name regex as everywhere
+        //     else, so no spaces, quotes, semicolons, `$`, backticks or slashes, and
+        //     therefore no second command, no subshell and no redirection;
+        //   * the AppOp must be one of two named ops with one of two named modes;
+        //   * a granted permission must be one of a fixed list of runtime permissions.
+        //
+        // A caller cannot compose any other command out of these pieces, which is the
+        // property that matters. The decision to *offer* a given target to the user is
+        // made in OeaCrossAppAccess, which validates the package is installed first.
+        if (Regex("cmd appops set $packageName (?:SYSTEM_ALERT_WINDOW|GET_USAGE_STATS) (?:allow|deny)").matches(command)) return true
+        if (Regex("cmd appops get $packageName (?:SYSTEM_ALERT_WINDOW|GET_USAGE_STATS)").matches(command)) return true
+        if (Regex("appops set $packageName (?:SYSTEM_ALERT_WINDOW|GET_USAGE_STATS) (?:allow|deny)").matches(command)) return true
+        if (Regex("dumpsys deviceidle whitelist \\+$packageName").matches(command)) return true
+        if (Regex("cmd notification allow_dnd $packageName").matches(command)) return true
+        if (Regex("cmd package set-home-activity $packageName/$packageName\\.[A-Za-z0-9_.]+").matches(command)) return true
+        if (Regex("pm grant $packageName $GRANTABLE_PERMISSION").matches(command)) return true
+
+        // OEA granting itself the one signature permission that makes the direct write
+        // path work. Named explicitly rather than folded into GRANTABLE_PERMISSION,
+        // because granting this to *another* app is a different and much larger thing.
+        if (command == "pm grant com.oea.launcher android.permission.WRITE_SECURE_SETTINGS") return true
 
         val accessibilityPrefix = "settings put secure enabled_accessibility_services "
         val notificationPrefix = "settings put secure enabled_notification_listeners "
@@ -243,8 +264,43 @@ object OeaAdbAuthority {
         return false
     }
 
+    /**
+     * True when a value is a plausible colon-separated component list.
+     *
+     * It used to require an OEA entry, which meant the bridge could only ever switch
+     * OEA's own service on — never the blocked third-party app the user was actually
+     * trying to fix. The requirement is now that **every** entry is a well-formed
+     * `package/class` pair, which is the property that keeps the value from being
+     * anything other than a component list. The package-name check is what blocks
+     * shell metacharacters, so no entry can open a subshell or a redirection.
+     *
+     * An empty list is still accepted: switching the last service off is legitimate,
+     * and Android's own Settings writes an empty string in that case.
+     */
     private fun validServiceList(value: String): Boolean {
+        if (value.length > 8_192) return false
+        if (value.isEmpty()) return true
         if (!value.matches(Regex("[A-Za-z0-9_./:+-]+"))) return false
-        return value.split(':').any { it.startsWith("com.oea.launcher/") }
+        return value.split(':').all { entry ->
+            val slash = entry.indexOf('/')
+            if (slash <= 0 || slash == entry.length - 1) return@all false
+            val pkg = entry.substring(0, slash)
+            val cls = entry.substring(slash + 1)
+            pkg.matches(COMPONENT_PACKAGE) && cls.matches(COMPONENT_CLASS)
+        }
     }
+
+    private val COMPONENT_PACKAGE = Regex("[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z0-9_]+)+")
+    private val COMPONENT_CLASS = Regex("\\.?[A-Za-z][A-Za-z0-9_]*(?:[.$][A-Za-z0-9_$]*)*")
+
+    /**
+     * The permissions [OeaCrossAppAccess] is allowed to grant.
+     *
+     * Duplicated from that class rather than referenced so this allowlist stays a
+     * self-contained statement of what the bridge will run: if someone widens the UI
+     * list, the shell still refuses anything not named here.
+     */
+    private val GRANTABLE_PERMISSION =
+        "android\\.permission\\.(?:POST_NOTIFICATIONS|CAMERA|RECORD_AUDIO|READ_CONTACTS|" +
+            "READ_CALENDAR|ACCESS_FINE_LOCATION|ACCESS_COARSE_LOCATION|READ_SMS|CALL_PHONE)"
 }
