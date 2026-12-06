@@ -477,7 +477,7 @@ class OeaSecurityScanActivity : Activity() {
             // Installers sitting in storage are not running and hold no permission, but
             // installing one later is how a phone gets something nobody checked. A full
             // scan that ignored them answered a narrower question than its own name.
-            val looseApks = runCatching { OeaAppAudit.pendingApks(host.applicationContext, 40) }
+            val looseApks = runCatching { OeaAppAudit.pendingApks(applicationContext, 40) }
                 .getOrDefault(emptyList())
 
             val seconds = ((System.currentTimeMillis() - started) / 1000).coerceAtLeast(1)
