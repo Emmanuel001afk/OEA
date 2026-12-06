@@ -32,6 +32,7 @@ import android.widget.ListView
 import android.widget.TextView
 import android.widget.Toast
 import com.oea.launcher.applock.OeaAppFreezer
+import com.oea.launcher.applock.OeaAppLockPin
 import com.oea.launcher.applock.OeaAppLockStore
 import com.oea.launcher.assistant.OeaAssistant
 import com.oea.launcher.callblocker.OeaCallBlockerActivity
