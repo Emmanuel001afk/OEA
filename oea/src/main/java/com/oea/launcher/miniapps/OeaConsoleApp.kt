@@ -202,17 +202,115 @@ object OeaConsoleApp {
                 }
 
                 "security" -> {
-                    kit.sectionTitle(content, "Access & protections")
-                    val group = kit.group(content)
-                    val lastScan = com.oea.launcher.security.OeaAppAudit.lastScan(host)
-                    val auditSubtitle = if (lastScan.first <= 0L) {
-                        "Never run • ${OeaThreatEngine.ruleCount} rules built in, on this phone"
-                    } else {
-                        "Last scan ${SimpleDateFormat("d MMM, HH:mm", Locale.getDefault()).format(Date(lastScan.first))} • " +
-                            "${lastScan.second} flagged" + if (lastScan.third > 0) ", ${lastScan.third} high risk" else ""
+                    // The question this tab exists to answer is "is anything wrong, and
+                    // when did you last look". A list of five rows answered neither, and
+                    // the rows were the only thing on the screen, so the tab read as a
+                    // settings menu rather than as protection. The card is stored, so it
+                    // survives a restart; the age is always printed.
+                    val guard = com.oea.launcher.security.OeaProtectionState.last(host)
+                    val guardTone = when (guard?.verdict) {
+                        com.oea.launcher.security.OeaThreatEngine.Verdict.HIGH -> OeaKit.Tone.DANGER
+                        com.oea.launcher.security.OeaThreatEngine.Verdict.REVIEW -> OeaKit.Tone.WARNING
+                        com.oea.launcher.security.OeaThreatEngine.Verdict.LOW -> OeaKit.Tone.INFO
+                        null -> OeaKit.Tone.INFO
+                        else -> OeaKit.Tone.SUCCESS
                     }
-                    kit.row(group, R.drawable.oic_shield, "Antivirus & app audit", auditSubtitle, chevron = true) {
-                        showProtection(host, kit)
+                    kit.banner(
+                        content,
+                        when (guard?.verdict) {
+                            com.oea.launcher.security.OeaThreatEngine.Verdict.HIGH -> R.drawable.oic_warning_fill
+                            null -> R.drawable.oic_shield
+                            else -> R.drawable.oic_shield_fill
+                        },
+                        guard?.headline() ?: "Not checked yet",
+                        buildString {
+                            if (guard == null) {
+                                append("OEA has not read this phone yet. The check needs no list, no ")
+                                append("network and no account — it reads what each installed app declares.")
+                            } else {
+                                append("Checked ").append(com.oea.launcher.security.OeaScanHistory.age(guard.at))
+                                append(" · ").append(guard.checked).append(" apps")
+                                if (guard.flagged > 0) {
+                                    append(" · ").append(guard.high).append(" high, ")
+                                    append(guard.review + guard.low).append(" to review")
+                                }
+                                com.oea.launcher.security.OeaProtectionState.triggerNote(guard)?.let {
+                                    append(" · ").append(it)
+                                }
+                            }
+                        },
+                        guardTone
+                    )
+                    content.addView(
+                        kit.primaryButton(
+                            if (guard == null) "Check this phone" else "Check again",
+                            R.drawable.oic_search
+                        ) { showProtection(host, kit) },
+                        LinearLayout.LayoutParams(-1, kit.dp(50)).apply {
+                            bottomMargin = kit.dp(4)
+                        }
+                    )
+                    kit.note(
+                        content,
+                        "Antivirus, the OEA way: ${OeaThreatEngine.ruleCount} rules compiled into this " +
+                            "build read what every app can do, who signed it and where it came from. " +
+                            "No list to import, no cloud, no account — and it works with no network."
+                    )
+
+                    kit.sectionTitle(content, "What OEA looks for")
+                    val explain = kit.group(content)
+                    kit.row(
+                        explain, R.drawable.oic_warning_fill, "Dangerous access in combination",
+                        "A reader that can also send, accessibility plus overlay, an overlay that installs", chevron = false
+                    )
+                    kit.row(
+                        explain, R.drawable.oic_lock, "Who signed it, and who installed it",
+                        "A sideloaded build with a recycled certificate is not the app it names", chevron = false
+                    )
+                    kit.row(
+                        explain, R.drawable.oic_phone_android, "What it declared it targets",
+                        "Old target SDK on a phone-facing app means missing years of Android hardening", chevron = false
+                    )
+
+                    kit.sectionTitle(content, "Checks that run themselves")
+                    val auto = kit.group(content)
+                    val autoRules = com.oea.launcher.security.OeaProtectionState.automatic(host)
+                    kit.row(
+                        auto, R.drawable.oic_schedule, "Daily app check",
+                        if (autoRules) "On — OEA re-reads every app once a day" else "Off — nothing is checked unless you ask",
+                        value = if (autoRules) "On" else "Off"
+                    ) { showAutomaticCheck(host, kit) }
+                    kit.row(
+                        auto, R.drawable.oic_shield_fill, "Watch new installs",
+                        if (guardMonitorOn(host)) "On — a newly installed app is checked as it arrives" else "Off",
+                        value = if (guardMonitorOn(host)) "On" else "Off"
+                    ) {
+                        host.getSharedPreferences("security_scan", Context.MODE_PRIVATE).edit()
+                            .putBoolean("monitor", !guardMonitorOn(host)).apply()
+                        consoleToast(host, if (guardMonitorOn(host)) "Install watch on" else "Install watch off")
+                        renderTab()
+                    }
+
+                    kit.sectionTitle(content, "More")
+                    val group = kit.group(content)
+                    // The deeper scan keeps its own record. It is shown here rather than
+                    // hidden behind a row, because two records that disagree about the
+                    // last check are worse than one that admits which scan it was.
+                    val deep = com.oea.launcher.security.OeaScanHistory.mostRecent(host)
+                    if (deep != null) {
+                        kit.row(
+                            group, R.drawable.oic_search, "Last code scan",
+                            com.oea.launcher.security.OeaScanHistory.age(deep.at) + " · " +
+                                deep.label + " · " + deep.findings + if (deep.findings == 1) " finding" else " findings",
+                            chevron = true
+                        ) {
+                            runCatching {
+                                host.startActivity(Intent(host, com.oea.launcher.security.OeaSecurityScanActivity::class.java))
+                            }.onFailure { consoleToast(host, "Scan screen unavailable") }
+                        }
+                    }
+                    kit.row(group, R.drawable.oic_accessibility_new, "Privileges & special access", "Overlay, notification access, app suspension and split-screen", chevron = true) {
+                        showPrivileges(host, kit)
                     }
                     kit.row(group, R.drawable.oic_accessibility_new, "Privileges & special access", "Overlay, notification access, app suspension and split-screen", chevron = true) {
                         showPrivileges(host, kit)
@@ -561,6 +659,75 @@ object OeaConsoleApp {
     // ------------------------------------------------------- antivirus / protection
 
     /** The severity a finding is drawn with. */
+    /** Whether the install watcher is on. Read where it is set, not copied. */
+    private fun guardMonitorOn(host: Activity): Boolean =
+        host.getSharedPreferences("security_scan", Context.MODE_PRIVATE).getBoolean("monitor", false)
+
+    /**
+     * The daily app check.
+     *
+     * OEA's own choice, not AVG's: what it runs is the rules engine, which needs
+     * nothing, and the screen says that instead of borrowing a phrase about malware
+     * definitions. Turning it on arms the same alarm the code scan uses, so the two
+     * settings cannot both claim to be scheduled and only one actually wake.
+     */
+    private fun showAutomaticCheck(host: Activity, kit: OeaAppKit) {
+        val on = com.oea.launcher.security.OeaProtectionState.automatic(host)
+        val (hour, minute) = com.oea.launcher.security.OeaProtectionState.automaticTime(host)
+        kit.sheet(
+            "Daily app check",
+            "OEA re-reads what every installed app can do, once a day. It needs no list, no " +
+                "network and no account, and takes a few seconds."
+        ) { panel, dialog ->
+            val time = String.format(Locale.US, "%02d:%02d", hour, minute)
+            kit.banner(
+                panel,
+                if (on) R.drawable.oic_schedule else R.drawable.oic_shield,
+                if (on) "On — daily at $time" else "Off",
+                if (on) "The last result is always on the Security screen, with its age."
+                else "Nothing is checked unless you press the button.",
+                if (on) OeaKit.Tone.SUCCESS else OeaKit.Tone.INFO
+            )
+            val group = kit.group(panel)
+            kit.row(
+                group, R.drawable.oic_schedule, "Daily check",
+                if (on) "On" else "Off", value = if (on) "Turn off" else "Turn on"
+            ) {
+                com.oea.launcher.security.OeaProtectionState.setAutomatic(host, !on, hour, minute)
+                if (!on) {
+                    com.oea.launcher.security.OeaScanScheduler.arm(host, hour, minute)
+                } else {
+                    // Only disarm the shared alarm when the other automatic check is
+                    // also off; otherwise turning this one off would silently stop the
+                    // one still enabled.
+                    if (!com.oea.launcher.security.OeaScanScheduler.codeScanEnabled(host)) {
+                        com.oea.launcher.security.OeaScanScheduler.cancel(host)
+                    }
+                }
+                dialog.dismiss()
+                showAutomaticCheck(host, kit)
+            }
+            kit.row(group, R.drawable.oic_history, "Time", time, chevron = true) {
+                android.app.TimePickerDialog(
+                    host,
+                    { _, h, m ->
+                        com.oea.launcher.security.OeaProtectionState.setAutomatic(host, true, h, m)
+                        com.oea.launcher.security.OeaScanScheduler.arm(host, h, m)
+                        dialog.dismiss()
+                        showAutomaticCheck(host, kit)
+                    },
+                    hour, minute, true
+                ).show()
+            }
+            kit.note(
+                panel,
+                "Android decides when background work actually runs, so this is the hour OEA " +
+                    "asks for rather than a guarantee. A missed check shows up as an older date " +
+                    "on the Security screen instead of being hidden."
+            )
+        }
+    }
+
     private fun severityIcon(severity: OeaThreatEngine.Severity): Int =
         if (severity == OeaThreatEngine.Severity.HIGH) R.drawable.oic_warning_fill else R.drawable.oic_shield
 
@@ -626,6 +793,16 @@ object OeaConsoleApp {
                                 it.message ?: "The scan stopped unexpectedly"
                             )
                         }
+                    // The home card is what the tab shows on the next visit, so the
+                    // result is stored now rather than left in a sheet that is about to
+                    // be dismissed.
+                    if (scan.error == null) {
+                        runCatching {
+                            com.oea.launcher.security.OeaProtectionState.record(
+                                host.applicationContext, scan.report, "manual"
+                            )
+                        }
+                    }
                     host.runOnUiThread {
                         if (host.isDestroyed || !dialog.isShowing) return@runOnUiThread
                         progress.visibility = View.GONE

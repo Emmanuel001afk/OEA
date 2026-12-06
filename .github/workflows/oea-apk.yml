@@ -1166,7 +1166,6 @@ jobs:
           grep -Fq 'internal object OeaScanScheduler' "$SDS"
           grep -Fq 'fun arm(context: Context, hour: Int, minute: Int)' "$SDS"
           grep -Fq 'fun restore(context: Context)' "$SDS"
-          grep -Fq 'class ScanScheduleRestoreReceiver : BroadcastReceiver()' "$SDS"
           grep -Fq 'internal object OeaScheduledScan' "$SCS"
           # The receiver is declared, and the boot restore is wired to it.
           grep -Fq 'com.oea.launcher.security.ScheduledScanReceiver' oea/src/main/AndroidManifest.xml
@@ -1183,6 +1182,26 @@ jobs:
           CFI=oea/src/main/java/com/oea/launcher/miniapps/ConsoleFiles.kt
           FKT=oea/src/test/java/com/oea/launcher/miniapps/OeaFileKindsTest.kt
           CSL=oea/src/main/java/com/oea/launcher/miniapps/OeaConsoleApp.kt
+          grep -Fq 'class ScanScheduleRestoreReceiver : BroadcastReceiver()' "$SDS"
+          # The security tab leads with a stored status card, not a menu of rows, and
+          # both automatic checks are first-class settings.
+          PSA=oea/src/main/java/com/oea/launcher/security/OeaProtectionState.kt
+          RCH=oea/src/main/java/com/oea/launcher/security/OeaRulesCheck.kt
+          grep -Fq 'internal object OeaProtectionState' "$PSA"
+          grep -Fq 'fun headline(): String' "$PSA"
+          ! grep -Fq 'is safe' "$PSA"
+          grep -Fq 'internal object OeaRulesCheck' "$RCH"
+          grep -Fq 'OeaProtectionState.record(context, report, trigger)' "$RCH"
+          grep -Fq 'private fun showAutomaticCheck(host: Activity, kit: OeaAppKit)' "$CSL"
+          grep -Fq 'OeaProtectionState.last(host)' "$CSL"
+          grep -Fq 'guard?.headline() ?: "Not checked yet"' "$CSL"
+          # A check the user did not press says so.
+          grep -Fq 'triggerNote(' "$PSA"
+          # The installed-app result feeds the card, so it cannot go stale after an install.
+          grep -Fq 'OeaRulesCheck.run(this, "install")' oea/src/main/java/com/oea/launcher/security/OeaSecurityMonitor.kt
+          grep -Fq 'OeaProtectionState.automatic(app)' "$SDS"
+          # A full scan also reports installers nothing has installed.
+          grep -Fq 'Installers found: ' "$SEC"
           ZIP=oea/src/main/java/com/oea/launcher/miniapps/OeaZip.kt
           UZS=oea/src/main/java/com/oea/launcher/miniapps/OeaUnzipScreen.kt
           ZTS=oea/src/test/java/com/oea/launcher/miniapps/OeaZipTest.kt

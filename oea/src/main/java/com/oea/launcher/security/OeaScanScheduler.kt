@@ -80,14 +80,24 @@ internal object OeaScanScheduler {
     /** Re-arms after a reboot, when every alarm on the device has been dropped. */
     fun restore(context: Context) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        if (!prefs.getBoolean(KEY_ON, false)) return
-        arm(context, prefs.getInt(KEY_HOUR, 3), prefs.getInt(KEY_MINUTE, 0))
+        if (prefs.getBoolean(KEY_ON, false)) {
+            arm(context, prefs.getInt(KEY_HOUR, 3), prefs.getInt(KEY_MINUTE, 0))
+            return
+        }
+        // The rules check has its own toggle and must survive a reboot too.
+        if (OeaProtectionState.automatic(context)) {
+            val (hour, minute) = OeaProtectionState.automaticTime(context)
+            arm(context, hour, minute)
+        }
     }
 
     /** True when this delivery should run, i.e. no run has happened in the last 20 hours. */
     internal fun shouldRunNow(context: Context): Boolean {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        if (!prefs.getBoolean(KEY_ON, false)) return false
+        // Either automatic check being on is reason enough to wake: the security
+        // screen lets the user choose the code scan and the rules check separately,
+        // and the alarm is shared between them.
+        if (!prefs.getBoolean(KEY_ON, false) && !OeaProtectionState.automatic(context)) return false
         val last = prefs.getLong(KEY_LAST, 0L)
         return System.currentTimeMillis() - last > 20L * 60 * 60 * 1000
     }
@@ -96,6 +106,11 @@ internal object OeaScanScheduler {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putLong(KEY_LAST, System.currentTimeMillis()).apply()
     }
+
+    /** True when the user switched on the automatic code / hash scan. */
+    internal fun codeScanEnabled(context: Context): Boolean =
+        context.getSharedPreferences("oea_security_schedule", Context.MODE_PRIVATE)
+            .getBoolean(KEY_ON, false)
 
     private fun nextRun(hour: Int, minute: Int): Long {
         val calendar = java.util.Calendar.getInstance().apply {
@@ -128,9 +143,19 @@ class ScheduledScanReceiver : BroadcastReceiver() {
         val pending = goAsync()
         Thread({
             try {
-                val outcome = OeaScheduledScan.run(app)
-                OeaScanHistory.record(app, outcome.run)
-                OeaScanHistory.rememberReport(app, "Scheduled scan", outcome.body)
+                // The code scan only records a history entry when it is switched on.
+                // Running it regardless would mean the history filled with scans the
+                // user had turned off.
+                if (OeaScanScheduler.codeScanEnabled(app)) {
+                    val outcome = OeaScheduledScan.run(app)
+                    OeaScanHistory.record(app, outcome.run)
+                    OeaScanHistory.rememberReport(app, "Scheduled scan", outcome.body)
+                }
+                // The rules check feeds the security home card, which is the thing a
+                // person actually looks at. It costs seconds and needs nothing.
+                if (OeaProtectionState.automatic(app)) {
+                    OeaRulesCheck.run(app, "scheduled")
+                }
                 // Re-arm at 24 hours: covers the single-alarm fallback in `arm`.
                 OeaScanScheduler.restore(app)
             } catch (error: Throwable) {

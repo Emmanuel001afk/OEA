@@ -474,10 +474,17 @@ class OeaSecurityScanActivity : Activity() {
                 }
             }
 
+            // Installers sitting in storage are not running and hold no permission, but
+            // installing one later is how a phone gets something nobody checked. A full
+            // scan that ignored them answered a narrower question than its own name.
+            val looseApks = runCatching { OeaAppAudit.pendingApks(applicationContext, 40) }
+                .getOrDefault(emptyList())
+
             val seconds = ((System.currentTimeMillis() - started) / 1000).coerceAtLeast(1)
             val body = buildString {
                 append("Scan complete\n")
                 append("Apps read: ").append(read).append(" of ").append(apps.size).append('\n')
+                append("Installers found: ").append(looseApks.size).append('\n')
                 append("Files hashed: ").append(if (db.hashes.isEmpty()) "not checked (no list imported)" else hashed.toString()).append('\n')
                 append("Findings: ").append(flagged.size + matched.size).append('\n')
                 append("Duration: ").append(seconds).append("s\n")
@@ -495,6 +502,14 @@ class OeaSecurityScanActivity : Activity() {
                         append('\n').append(matched.size).append(" signature match(es):\n\n")
                         append(matched.joinToString("\n"))
                     }
+                }
+                if (looseApks.isNotEmpty()) {
+                    append("\n\nInstallers nothing has installed yet:\n")
+                    looseApks.forEach { apk ->
+                        append("• ").append(apk.name).append(" · ").append(OeaAppAudit.sizeText(apk.bytes)).append('\n')
+                    }
+                    append("These are not running and hold no access. They are listed because ")
+                    append("installing one later would put an unchecked app on this phone.")
                 }
                 append("\n\n").append(OeaMalwareEngine.methodSentence())
             }
