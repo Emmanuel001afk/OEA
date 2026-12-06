@@ -1142,6 +1142,12 @@ jobs:
           grep -Fq 'kit.sectionTitle(content, "Categories")' "$FBR"
           grep -Fq 'kit.field("Search files and folders", query)' "$FBR"
           grep -Fq 'used of ' "$FBR"
+          # Recents sit above the folders, with thumbnails, as both reference apps do.
+          grep -Fq 'kit.sectionTitle(content, "Recent")' "$FBR"
+          grep -Fq 'private fun recentItems(): List<OeaFileIndex.Item>' "$FBR"
+          grep -Fq 'private fun recentTile(item: OeaFileIndex.Item): View' "$FBR"
+          grep -Fq 'OeaThumbnails.load(' "$FBR"
+          grep -Fq 'private const val RECENT_COUNT = 12' "$FBR"
           # The tab must open on the browse page, not on the grant wall.
           grep -Fq 'if (label == null) {' "$CFI"
           grep -Fq 'showBrowse()' "$CFI"
