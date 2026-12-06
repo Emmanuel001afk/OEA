@@ -43,6 +43,8 @@ import com.oea.launcher.ui.OeaType
  * marked as needing access — which is also what makes it obvious why the sizes on this
  * screen are right.
  */
+private const val RECENT_COUNT = 12
+
 internal class OeaFilesBrowse(
     private val host: Activity,
     private val kit: OeaKit,
@@ -121,6 +123,27 @@ internal class OeaFilesBrowse(
         }
         content.addView(grid, LinearLayout.LayoutParams(-1, -2))
 
+        // -------------------------------------------------------------- recents
+        // Both reference apps put the newest files above the folders, with thumbnails
+        // rather than a list of names. The data is already here — the media index knows
+        // the thumbnails and the file index knows the rest — so this is a strip, not
+        // another walk.
+        val recent = recentItems()
+        if (recent.isNotEmpty()) {
+            kit.sectionTitle(content, "Recent")
+            val strip = LinearLayout(host).apply { orientation = LinearLayout.HORIZONTAL }
+            recent.forEachIndexed { index, item ->
+                strip.addView(
+                    recentTile(item),
+                    LinearLayout.LayoutParams(kit.dp(96), -2).apply { if (index > 0) leftMargin = kit.dp(10) }
+                )
+            }
+            content.addView(
+                kit.hscroll(strip),
+                LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = kit.dp(4) }
+            )
+        }
+
         // ------------------------------------------------------------ locations
         kit.sectionTitle(content, "Locations")
         val places = kit.group(content)
@@ -148,6 +171,73 @@ internal class OeaFilesBrowse(
                 onRefresh()
             }
         }
+    }
+
+    /**
+     * The handful of most recent files.
+     *
+     * Media first, because those are the ones with a real thumbnail: the phone's own
+     * manager shows a row of pictures and video frames, and a strip of grey document
+     * icons would be a worse answer to the same question. Files follow when there are
+     * fewer than [RECENT_COUNT] pictures, so a phone with no photos still shows
+     * something recent rather than an empty heading.
+     */
+    private fun recentItems(): List<OeaFileIndex.Item> {
+        val fromMedia = (media?.images.orEmpty().map { it.toBrowseItem(OeaFileCategory.IMAGE) } +
+            media?.videos.orEmpty().map { it.toBrowseItem(OeaFileCategory.VIDEO) })
+            .sortedByDescending { it.modified }
+        val fromFiles = index.items.sortedByDescending { it.modified }
+        return (fromMedia + fromFiles)
+            .distinctBy { it.uri }
+            .sortedByDescending { it.modified }
+            .take(RECENT_COUNT)
+    }
+
+    /** One recent file: a picture when there is one, its name under it. */
+    private fun recentTile(item: OeaFileIndex.Item): View {
+        val column = LinearLayout(host).apply {
+            orientation = LinearLayout.VERTICAL
+            isClickable = true
+            isFocusable = true
+        }
+        val frame = android.widget.FrameLayout(host).apply {
+            background = kit.rounded(kit.palette.card, 14, kit.palette.stroke, 1)
+        }
+        val picture = android.widget.ImageView(host).apply {
+            scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
+            // A document has no bitmap to decode, so it keeps its icon rather than a
+            // grey rectangle that reads as a broken thumbnail.
+            if (item.category == OeaFileCategory.IMAGE || item.category == OeaFileCategory.VIDEO) {
+                setImageResource(if (item.category == OeaFileCategory.VIDEO) R.drawable.oic_play_arrow else R.drawable.oic_photo_library)
+            } else {
+                setImageResource(iconFor(item.category))
+                setColorFilter(kit.palette.textSecondary)
+            }
+        }
+        frame.addView(picture, android.widget.FrameLayout.LayoutParams(-1, -1))
+        column.addView(frame, LinearLayout.LayoutParams(kit.dp(96), kit.dp(82)))
+        // Only image and video URIs can be decoded here without blocking the frame;
+        // anything else shows its kind, which is still enough to recognise the file.
+        if (item.category == OeaFileCategory.IMAGE || item.category == OeaFileCategory.VIDEO) {
+            runCatching { android.net.Uri.parse(item.uri) }.getOrNull()?.let { uri ->
+                com.oea.launcher.ui.OeaThumbnails.load(
+                    picture, uri, kit.dp(96),
+                    video = item.category == OeaFileCategory.VIDEO,
+                    cornerRadiusPx = kit.dp(14)
+                )
+            }
+        }
+        column.addView(
+            kit.text(item.name, 11.5f, kit.palette.textSecondary).apply {
+                maxLines = 2
+                setPadding(0, kit.dp(5), 0, 0)
+            }
+        )
+        column.addView(
+            kit.text(OeaFilesFormat.ago(item.modified), 11f, kit.palette.textTertiary)
+        )
+        column.setOnClickListener { onOpenItem(item) }
+        return column
     }
 
     /** Called when a background count finishes, so the grid can fill in. */
