@@ -1089,6 +1089,41 @@ jobs:
           grep -Fq 'cancelled = { token != generation }' "$CAL"
           grep -Fq 'override fun onScale(' "$CAL"
           grep -Fq 'private fun zoomAround(' "$CAL"
+          # --- the fractal mode, which used to render nothing at all -------------
+          # The formula was re-parsed inside the per-pixel loop: 168 GB of allocation
+          # for one card, so the first frame never arrived and the screen sat on
+          # "Sizing the picture". The compiled program is the fix and these pin it.
+          FPR=oea/src/main/java/com/oea/launcher/miniapps/OeaFractalProgram.kt
+          grep -Fq 'internal class OeaFractalProgram' "$FPR"
+          grep -Fq 'fun step(' "$FPR"
+          grep -Fq 'class Pole : RuntimeException()' "$FPR"
+          grep -Fq ").sortedByDescending { it.first.length }" "$FPR"
+          # The renderer must compile once and reuse the buffers.
+          # The renderer compiles once per image and reuses the stack buffers; the
+          # engine is the fractal engine ($FRC), not the calculator's ($ENG).
+          grep -Fq 'val program = OeaFractalProgram.compile(formula) ?: return null' "$FRC"
+          grep -Fq 'fun iterateCompiled(' "$FRC"
+          grep -Fq 'iterateCompiled(program, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 4, 4.0, false, scratch, out)' "$FRC"
+          grep -Fq 'val scratch = DoubleArray(program.maxDepth.coerceAtLeast(2) + 2)' "$FRC"
+          # The per-pixel loop must call the compiled form, not re-parse.
+          ! grep -Fq 'iterate(formula, real, imaginary' "$FRC"
+          # Rendering below device density, and a progress line instead of a silent card.
+          grep -Fq 'private val RENDER_SCALE = 0.65' "$CAL"
+          grep -Fq '"Drawing… ' "$CAL"
+          grep -Fq 'progressRows = to + 1' "$CAL"
+          grep -Fq 'private var viewWidth = 0' "$CAL"
+          grep -Fq 'private var viewHeight = 0' "$CAL"
+          # The security screen remembers what it found (AVG shows "last scan" first).
+          SCH=oea/src/main/java/com/oea/launcher/security/OeaScanHistory.kt
+          grep -Fq 'internal object OeaScanHistory' "$SCH"
+          grep -Fq 'fun analyse(body: String): Pair<Int, String>' "$SCH"
+          grep -Fq 'apps?\\s+worth\\s+reading' "$SCH"
+          grep -Fq 'private fun showHistory()' oea/src/main/java/com/oea/launcher/security/OeaSecurityScanActivity.kt
+          grep -Fq 'OeaScanHistory.mostRecent(this)' oea/src/main/java/com/oea/launcher/security/OeaSecurityScanActivity.kt
+          # The file manager measures folders and shows storage (Files by Google does).
+          grep -Fq 'private fun measure(' oea/src/main/java/com/oea/launcher/miniapps/ConsoleFiles.kt
+          grep -Fq 'private fun storageCard(' oea/src/main/java/com/oea/launcher/miniapps/ConsoleFiles.kt
+          grep -Fq 'private fun showRecent()' oea/src/main/java/com/oea/launcher/miniapps/ConsoleFiles.kt
           # The keypad can now spell the inverse hyperbolics as well as the inverses.
           grep -Fq '"sinh⁻¹(" to "asinh("' "$KEYS"
           grep -Fq '"tanh⁻¹(" to "atanh("' "$KEYS"

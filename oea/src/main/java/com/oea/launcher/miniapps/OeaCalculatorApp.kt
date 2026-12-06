@@ -931,6 +931,30 @@ object OeaCalculatorApp {
         /** Rows per blit: enough to be cheap, few enough that the picture grows visibly. */
         private val FLUSH_ROWS = 6
 
+        /**
+         * Fraction of the view's physical pixels the image is rendered at.
+         *
+         * A fractal card is 290dp tall; at 3x density that is 870 physical rows, and the
+         * cost of every one of them is paid per iteration. Rendering at device density
+         * buys detail that cannot be seen and triples the work, which is half of why
+         * this mode used to hang. The extra 0.15 keeps edges from softening.
+         */
+        private val RENDER_SCALE = 0.65
+
+        /** How far down the image the renderer has got, for the progress line. */
+        private var progressRows = 0
+
+        /**
+         * The view's own size, kept apart from the render size.
+         *
+         * Touch coordinates arrive in view pixels while [halfWidth] spans [drawnWidth]
+         * render pixels, so using the render size to interpret a touch would anchor a
+         * pinch at the wrong point by exactly [RENDER_SCALE]. Two pairs of numbers, two
+         * uses: [drawnWidth] for the bitmap, these for the fingers.
+         */
+        private var viewWidth = 0
+        private var viewHeight = 0
+
         /** Work happens here: one shared thread, so a drag never stacks up renders. */
         private val worker: java.util.concurrent.ExecutorService get() = FRACTAL_POOL
         private val main = android.os.Handler(android.os.Looper.getMainLooper())
@@ -942,7 +966,7 @@ object OeaCalculatorApp {
 
         /** Runs [action] once the view has a real size to render into. */
         fun whenReady(action: () -> Unit) {
-            if (drawnWidth > 0 && drawnHeight > 0) action() else ready = action
+            if (viewWidth > 0 && viewHeight > 0) action() else ready = action
         }
 
         override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -952,10 +976,19 @@ object OeaCalculatorApp {
             codes = null
             pixels = null
             bitmap?.recycle()
-            bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-            pixels = IntArray(w * h)
-            drawnWidth = w
-            drawnHeight = h
+            // The picture is rendered at [RENDER_SCALE] of the view's pixels and scaled
+            // back up. At a 3x device density a 360dp card is 1080 physical pixels wide;
+            // iteration cost is linear in pixels, so rendering at device density buys
+            // detail no one can see on a 6cm-wide card at three times the cost. This is
+            // the other half of why the mode appeared to do nothing.
+            viewWidth = w
+            viewHeight = h
+            val rw = (w * RENDER_SCALE).toInt().coerceAtLeast(1)
+            val rh = (h * RENDER_SCALE).toInt().coerceAtLeast(1)
+            bitmap = Bitmap.createBitmap(rw, rh, Bitmap.Config.ARGB_8888)
+            pixels = IntArray(rw * rh)
+            drawnWidth = rw
+            drawnHeight = rh
             val pending = ready
             ready = null
             pending?.invoke()
@@ -1003,6 +1036,7 @@ object OeaCalculatorApp {
             val token = ++generation
             val current = drawnWidth
             val height = drawnHeight
+            progressRows = height
             worker.execute(orderly {
                 for (index in source.indices) target[index] = OeaFractalEngine.colour(source[index], chosen, cap)
                 post(token) { bitmap?.setPixels(target, 0, current, 0, 0, current, height); invalidate() }
@@ -1015,6 +1049,7 @@ object OeaCalculatorApp {
             if (width <= 0 || height <= 0) return
             val token = ++generation
             message = null
+            progressRows = 0
             invalidate()
             val codesNow = LongArray(width * height)
             val formulaNow = formula
@@ -1053,7 +1088,12 @@ object OeaCalculatorApp {
                             val from = painted
                             val to = row
                             painted = row + 1
-                            post(token) { flush(codesNow, from, to, width, iterationsNow) }
+                            // progressRows is read on the UI thread, so it is set inside
+                            // the post rather than here on the worker.
+                            post(token) {
+                                flush(codesNow, from, to, width, iterationsNow)
+                                progressRows = to + 1
+                            }
                         }
                     }
                 )
@@ -1144,8 +1184,8 @@ object OeaCalculatorApp {
         private var pendingZoom = false
 
         private fun zoomAround(x: Float, y: Float, factor: Double) {
-            val width = drawnWidth
-            val height = drawnHeight
+            val width = viewWidth
+            val height = viewHeight
             if (width <= 0 || height <= 0) return
             val halfHeight = halfWidth * height / width
             // Screen point to the complex number under it, before and after.
@@ -1159,8 +1199,8 @@ object OeaCalculatorApp {
         }
 
         private fun pan(dx: Double, dy: Double) {
-            val width = drawnWidth
-            val height = drawnHeight
+            val width = viewWidth
+            val height = viewHeight
             if (width <= 0 || height <= 0) return
             val halfHeight = halfWidth * height / width
             centreRe += dx / width * 2 * halfWidth
@@ -1187,10 +1227,26 @@ object OeaCalculatorApp {
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
             canvas.drawColor(colors.card)
-            bitmap?.let { canvas.drawBitmap(it, 0f, 0f, paint) }
+            bitmap?.let {
+                // The bitmap is rendered below device density and stretched to the view.
+                canvas.drawBitmap(it, null, android.graphics.Rect(0, 0, width, height), paint)
+            }
             if (bitmap == null) {
                 paint.color = colors.textTertiary
                 canvas.drawText("Sizing the picture…", kit.dpf(12f), kit.dpf(20f), labelPaint)
+            } else if (progressRows < drawnHeight) {
+                // A render that is still running must say so. The old view drew whatever
+                // rows had arrived onto a blank bitmap with no indication that anything
+                // was happening, which is indistinguishable from a broken screen.
+                paint.color = colors.card
+                canvas.drawRoundRect(
+                    0f, height - kit.dpf(30f), width.toFloat(), height.toFloat(),
+                    kit.dpf(10f), kit.dpf(10f), paint
+                )
+                canvas.drawText(
+                    "Drawing… ${(100 * progressRows / drawnHeight.coerceAtLeast(1))}%",
+                    kit.dpf(12f), height - kit.dpf(12f), labelPaint
+                )
             }
             message?.let { text ->
                 // A readable error beats a blank square: it says the formula is the

@@ -107,21 +107,54 @@ internal object OeaFractalEngine {
         bail: Double,
         converge: Boolean = false
     ): Long {
+        // Compiling here would put a parse back on the per-pixel path, which is the
+        // defect this whole path exists to avoid; see [iterateCompiled].
+        val program = OeaFractalProgram.compile(formula) ?: return NOT_READABLE
+        return iterateCompiled(
+            program, zr0, zi0, cr, ci, pr, pi, maxIterations, bail, converge,
+            scratch = DoubleArray(program.maxDepth.coerceAtLeast(2) + 2),
+            out = DoubleArray(2)
+        )
+    }
+
+    /**
+     * One orbit, evaluated through an already-compiled [program].
+     *
+     * This is the hot path: [render] compiles once and calls this per pixel, so a step
+     * is a walk over a `DoubleArray` with no allocation and no parsing. [scratch] and
+     * [out] are caller-owned and reused, which is what keeps a 745,200-pixel image off
+     * the allocation path entirely.
+     */
+    fun iterateCompiled(
+        program: OeaFractalProgram,
+        zr0: Double,
+        zi0: Double,
+        cr: Double,
+        ci: Double,
+        pr: Double,
+        pi: Double,
+        maxIterations: Int,
+        bail: Double,
+        converge: Boolean,
+        scratch: DoubleArray,
+        out: DoubleArray
+    ): Long {
         var zr = zr0
         var zi = zi0
         val bail2 = bail * bail
         var iteration = 0
         while (iteration < maxIterations) {
-            val result = try {
-                evaluate(formula, zr, zi, cr, ci, pr, pi)
-            } catch (_: Escaped) {
+            val ok = try {
+                program.step(scratch, zr, zi, cr, ci, pr, pi, out)
+            } catch (_: OeaFractalProgram.Pole) {
                 // The orbit left through a pole. Escaped, at this iteration.
                 return escapedCode(iteration + 1, zr, zi)
-            } ?: return NOT_READABLE
-            val movedR = result[0] - zr
-            val movedI = result[1] - zi
-            zr = result[0]
-            zi = result[1]
+            }
+            if (!ok) return NOT_READABLE
+            val movedR = out[0] - zr
+            val movedI = out[1] - zi
+            zr = out[0]
+            zi = out[1]
             if (!zr.isFinite() || !zi.isFinite()) {
                 // Overflow is an escape: the orbit ran away, and pretending otherwise
                 // would colour the whole outside of the set as if it were inside.
@@ -741,6 +774,12 @@ internal object OeaFractalEngine {
         onRow: ((row: Int, codes: LongArray, last: Boolean) -> Unit)? = null
     ): Frame? {
         if (width <= 0 || height <= 0 || halfWidth <= 0.0 || !halfWidth.isFinite()) return null
+        // One parse for the whole image. The interpreter used to re-parse the formula
+        // for every iteration of every pixel -- 168 GB of allocation for one 1080x690
+        // card -- which is why the fractal mode never finished a frame.
+        val program = OeaFractalProgram.compile(formula) ?: return null
+        val scratch = DoubleArray(program.maxDepth.coerceAtLeast(2) + 2)
+        val out = DoubleArray(2)
         val halfHeight = halfWidth * height.toDouble() / width
         val codes = LongArray(width * height)
         val row = LongArray(width)
@@ -752,14 +791,14 @@ internal object OeaFractalEngine {
             for (x in 0 until width) {
                 val real = centreRe - halfWidth + (x + 0.5) * pixelWidth
                 val code = if (julia) {
-                    iterate(
-                        formula, real, imaginary, paramRe, paramIm,
-                        paramRe, paramIm, maxIterations, bail, converge
+                    iterateCompiled(
+                        program, real, imaginary, paramRe, paramIm,
+                        paramRe, paramIm, maxIterations, bail, converge, scratch, out
                     )
                 } else {
-                    iterate(
-                        formula, 0.0, 0.0, real, imaginary,
-                        paramRe, paramIm, maxIterations, bail, converge
+                    iterateCompiled(
+                        program, 0.0, 0.0, real, imaginary,
+                        paramRe, paramIm, maxIterations, bail, converge, scratch, out
                     )
                 }
                 if (code == NOT_READABLE) return null
@@ -805,11 +844,15 @@ internal object OeaFractalEngine {
      */
     fun readable(formula: String): Boolean {
         if (formula.isBlank()) return false
-        // z = 0 and c = 0 has an orbit that stays at 0 for every sane formula, so any
-        // failure here is the formula, not the numbers.
-        return iterate(formula, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 4, 4.0) != NOT_READABLE &&
-            iterate(formula, 0.3, 0.4, -0.7, 0.27, 0.0, 0.0, 4, 4.0) != NOT_READABLE &&
-            iterate(formula, 0.3, 0.4, -0.7, 0.27, 0.0, 0.0, 4, 4.0, converge = true) != NOT_READABLE
+        // The same compiler the renderer uses, so "readable" and "will draw" cannot
+        // disagree. A formula that compiles but always steps to a bad value is caught
+        // by running it at z = 0 and at a point off the origin.
+        val program = OeaFractalProgram.compile(formula) ?: return false
+        val scratch = DoubleArray(program.maxDepth.coerceAtLeast(2) + 2)
+        val out = DoubleArray(2)
+        return iterateCompiled(program, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 4, 4.0, false, scratch, out) != NOT_READABLE &&
+            iterateCompiled(program, 0.3, 0.4, -0.7, 0.27, 0.0, 0.0, 4, 4.0, false, scratch, out) != NOT_READABLE &&
+            iterateCompiled(program, 0.3, 0.4, -0.7, 0.27, 0.0, 0.0, 4, 4.0, true, scratch, out) != NOT_READABLE
     }
 
     // ------------------------------------------------------------ colour, and truth
