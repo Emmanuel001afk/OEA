@@ -1,0 +1,278 @@
+package com.oea.launcher.miniapps
+
+import android.content.Context
+import android.net.Uri
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * What is on the phone, sorted, counted and sized.
+ *
+ * ## Why
+ *
+ * A categories grid that shows "Downloads 3.5 GB" has to know how big the downloads
+ * are, and a provider will not tell you: `COLUMN_SIZE` on a folder is `-1`. The only
+ * way to answer is to list the folders and add up the files — which is a disk walk,
+ * and doing it every time the tab is opened would make the screen feel broken.
+ *
+ * So it is done once, on the worker, cached, and shown with its age. The first scan on
+ * a full phone takes a few seconds and the grid fills in as it goes; every later visit
+ * is instant, and a refresh is one button.
+ *
+ * ## What it is honest about
+ *
+ * * A category whose folders could not be read is shown as unavailable, not as zero.
+ *   "0 B of images" and "we could not look" are different statements.
+ * * The age of the index is always on screen. A count from three days ago is what it
+ *   says it is.
+ * * It is bounded. A whole-phone grant can hold a hundred thousand files; the walk
+ *   stops at [MAX_ENTRIES] and says so, rather than running until the app is killed.
+ */
+internal object OeaFileIndex {
+
+    private const val PREFS = "oea_file_index"
+    private const val KEY = "index"
+    const val MAX_DEPTH = 6
+    const val MAX_ENTRIES = 20000
+    private const val MAX_SERIALISED = 4000
+
+    /** One file, with enough about it to be listed, searched and categorised. */
+    data class Item(
+        val name: String,
+        val uri: String,
+        val size: Long,
+        val modified: Long,
+        val category: OeaFileCategory,
+        /** The folder it was found in, for the subtitle and for opening its parent. */
+        val folder: String,
+    )
+
+    /**
+     * The result of one walk.
+     *
+     * [truncated] and [unreadable] are part of the answer, not diagnostics: a size that
+     * left something out has to say so or the number is a lie.
+     */
+    data class Snapshot(
+        val at: Long,
+        val items: List<Item>,
+        val truncated: Boolean,
+        val unreadable: Int,
+        val rootsWalked: Int,
+    ) {
+        fun totalBytes(category: OeaFileCategory): Long =
+            items.sumOf { if (it.category == category) it.size.coerceAtLeast(0) else 0L }
+
+        fun count(category: OeaFileCategory): Int = items.count { it.category == category }
+
+        fun of(category: OeaFileCategory): List<Item> = items.filter { it.category == category }
+
+        fun matches(query: String): List<Item> {
+            val q = query.trim()
+            if (q.isEmpty()) return emptyList()
+            // Name first, then folder: "the thing in Documents called invoice" is a
+            // search people actually type, and both halves should find it.
+            return items.filter {
+                it.name.contains(q, ignoreCase = true) || it.folder.contains(q, ignoreCase = true)
+            }
+        }
+
+        companion object {
+            val EMPTY = Snapshot(0L, emptyList(), false, 0, 0)
+        }
+    }
+
+    /**
+     * Walks every granted root and returns everything it could read.
+     *
+     * [onProgress] is called with the items collected so far so the grid can fill in
+     * while it runs; a caller that does not care passes nothing.
+     */
+    fun scan(
+        context: Context,
+        roots: List<OeaStorage.Root>,
+        cancelled: () -> Boolean = { false },
+        onProgress: (Snapshot) -> Unit = {}
+    ): Snapshot {
+        val items = ArrayList<Item>()
+        val seen = HashSet<String>()
+        var unreadable = 0
+        var walked = 0
+        var truncated = false
+
+        for (root in roots) {
+            if (cancelled()) break
+            val tree = root.toUri() ?: continue
+            val start = OeaStorage.treeRoot(tree) ?: continue
+            if (!OeaStorage.hasAccess(context, root) && !OeaStorage.reattach(context, root)) {
+                // A grant that has been taken away is not an empty folder. Count it so
+                // the snapshot can say the picture is incomplete.
+                unreadable++
+                continue
+            }
+            walked++
+            walk(context, tree, start, root.label, 0, items, seen, cancelled) {
+                if (items.size >= MAX_ENTRIES) truncated = true
+                if (unreadable < 0) unreadable = 0
+                onProgress(Snapshot(System.currentTimeMillis(), items.toList(), truncated, unreadable, walked))
+            }
+            if (items.size >= MAX_ENTRIES) {
+                truncated = true
+                break
+            }
+        }
+        return Snapshot(System.currentTimeMillis(), items, truncated, unreadable, walked)
+    }
+
+    private fun walk(
+        context: Context,
+        tree: Uri,
+        folder: Uri,
+        label: String,
+        depth: Int,
+        into: MutableList<Item>,
+        seen: MutableSet<String>,
+        cancelled: () -> Boolean,
+        progress: () -> Unit
+    ) {
+        if (depth > MAX_DEPTH || into.size >= MAX_ENTRIES || cancelled()) return
+        val id = OeaStorage.documentIdOf(folder) ?: return
+        if (!seen.add(id)) return
+        val children = OeaStorage.list(context, tree, folder) ?: return
+        val folderName = OeaStorage.documentName(context, folder) ?: label
+        for (child in children) {
+            if (into.size >= MAX_ENTRIES) return
+            if (child.isDirectory) {
+                walk(context, tree, child.uri, label, depth + 1, into, seen, cancelled, progress)
+            } else {
+                into.add(
+                    Item(
+                        name = child.name,
+                        uri = child.uri.toString(),
+                        size = child.size,
+                        modified = child.lastModified,
+                        category = OeaFileCategory.of(child.name, child.mime, folderName),
+                        folder = folderName
+                    )
+                )
+                if (into.size % 200 == 0) progress()
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------- storage
+
+    /** A volume the phone has, and how full it is. */
+    data class Volume(val label: String, val total: Long, val free: Long) {
+        val used: Long get() = (total - free).coerceAtLeast(0)
+        val fraction: Double get() = if (total <= 0) 0.0 else used.toDouble() / total.toDouble()
+    }
+
+    /**
+     * The volumes this phone has.
+     *
+     * Internal storage always; the SD card when the system reports one. Read from
+     * [android.os.StatFs], which is about the volume and needs no permission and no
+     * grant — it is the same figure Settings shows.
+     */
+    fun volumes(context: Context): List<Volume> {
+        val out = ArrayList<Volume>(2)
+        runCatching {
+            val stat = android.os.StatFs(android.os.Environment.getDataDirectory().path)
+            val total = stat.blockCountLong * stat.blockSizeLong
+            if (total > 0) {
+                out.add(Volume("Internal storage", total, stat.availableBlocksLong * stat.blockSizeLong))
+            }
+        }
+        runCatching {
+            val external = context.getExternalFilesDir(null)
+            val state = android.os.Environment.getExternalStorageState()
+            if (external != null && state == android.os.Environment.MEDIA_MOUNTED) {
+                val stat = android.os.StatFs(external.path)
+                val total = stat.blockCountLong * stat.blockSizeLong
+                // The card must be a different volume from the one above, or it is the
+                // same number twice under two names.
+                if (total > 0 && out.none { it.total == total }) {
+                    out.add(
+                        Volume(
+                            "SD card",
+                            total,
+                            stat.availableBlocksLong * stat.blockSizeLong
+                        )
+                    )
+                }
+            }
+        }
+        return out
+    }
+
+    // --------------------------------------------------------------- persistence
+
+    /** The last snapshot, or [Snapshot.EMPTY] when the index has never been built. */
+    fun load(context: Context): Snapshot {
+        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null)
+            ?: return Snapshot.EMPTY
+        return runCatching {
+            val o = JSONObject(raw)
+            val array = o.optJSONArray("items") ?: JSONArray()
+            val items = (0 until array.length()).mapNotNull { index ->
+                val i = array.optJSONObject(index) ?: return@mapNotNull null
+                Item(
+                    name = i.optString("name"),
+                    uri = i.optString("uri"),
+                    size = i.optLong("size", -1L),
+                    modified = i.optLong("modified"),
+                    category = runCatching { OeaFileCategory.valueOf(i.optString("category")) }
+                        .getOrDefault(OeaFileCategory.OTHER),
+                    folder = i.optString("folder"),
+                )
+            }
+            Snapshot(
+                at = o.optLong("at"),
+                items = items,
+                truncated = o.optBoolean("truncated"),
+                unreadable = o.optInt("unreadable"),
+                rootsWalked = o.optInt("roots"),
+            )
+        }.getOrDefault(Snapshot.EMPTY)
+    }
+
+    /**
+     * Stores a snapshot.
+     *
+     * Only the newest [MAX_SERIALISED] entries are kept. The grid needs the *counts and
+     * sizes* of every category, which is a few hundred bytes, and the list needs enough
+     * to show — writing twenty thousand rows of JSON to SharedPreferences on a phone
+     * would cost more than the walk it is caching.
+     */
+    fun save(context: Context, snapshot: Snapshot) {
+        val items = snapshot.items
+            .sortedByDescending { it.modified }
+            .take(MAX_SERIALISED)
+        val array = JSONArray()
+        items.forEach { item ->
+            array.put(
+                JSONObject()
+                    .put("name", item.name)
+                    .put("uri", item.uri)
+                    .put("size", item.size)
+                    .put("modified", item.modified)
+                    .put("category", item.category.name)
+                    .put("folder", item.folder)
+            )
+        }
+        val json = JSONObject()
+            .put("at", snapshot.at)
+            .put("items", array)
+            .put("truncated", snapshot.truncated)
+            .put("unreadable", snapshot.unreadable)
+            .put("roots", snapshot.rootsWalked)
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(KEY, json.toString())
+            .apply()
+    }
+
+    fun clear(context: Context) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(KEY).apply()
+    }
+}

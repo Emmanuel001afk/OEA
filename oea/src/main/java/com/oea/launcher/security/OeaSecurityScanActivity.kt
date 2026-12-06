@@ -171,6 +171,27 @@ class OeaSecurityScanActivity : Activity() {
         }
         content.addView(statusCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = kit.dp(10) })
 
+        // ---- the one thing to press ---------------------------------------------
+        // AVG's home screen is a single large scan button with the last-scan time
+        // printed underneath it; everything else is a card below. OEA offered four
+        // equally-weighted buttons in two rows, so there was no obvious action and the
+        // screen read as a menu rather than as protection. The dominant button scans
+        // everything OEA can read; the narrower scans are rows underneath.
+        val scanButton = kit.primaryButton(
+            if (busy) "Scanning…" else "Scan now",
+            R.drawable.oic_shield_fill
+        ) { scanEverything() }
+        scanButton.alpha = if (busy) 0.55f else 1f
+        content.addView(scanButton, LinearLayout.LayoutParams(-1, kit.dp(54)).apply { bottomMargin = kit.dp(6) })
+        content.addView(
+            kit.text(
+                if (last == null) "Has not run yet — reads every app you installed"
+                else "Last scan " + OeaScanHistory.age(last.at) + " · reads every app you installed",
+                12.5f, palette.textSecondary
+            ).apply { gravity = Gravity.CENTER_HORIZONTAL; setPadding(0, 0, 0, kit.dp(12)) },
+            LinearLayout.LayoutParams(-1, -2)
+        )
+
         val stats = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         // The first tile is the engine that needs nothing. Putting the imported
         // count first made the screen read as "useless until you find a list",
@@ -185,24 +206,39 @@ class OeaSecurityScanActivity : Activity() {
         )
         content.addView(stats, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = kit.dp(10) })
 
-        val scanRow = kit.buttonRow(
-            kit.primaryButton(if (busy) "Working…" else "Scan apps", R.drawable.oic_shield_fill) { scanApps() },
-            kit.tonalButton("Scan file", R.drawable.oic_folder) { pick(FILE_REQUEST) }
-        )
-        scanRow.alpha = if (busy) 0.55f else 1f
-        content.addView(scanRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = kit.dp(8) })
+        // What is left is the narrower work, as rows: each one answers a question the
+        // full scan does not, and each one says which question that is.
+        kit.sectionTitle(content, "Scans")
+        val scanGroup = kit.group(content)
+        kit.row(
+            scanGroup, R.drawable.oic_search, "Read app code only",
+            "What each installed app can do, with no hash list", chevron = true
+        ) { if (!busy) deepScanApps() }
+        kit.row(
+            scanGroup, R.drawable.oic_file_download, "Check apps against a hash list",
+            "Exact-file matching against a list you import", chevron = true
+        ) { if (!busy) scanApps() }
+        kit.row(
+            scanGroup, R.drawable.oic_folder, "Read one file",
+            "Pick an APK and OEA reads its code, not its name", chevron = true
+        ) { if (!busy) pick(DEEP_FILE_REQUEST) }
+        kit.row(
+            scanGroup, R.drawable.oic_text_fields, "Check one file's SHA-256",
+            "Against the list, when you already have a signature", chevron = true
+        ) { if (!busy) pick(FILE_REQUEST) }
 
-        // The scan that needs nothing from anyone. The rows above compare a file
-        // against a list someone else has to supply; this one reads the app's own
-        // code and permissions and says what it finds. It is the OEA-built half of
-        // the antivirus, and it is the half that still works on a fresh install
-        // with no list imported and no network.
-        val deepRow = kit.buttonRow(
-            kit.tonalButton("Read app code", R.drawable.oic_search) { deepScanApps() },
-            kit.tonalButton("Read a file", R.drawable.oic_folder) { pick(DEEP_FILE_REQUEST) }
-        )
-        deepRow.alpha = if (busy) 0.55f else 1f
-        content.addView(deepRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = kit.dp(8) })
+        // ---- automatic scan -----------------------------------------------------
+        // AVG states this as a sentence — "We'll check your device daily at 14:45." —
+        // with a chevron to the picker, so the schedule is readable without opening
+        // anything. OEA had none of this: the only way a phone got checked was somebody
+        // remembering to press a button, which is the same as not having protection.
+        kit.sectionTitle(content, "Protection")
+        val scheduleGroup = kit.group(content)
+        kit.row(
+            scheduleGroup, R.drawable.oic_schedule, "Automatic scan",
+            automaticSummary(),
+            chevron = true
+        ) { showSchedulePicker() }
         kit.note(
             content,
             OeaMalwareEngine.methodSentence() + " It reads what an app asks for and what its " +
@@ -293,6 +329,73 @@ class OeaSecurityScanActivity : Activity() {
         )
     }
 
+    // ------------------------------------------------------------- resolving a finding
+
+    /**
+     * A finding the user can act on.
+     *
+     * AVG's result screen does not stop at "2 threats found": each row carries the
+     * action that resolves it. OEA's report was one long string, so a user who read it
+     * still had to work out what to do. This turns the packages named in a report into
+     * rows with the two actions Android actually offers — open the app's own settings,
+     * or uninstall through the system installer — and one for OEA's own detail.
+     *
+     * Nothing here removes anything itself. Uninstalling goes through the platform's
+     * dialog, because OEA does not get to delete an app on its own authority.
+     */
+    private fun showFindings(title: String, body: String) {
+        val packages = PACKAGE_PATTERN.findAll(body).map { it.groupValues[1] }.distinct().toList()
+        if (packages.isEmpty()) {
+            showReport(title, body)
+            return
+        }
+        content.removeAllViews()
+        content.addView(
+            kit.chip("‹ Back", false) { attach() },
+            LinearLayout.LayoutParams(-2, kit.dp(38)).apply { bottomMargin = kit.dp(8) }
+        )
+        kit.sectionTitle(content, title)
+        kit.note(content, "${packages.size} app(s) worth looking at. Each row opens the app's own settings, where Android offers uninstall.")
+
+        val group = kit.group(content)
+        packages.forEach { pkg ->
+            val info = runCatching { packageManager.getApplicationInfo(pkg, 0) }.getOrNull()
+            val label = info?.let {
+                runCatching { packageManager.getApplicationLabel(it).toString() }.getOrNull()
+            } ?: pkg
+            val installed = info != null
+            kit.row(
+                group,
+                R.drawable.oic_phone_android,
+                label,
+                if (installed) "$pkg · tap for settings and uninstall" else "$pkg · no longer installed",
+                chevron = installed
+            ) {
+                if (installed) openAppSettings(pkg)
+            }
+        }
+
+        // The installed state is checked now, not remembered: an app that was
+        // uninstalled since the scan should not show as still installed.
+        val missing = packages.count { runCatching { packageManager.getApplicationInfo(it, 0) }.isFailure }
+        if (missing > 0) {
+            kit.note(content, "$missing of these are no longer installed — the finding is history, not a current state.")
+        }
+        val detail = kit.group(content)
+        kit.row(detail, R.drawable.oic_text_fields, "Full report", "What was read and what matched", chevron = true) {
+            showReport(title, body)
+        }
+    }
+
+    /** Opens the system's own per-app screen, which is where uninstall lives. */
+    private fun openAppSettings(packageName: String) {
+        val intent = Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+            .setData(Uri.fromParts("package", packageName, null))
+        runCatching { startActivity(intent) }.onFailure {
+            toast("Android did not open the app's settings")
+        }
+    }
+
     private fun showReport(title: String, body: String) {
         lastReportTitle = title
         lastReportBody = body
@@ -300,6 +403,201 @@ class OeaSecurityScanActivity : Activity() {
         // never reopens showing a message that says a scan is running when none is.
         if (!busy) OeaScanHistory.rememberReport(this, title, body)
         render()
+    }
+
+    /**
+     * The one button.
+     *
+     * AVG's home screen is a single scan; everything else is narrower work behind it.
+     * This runs both of OEA's engines — the hash pass, which needs an imported list,
+     * and the code read, which needs nothing — and reports them together the way a
+     * full scan is reported: how many apps, how many readable, how many findings, how
+     * long it took. A list that was never imported contributes nothing rather than
+     * blocking the scan, because the code read is the half that always works.
+     */
+    private fun scanEverything() {
+        if (busy) return
+        val started = System.currentTimeMillis()
+        runTask("Full scan", "Reading every app you installed… this can take a minute") {
+            val db = readDatabase()
+            val apps = packageManager.getInstalledApplications(0)
+                .filter { it.flags and ApplicationInfo.FLAG_SYSTEM == 0 }
+            var read = 0
+            var hashed = 0
+            var unread = 0
+            val flagged = ArrayList<String>()
+            val matched = ArrayList<String>()
+
+            apps.forEach { app ->
+                if (Thread.currentThread().isInterrupted) throw InterruptedIOException("Scan cancelled")
+                val apk = app.sourceDir?.let(::File)
+                if (apk == null || !apk.isFile) {
+                    unread++
+                    return@forEach
+                }
+                val label = runCatching { packageManager.getApplicationLabel(app).toString() }
+                    .getOrDefault(app.packageName)
+
+                // The code read: what the app can do. Never needs a list.
+                val report = OeaMalwareScanner.scan(apk)
+                if (report.verdict == OeaMalwareEngine.Verdict.UNSCANNED) {
+                    unread++
+                    return@forEach
+                }
+                read++
+                if (report.detections.isNotEmpty()) {
+                    flagged += buildString {
+                        append("• ").append(label).append(" (").append(app.packageName).append(")\n")
+                        append("  ").append(OeaMalwareEngine.verdictLabel(report.verdict))
+                        append(" — ").append(report.detections.size)
+                        append(if (report.detections.size == 1) " finding\n" else " findings\n")
+                        report.detections.forEach { detection ->
+                            append("    ◦ ").append(detection.title)
+                            append(" [").append(detection.weight.label).append("]\n")
+                        }
+                        append("  ").append(OeaMalwareEngine.verdictSentence(report)).append('\n')
+                    }
+                }
+
+                // The hash pass: only when a list exists. Silence here would read as
+                // "checked and clean", so the count of files actually hashed is shown.
+                if (db.hashes.isNotEmpty()) {
+                    runCatching {
+                        var hit: OeaSignatureEngine.Result? = null
+                        apk.inputStream().use { hit = OeaSignatureEngine.scan(it, db.hashes) }
+                        hashed++
+                        val result = hit
+                        if (result != null && (result.testFile || result.matched)) {
+                            matched += "• $label (${app.packageName})\n  ${result.sha256}"
+                        }
+                    }
+                }
+            }
+
+            val seconds = ((System.currentTimeMillis() - started) / 1000).coerceAtLeast(1)
+            val body = buildString {
+                append("Scan complete\n")
+                append("Apps read: ").append(read).append(" of ").append(apps.size).append('\n')
+                append("Files hashed: ").append(if (db.hashes.isEmpty()) "not checked (no list imported)" else hashed.toString()).append('\n')
+                append("Findings: ").append(flagged.size + matched.size).append('\n')
+                append("Duration: ").append(seconds).append("s\n")
+                if (unread > 0) append("Unreadable: ").append(unread).append(" (not judged)\n")
+                append('\n')
+                if (flagged.isEmpty() && matched.isEmpty()) {
+                    append("No rule matched and no signature matched.\n\n")
+                    append(OeaMalwareEngine.verdictSentence(OeaMalwareEngine.Report(OeaMalwareEngine.Facts(), emptyList())))
+                } else {
+                    if (flagged.isNotEmpty()) {
+                        append(flagged.size).append(if (flagged.size == 1) " app" else " apps")
+                        append(" worth reading:\n\n").append(flagged.joinToString("\n"))
+                    }
+                    if (matched.isNotEmpty()) {
+                        append('\n').append(matched.size).append(" signature match(es):\n\n")
+                        append(matched.joinToString("\n"))
+                    }
+                }
+                append("\n\n").append(OeaMalwareEngine.methodSentence())
+            }
+            record("full", "Full scan", read, body)
+        }
+    }
+
+    // ------------------------------------------------------------ automatic scan
+
+    private val schedulePrefs by lazy { getSharedPreferences("oea_security_schedule", MODE_PRIVATE) }
+
+    /**
+     * What the automatic scan is set to, in one sentence.
+     *
+     * The wording is the point. "Automatic scan — On" does not tell anyone when it
+     * happens, and a schedule you cannot see is a schedule you cannot trust. AVG writes
+     * the hour out; so does this.
+     */
+    private fun automaticSummary(): String {
+        if (!schedulePrefs.getBoolean("on", false)) {
+            return "Off — tap to choose a time"
+        }
+        val hour = schedulePrefs.getInt("hour", 3)
+        val minute = schedulePrefs.getInt("minute", 0)
+        val stamp = String.format(java.util.Locale.US, "%02d:%02d", hour, minute)
+        val next = nextRun(hour, minute)
+        return "Daily at $stamp · next " + OeaScanHistory.age(next).replace("ago", "from now")
+    }
+
+    /** The next wall-clock time [hour]:[minute] falls, today or tomorrow. */
+    private fun nextRun(hour: Int, minute: Int): Long {
+        val calendar = java.util.Calendar.getInstance().apply {
+            set(java.util.Calendar.HOUR_OF_DAY, hour)
+            set(java.util.Calendar.MINUTE, minute)
+            set(java.util.Calendar.SECOND, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+            if (timeInMillis <= System.currentTimeMillis()) add(java.util.Calendar.DAY_OF_YEAR, 1)
+        }
+        return calendar.timeInMillis
+    }
+
+    /**
+     * The schedule sheet.
+     *
+     * A day row and a time, because that is the decision being made. It writes the
+     * preference and arms (or cancels) the alarm in [OeaScanScheduler] on the way out,
+     * so the setting and the thing that actually wakes up can never disagree.
+     */
+    private fun showSchedulePicker() {
+        val on = schedulePrefs.getBoolean("on", false)
+        val hour = schedulePrefs.getInt("hour", 3)
+        val minute = schedulePrefs.getInt("minute", 0)
+
+        fun commit(enabled: Boolean, h: Int, m: Int) {
+            schedulePrefs.edit().putBoolean("on", enabled).putInt("hour", h).putInt("minute", m).apply()
+            if (enabled) OeaScanScheduler.arm(this, h, m) else OeaScanScheduler.cancel(this)
+            attach()
+        }
+
+        content.removeAllViews()
+        content.addView(
+            kit.chip("‹ Back", false) { attach() },
+            LinearLayout.LayoutParams(-2, kit.dp(38)).apply { bottomMargin = kit.dp(8) }
+        )
+        kit.sectionTitle(content, "Automatic scan")
+        kit.note(
+            content,
+            if (on) "OEA checks your installed apps once a day and records the result in Scan history."
+            else "Automatic scanning is off. Nothing is checked unless you press Scan now."
+        )
+
+        val group = kit.group(content)
+        kit.row(
+            group, R.drawable.oic_schedule, "Daily scan",
+            if (on) "On" else "Off", chevron = false
+        ) {
+            commit(!on, hour, minute)
+            showSchedulePicker()
+        }
+
+        // The time. A wheel of 24 buttons is unusable on a phone; the system's own
+        // picker is the control people already know how to work, and it is one line of
+        // code instead of a hand-built scroller that would be worse in every way.
+        kit.row(
+            group, R.drawable.oic_history, "Time",
+            String.format(java.util.Locale.US, "%02d:%02d", hour, minute), chevron = true
+        ) {
+            android.app.TimePickerDialog(
+                this,
+                { _, h, m -> commit(true, h, m); showSchedulePicker() },
+                hour,
+                minute,
+                true
+            ).show()
+        }
+
+        // What it does. No promises about background guarantees the OS does not make.
+        kit.note(
+            content,
+            "Android decides when a background check runs, so the time is when OEA asks " +
+                "for it rather than a guarantee. The result appears in Scan history either way, " +
+                "and the last completed scan is always shown on the main screen."
+        )
     }
 
     /**
@@ -402,7 +700,16 @@ class OeaSecurityScanActivity : Activity() {
             runOnUiThread {
                 if (!isFinishing && !isDestroyed) {
                     busy = false
-                    showReport(title, result)
+                    // A finished scan goes to the findings screen, where each app it
+                    // names is a row with the action that resolves it. Everything else
+                    // (imports, errors, a single file's signature) stays as text.
+                    if (result.contains("Scan complete") || result.contains("worth reading") ||
+                        result.contains("match(es) detected")
+                    ) {
+                        showFindings(title, result)
+                    } else {
+                        showReport(title, result)
+                    }
                 }
             }
         }
@@ -624,9 +931,25 @@ class OeaSecurityScanActivity : Activity() {
         super.onDestroy()
     }
 
+    /** A toast here, since this screen has no kit-level helper for one. */
+    private fun toast(message: String) =
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+
     companion object {
         private const val FILE_REQUEST = 7211
         private const val DATABASE_REQUEST = 7212
         private const val DEEP_FILE_REQUEST = 7214
+
+        /**
+         * Finds the package names a report writes in parentheses.
+         *
+         * Every engine on this screen writes `Label (com.example.app)`, which makes the
+         * name the one stable identifier in a human-readable report. Matching Android's
+         * package grammar — at least two dot-separated segments of letters, digits and
+         * underscores — keeps a file name or a version number from being mistaken for
+         * an app.
+         */
+        private val PACKAGE_PATTERN =
+            Regex("""\(([a-zA-Z][a-zA-Z0-9_]*(?:\.[a-zA-Z0-9_]+)+)\)""")
     }
 }
