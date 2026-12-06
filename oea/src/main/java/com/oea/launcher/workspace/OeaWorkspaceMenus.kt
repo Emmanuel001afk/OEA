@@ -27,6 +27,7 @@ import android.widget.TextView
 import com.oea.launcher.OeaLauncherActivity
 import com.oea.launcher.R
 import com.oea.launcher.applock.OeaAppFreezer
+import com.oea.launcher.applock.OeaAppLockPin
 import com.oea.launcher.applock.OeaAppLockStore
 import com.oea.launcher.assistant.OeaAssistant
 import com.oea.launcher.data.OeaDataStore
@@ -906,8 +907,16 @@ internal class OeaWorkspaceMenus(private val w: OeaWorkspace) {
         val k = activityKit() ?: return
         val key = w.appKey(app)
         if (OeaAppLockStore.isLocked(context, key)) {
+            val waiting = OeaAppLockStore.waitRemaining(context)
+            if (waiting > 0L) {
+                w.post { k.confirm("App Lock is paused", OeaAppLockPin.waitMessage(waiting) + " Wrong attempts are counted across every locked app.", "OK", negative = "") }
+                return
+            }
             k.prompt("Unlock ${app.label}", "Enter your OEA App Lock PIN to remove the lock.", "PIN", numeric = true, password = true, confirmLabel = "Remove lock") { pin ->
-                if (!OeaAppLockStore.verifyPin(context, pin)) return@prompt "Incorrect PIN"
+                if (!OeaAppLockStore.verifyPin(context, pin)) {
+                    val wait = OeaAppLockStore.waitRemaining(context)
+                    return@prompt if (wait > 0L) OeaAppLockPin.waitMessage(wait) else "Incorrect PIN"
+                }
                 OeaAppLockStore.setLocked(context, key, false)
                 w.refreshBadges()
                 null
@@ -920,8 +929,8 @@ internal class OeaWorkspaceMenus(private val w: OeaWorkspace) {
             w.toast("${app.label} locked")
             return
         }
-        k.prompt("Create App Lock PIN", "Choose a 4–8 digit PIN. OEA asks for it whenever a locked app is opened.", "New PIN", numeric = true, password = true, confirmLabel = "Lock app") { pin ->
-            if (pin.length !in 4..8 || !pin.all(Char::isDigit)) return@prompt "PIN must be 4–8 digits"
+        k.prompt("Create App Lock PIN", "OEA asks for it whenever a locked app is opened. Repeated digits and runs like 1234 are refused.", "New PIN", numeric = true, password = true, confirmLabel = "Lock app") { pin ->
+            OeaAppLockPin.validate(pin)?.let { return@prompt it }
             OeaAppLockStore.setPin(context, pin)
             OeaAppLockStore.setLocked(context, key, true)
             w.refreshBadges()
@@ -931,8 +940,17 @@ internal class OeaWorkspaceMenus(private val w: OeaWorkspace) {
 
     fun showUnlockPrompt(app: OeaAppInfo, onSuccess: () -> Unit) {
         val k = activityKit() ?: return
+        val waiting = OeaAppLockStore.waitRemaining(context)
+        if (waiting > 0L) {
+            w.post { k.confirm("App Lock is paused", OeaAppLockPin.waitMessage(waiting) + " Wrong attempts are counted across every locked app.", "OK", negative = "") }
+            return
+        }
         k.prompt("Unlock ${app.label}", "This app is protected by OEA App Lock.", "PIN", numeric = true, password = true, confirmLabel = "Unlock") { pin ->
-            if (!OeaAppLockStore.verifyPin(context, pin)) return@prompt "Incorrect PIN"
+            if (!OeaAppLockStore.verifyPin(context, pin)) {
+                val wait = OeaAppLockStore.waitRemaining(context)
+                return@prompt if (wait > 0L) OeaAppLockPin.waitMessage(wait) else "Incorrect PIN"
+            }
+            runCatching { OeaAppLockStore.upgradePin(context, pin) }
             w.post { onSuccess() }
             null
         }

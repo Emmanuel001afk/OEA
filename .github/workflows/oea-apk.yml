@@ -1190,6 +1190,26 @@ jobs:
           grep -Fq 'internal object OeaProtectionState' "$PSA"
           grep -Fq 'fun headline(): String' "$PSA"
           ! grep -Fq 'is safe' "$PSA"
+          # App Lock: a stretched PIN, refusal of guessable ones, and a lockout that
+          # every entry point shares.
+          ALP=oea/src/main/java/com/oea/launcher/applock/OeaAppLockPin.kt
+          ALA=oea/src/main/java/com/oea/launcher/applock/OeaAppLockAttempts.kt
+          ALS=oea/src/main/java/com/oea/launcher/applock/OeaAppLockStore.kt
+          grep -Fq 'internal object OeaAppLockPin' "$ALP"
+          grep -Fq 'PBKDF2WithHmacSHA256' "$ALP"
+          grep -Fq 'fun validate(pin: String): String?' "$ALP"
+          grep -Fq 'fun waitAfter(failures: Int): Long' "$ALP"
+          grep -Fq 'MAX_WAIT_MS' "$ALP"
+          grep -Fq 'internal object OeaAppLockAttempts' "$ALA"
+          grep -Fq 'fun upgradePin(context: Context, pin: String)' "$ALS"
+          grep -Fq 'fun waitRemaining(context: Context' "$ALS"
+          grep -Fq 'fun unprotectedRisky(' "$ALS"
+          # One unlock path, so the counter cannot be side-stepped by another door.
+          grep -Fq 'private fun askForPin(title: String, subtitle: String, onSuccess: () -> Unit)' \
+            oea/src/main/java/com/oea/launcher/OeaSystemToolsActivity.kt
+          # The old weak default is gone from the entry points.
+          ! grep -Fq 'pin.length !in 4..8' oea/src/main/java/com/oea/launcher/OeaSystemToolsActivity.kt
+          ! grep -Fq 'pin.length !in 4..8' oea/src/main/java/com/oea/launcher/workspace/OeaWorkspaceMenus.kt
           grep -Fq 'internal object OeaRulesCheck' "$RCH"
           grep -Fq 'OeaProtectionState.record(context, report, trigger)' "$RCH"
           grep -Fq 'private fun showAutomaticCheck(host: Activity, kit: OeaAppKit)' "$CSL"
@@ -1476,6 +1496,7 @@ jobs:
             --tests 'com.oea.launcher.security.OeaScanHistoryTest' \
             --tests 'com.oea.launcher.security.OeaScanScheduleTest' \
             --tests 'com.oea.launcher.security.OeaProtectionStateTest' \
+            --tests 'com.oea.launcher.applock.OeaAppLockPinTest' \
             --tests 'com.oea.launcher.miniapps.OeaStorageNameTest' \
             --tests 'com.oea.launcher.miniapps.OeaFileCategoryTest' \
             --tests 'com.oea.launcher.miniapps.OeaFileIndexTest' \

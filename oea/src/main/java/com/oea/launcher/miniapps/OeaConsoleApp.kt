@@ -272,6 +272,27 @@ object OeaConsoleApp {
                         "Old target SDK on a phone-facing app means missing years of Android hardening", chevron = false
                     )
 
+                    // The finding and the lock, in the same place. An app the rules
+                    // called dangerous that opens without a PIN is the one combination
+                    // neither screen was showing.
+                    if (guard != null && guard.flagged > 0) {
+                        kit.sectionTitle(content, "Findings vs App Lock")
+                        val lockGroup = kit.group(content)
+                        kit.row(
+                            lockGroup, R.drawable.oic_lock, "Lock the flagged apps",
+                            "${guard.flagged} flagged · ${com.oea.launcher.applock.OeaAppLockStore.lockedApps(host).size} locked. " +
+                                "A finding does not lock anything by itself.",
+                            chevron = true
+                        ) {
+                            runCatching {
+                                host.startActivity(
+                                    Intent(host, com.oea.launcher.OeaSystemToolsActivity::class.java)
+                                        .putExtra(com.oea.launcher.OeaSystemToolsActivity.EXTRA_SCREEN, "privacy")
+                                )
+                            }.onFailure { consoleToast(host, "Privacy settings unavailable") }
+                        }
+                    }
+
                     kit.sectionTitle(content, "Checks that run themselves")
                     val auto = kit.group(content)
                     val autoRules = com.oea.launcher.security.OeaProtectionState.automatic(host)
@@ -1155,7 +1176,7 @@ object OeaConsoleApp {
                 }
             }
             kit.row(g, R.drawable.oic_wallpaper, "Wallpaper cache", "OEA's downscaled wallpaper copies", value = "Manage") {
-                try { host.startActivity(Intent(host, com.oea.launcher.OeaSystemToolsActivity::class.java).putExtra(com.oea.launcher.OeaSystemToolsActivity.EXTRA_SCREEN, "wallpaper")) } catch (_: Throwable) {}
+                try { host.startActivity(Intent(host, com.oea.launcher.OeaSystemToolsActivity::class.java).putExtra(com.oea.launcher.com.oea.launcher.OeaSystemToolsActivity.EXTRA_SCREEN, "wallpaper")) } catch (_: Throwable) {}
             }
             kit.row(g, R.drawable.oic_photo_library, "OEA Camera photos", "Photos in Pictures/OEA", value = "Open") {
                 try { host.startActivity(Intent(Intent.ACTION_VIEW).setType("image/*")) } catch (_: Throwable) {}
@@ -1218,7 +1239,7 @@ object OeaConsoleApp {
             }
             kit.row(g, R.drawable.oic_thermostat, "Battery temperature", temp, chevron = false)
             kit.row(g, R.drawable.oic_battery_charging_full, "LOW mode (Ultra Saving)", com.oea.launcher.perf.OeaLowMode.summary(host)) {
-                try { host.startActivity(Intent(host, com.oea.launcher.OeaSystemToolsActivity::class.java).putExtra(com.oea.launcher.OeaSystemToolsActivity.EXTRA_SCREEN, "low").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Throwable) {}
+                try { host.startActivity(Intent(host, com.oea.launcher.OeaSystemToolsActivity::class.java).putExtra(com.oea.launcher.com.oea.launcher.OeaSystemToolsActivity.EXTRA_SCREEN, "low").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Throwable) {}
             }
             kit.row(g, R.drawable.oic_battery_full, "Power save mode", if (isPowerSaveMode(host)) "ON • Android battery saver" else "OFF", chevron = false)
             kit.row(g, R.drawable.oic_battery_charging_full, "Device ultra saving", if (isDeviceInUltraPowerSaving(host)) "ON • OEM ultra saving may block mini-apps" else "OFF • Normal", chevron = false)
