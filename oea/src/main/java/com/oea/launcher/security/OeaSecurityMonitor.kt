@@ -71,6 +71,10 @@ class OeaSecurityScanJob : JobService() {
         // this, the watch had nothing to say until the user imported a signature
         // database from somewhere else.
         checkRules(pkg, stopped)
+        // A new install changes the answer on the security home card, so the card is
+        // refreshed here rather than waiting for the next manual scan. Without this
+        // the screen kept saying "checked 3 days ago" while a new app sat unchecked.
+        if (!stopped()) runCatching { OeaRulesCheck.run(this, "install") }
         // Then the optional SHA-256 list, for the code-level check the rules cannot do.
         val database = File(filesDir, "security/signatures.txt")
         if (!database.isFile) return
