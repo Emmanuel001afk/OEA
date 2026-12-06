@@ -29,8 +29,11 @@ internal object OeaScheduledScan {
         var read = 0
         var unread = 0
         val flagged = ArrayList<String>()
-        val skipped = apps.size < manager.getInstalledApplications(0)
+        // How many were left for the next run. Computed from the same filter, not from
+        // the truncated list, so the number is the truth rather than a guess.
+        val userApps = manager.getInstalledApplications(0)
             .count { it.flags and ApplicationInfo.FLAG_SYSTEM == 0 }
+        val skipped = (userApps - apps.size).coerceAtLeast(0)
 
         apps.forEach { app ->
             if (Thread.currentThread().isInterrupted) return@forEach
@@ -65,7 +68,7 @@ internal object OeaScheduledScan {
             append('\n')
             if (flagged.isEmpty()) {
                 append("No rule matched in any readable app.\n\n")
-                append(OeaMalwareEngine.methodSentence)
+                append(OeaMalwareEngine.methodSentence())
             } else {
                 append(flagged.joinToString("\n"))
             }

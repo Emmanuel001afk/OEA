@@ -351,7 +351,7 @@ class OeaSecurityScanActivity : Activity() {
         }
         content.removeAllViews()
         content.addView(
-            kit.chip("‹ Back", false) { attach() },
+            kit.chip("‹ Back", false) { render() },
             LinearLayout.LayoutParams(-2, kit.dp(38)).apply { bottomMargin = kit.dp(8) }
         )
         kit.sectionTitle(content, title)
@@ -551,12 +551,12 @@ class OeaSecurityScanActivity : Activity() {
         fun commit(enabled: Boolean, h: Int, m: Int) {
             schedulePrefs.edit().putBoolean("on", enabled).putInt("hour", h).putInt("minute", m).apply()
             if (enabled) OeaScanScheduler.arm(this, h, m) else OeaScanScheduler.cancel(this)
-            attach()
+            render()
         }
 
         content.removeAllViews()
         content.addView(
-            kit.chip("‹ Back", false) { attach() },
+            kit.chip("‹ Back", false) { render() },
             LinearLayout.LayoutParams(-2, kit.dp(38)).apply { bottomMargin = kit.dp(8) }
         )
         kit.sectionTitle(content, "Automatic scan")
