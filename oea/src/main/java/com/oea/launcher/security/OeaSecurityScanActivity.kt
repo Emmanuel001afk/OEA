@@ -309,7 +309,7 @@ class OeaSecurityScanActivity : Activity() {
      * is what the user reads, and the count and the worst finding are read back out of
      * it, so the stored summary cannot disagree with the report beside it.
      */
-    private fun record(kind: String, label: String, examined: Int, body: String) {
+    private fun record(kind: String, label: String, examined: Int, body: String): String {
         val (findings, worst) = OeaScanHistory.analyse(body)
         OeaScanHistory.record(
             this,
@@ -322,6 +322,10 @@ class OeaSecurityScanActivity : Activity() {
                 worst = worst.ifBlank { if (findings > 0) "See the report" else "" },
             )
         )
+        // runTask takes () -> String, so the body is handed back unchanged and the
+        // caller keeps it as the lambda's last expression. Recording must not change
+        // what the user sees.
+        return body
     }
 
     /**
