@@ -1464,7 +1464,22 @@ jobs:
       - name: Threat engine tests
         run: |
           set -o pipefail
-          if ! ./gradlew :oea:testDebugUnitTest --tests 'com.oea.launcher.security.OeaThreatEngineTest' --tests 'com.oea.launcher.security.OeaMalwareEngineTest' --tests 'com.oea.launcher.miniapps.OeaStorageNameTest' --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle-threat.log"; then
+          # The unfiltered run further down executes the whole suite; this step exists
+          # for fast, precisely-attributed failures on the security tests. The newer
+          # classes are named here so a regression names the class instead of appearing
+          # as one anonymous failure in the full run.
+          if ! ./gradlew :oea:testDebugUnitTest \
+            --tests 'com.oea.launcher.security.OeaThreatEngineTest' \
+            --tests 'com.oea.launcher.security.OeaMalwareEngineTest' \
+            --tests 'com.oea.launcher.security.MalwareStructuralRulesTest' \
+            --tests 'com.oea.launcher.security.OeaSignatureEngineTest' \
+            --tests 'com.oea.launcher.security.OeaScanHistoryTest' \
+            --tests 'com.oea.launcher.security.OeaScanScheduleTest' \
+            --tests 'com.oea.launcher.security.OeaProtectionStateTest' \
+            --tests 'com.oea.launcher.miniapps.OeaStorageNameTest' \
+            --tests 'com.oea.launcher.miniapps.OeaFileCategoryTest' \
+            --tests 'com.oea.launcher.miniapps.OeaFileIndexTest' \
+            --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle-threat.log"; then
             { grep -E '^e: |FAILED|AssertionError|Exception:|What went wrong' "$RUNNER_TEMP/gradle-threat.log" || true; } | head -60 | while IFS= read -r line; do
               printf '::error::%s\n' "${line//%/%25}"
             done
