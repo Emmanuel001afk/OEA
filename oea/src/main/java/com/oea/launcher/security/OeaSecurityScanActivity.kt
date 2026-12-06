@@ -309,7 +309,7 @@ class OeaSecurityScanActivity : Activity() {
      * is what the user reads, and the count and the worst finding are read back out of
      * it, so the stored summary cannot disagree with the report beside it.
      */
-    private fun record(kind: String, label: String, examined: Int, body: String): String {
+    private fun record(kind: String, label: String, examined: Int, body: String) {
         val (findings, worst) = OeaScanHistory.analyse(body)
         OeaScanHistory.record(
             this,
@@ -322,7 +322,6 @@ class OeaSecurityScanActivity : Activity() {
                 worst = worst.ifBlank { if (findings > 0) "See the report" else "" },
             )
         )
-        return body
     }
 
     /**
@@ -466,12 +465,13 @@ class OeaSecurityScanActivity : Activity() {
                 }
             }
         }
-        "Scanned $files APK files across ${apps.size} user apps" +
+        val body = "Scanned $files APK files across ${apps.size} user apps" +
             (if (failed > 0) " ($failed unreadable)." else ".") +
             "\n\n" +
             (if (matches.isEmpty()) "No signature matches found." else "${matches.size} match(es) detected:\n\n" + matches.joinToString("\n\n")) +
             "\n\n" + limitation(db.hashes.size)
-    }.let { record("hash-apps", "Hash scan of installed apps", -1, it) }
+        record("hash-apps", "Hash scan of installed apps", apps.size, body)
+    }
 
     // ------------------------------------------------- OEA's own code analysis
 
@@ -528,7 +528,7 @@ class OeaSecurityScanActivity : Activity() {
                 append("  ").append(OeaMalwareEngine.verdictSentence(report)).append("\n")
             }
         }
-        buildString {
+        val body = buildString {
             append("Read the code of ").append(read)
             append(if (read == 1) " app" else " apps").append('.')
             if (unread > 0) append(" ").append(unread).append(" could not be read and were not judged.")
@@ -543,7 +543,8 @@ class OeaSecurityScanActivity : Activity() {
             }
             append("\n\n").append(OeaMalwareEngine.methodSentence())
         }
-    }.let { record("code-apps", "App code scan", -1, it) }
+        record("code-apps", "App code scan", read, body)
+    }
 
     /** The same read for one file the user picked, APK or not. */
     private fun deepScanFile(uri: Uri) = runTask(
