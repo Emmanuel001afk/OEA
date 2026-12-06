@@ -95,6 +95,12 @@ internal class ConsoleFiles(
     /** Set while an APK's details are open. */
     private var apk: OeaApkScreen? = null
 
+    /** The categories page, so a background count can redraw it when it lands. */
+    private var browseRef: OeaFilesBrowse? = null
+    /** The media index subscription, dropped when the page is replaced. */
+    private var mediaSubscription: OeaMediaLibrary.Subscription? = null
+    private var browseQuery = ""
+
     private val header = LinearLayout(host).apply { orientation = LinearLayout.VERTICAL; setPadding(0, 0, 0, kit.dp(6)) }
     private val list = LinearLayout(host).apply { orientation = LinearLayout.VERTICAL }
     private val status = kit.text("", 12.5f, kit.palette.textTertiary).apply { setPadding(kit.dp(4), kit.dp(4), kit.dp(4), kit.dp(8)) }
@@ -210,14 +216,144 @@ internal class ConsoleFiles(
         android.widget.Toast.makeText(host, message, android.widget.Toast.LENGTH_SHORT).show()
     }
 
-    /** Draws the tab. Called by [OeaConsoleApp] each time Files is selected. */
+    /**
+     * Draws the tab. Called by [OeaConsoleApp] each time Files is selected.
+     *
+     * With no folder open this is the **browse page** — search, storage, categories and
+     * locations — which is what both file managers people compare OEA against open on.
+     * It used to open on an explanation and an "Add a folder" button, showing nothing at
+     * all until a grant existed, which read as a broken screen rather than a careful one.
+     * The grants are still one row down, under Locations.
+     */
     fun attach() {
         content.removeAllViews()
-        content.addView(header)
-        content.addView(list)
-        content.addView(status)
         val label = root?.label
-        if (label == null) showRoots() else showFolder()
+        if (label == null) {
+            showBrowse()
+        } else {
+            content.addView(header)
+            content.addView(list)
+            content.addView(status)
+            showFolder()
+        }
+    }
+
+    /**
+     * The categories page, and the count behind it.
+     *
+     * The page draws immediately from whatever is cached and from the system's media
+     * index, which needs no grant; then the granted folders are walked on the worker and
+     * the grid is redrawn when the numbers land. Nothing blocks the first frame.
+     */
+    private fun showBrowse() {
+        generation++
+        val browse = OeaFilesBrowse(
+            host = host,
+            kit = kit,
+            content = content,
+            onOpenItem = { item -> openIndexed(item) },
+            onOpenPath = { _, _ -> showRoots() },
+            onPickFolder = { pickTree() },
+            onManageFolders = { showRoots() },
+            onRefresh = { countFiles(browse = null) },
+            onSearch = { text -> if (text.isNotBlank()) showSearchResults(text) }
+        )
+        browseRef = browse
+        browse.setQuery(browseQuery)
+        browse.render()
+        countFiles(browse)
+
+        // The Images, Videos and Audio tiles are answered by the system's media index,
+        // which the launcher already has permission for — no grant, no picker. But that
+        // index is only built when something asks for it, and until now only the gallery
+        // asked. Subscribing here is what makes those three tiles show real sizes on the
+        // first visit instead of "grant access" for permission the app already holds.
+        mediaSubscription?.dispose()
+        mediaSubscription = OeaMediaLibrary.observe(
+            host,
+            setOf(OeaMediaLibrary.Kind.IMAGE, OeaMediaLibrary.Kind.VIDEO, OeaMediaLibrary.Kind.AUDIO)
+        ) { snapshot ->
+            browseRef?.update(OeaFileIndex.load(host), snapshot)
+        }
+    }
+
+    /** Walks the granted folders and hands the result back to the open browse page. */
+    private fun countFiles(browse: OeaFilesBrowse?) {
+        val roots = OeaConsoleStorageStore.roots(host)
+        worker.execute {
+            val snapshot = OeaFileIndex.scan(host, roots)
+            if (roots.isNotEmpty()) OeaFileIndex.save(host, snapshot)
+            host.runOnUiThread {
+                (browse ?: browseRef)?.update(snapshot, OeaMediaLibrary.cached())
+            }
+        }
+    }
+
+    /** The search box on the browse page searches the index, not one folder. */
+    private fun showSearchResults(text: String) {
+        browseQuery = text
+        val matches = OeaFileIndex.load(host).matches(text)
+        val mediaMatches = OeaMediaLibrary.cached()?.let { snapshot ->
+            (snapshot.images.map { it.name to it.uri.toString() } +
+                snapshot.videos.map { it.name to it.uri.toString() } +
+                snapshot.audio.map { it.name to it.uri.toString() })
+                .filter { it.first.contains(text, ignoreCase = true) }
+        }.orEmpty()
+        content.removeAllViews()
+        content.addView(
+            kit.chip("‹ Categories", false) { browseQuery = ""; showBrowse() },
+            LinearLayout.LayoutParams(-2, kit.dp(38)).apply { bottomMargin = kit.dp(8) }
+        )
+        kit.sectionTitle(content, "Results for \"$text\"")
+        if (matches.isEmpty() && mediaMatches.isEmpty()) {
+            kit.note(
+                content,
+                "Nothing matches. Only the folders you have granted are searched, so a file " +
+                    "in an un-granted folder cannot be found here."
+            )
+            return
+        }
+        val group = kit.group(content)
+        matches.take(100).forEach { item ->
+            kit.row(
+                group, R.drawable.oic_text_fields, item.name,
+                OeaFilesFormat.ago(item.modified) + " · " + OeaFilesFormat.size(item.size) + " · " + item.folder,
+                chevron = true
+            ) { openIndexed(item) }
+        }
+        mediaMatches.take(100).forEach { (name, uri) ->
+            kit.row(group, R.drawable.oic_photo_library, name, "In the media library", chevron = true) {
+                dispatch(
+                    OeaStorage.Entry(
+                        uri = android.net.Uri.parse(uri),
+                        name = name,
+                        mime = "",
+                        size = -1,
+                        lastModified = 0,
+                        isDirectory = false,
+                        documentId = ""
+                    ),
+                    OeaFileKinds.decide(name, null)
+                )
+            }
+        }
+    }
+
+    /** Opens one file found by the index or a category. */
+    private fun openIndexed(item: OeaFileIndex.Item) {
+        val uri = runCatching { android.net.Uri.parse(item.uri) }.getOrNull() ?: return
+        dispatch(
+            OeaStorage.Entry(
+                uri = uri,
+                name = item.name,
+                mime = "",
+                size = item.size,
+                lastModified = item.modified,
+                isDirectory = false,
+                documentId = ""
+            ),
+            OeaFileKinds.decide(item.name, null)
+        )
     }
 
     // ---------------------------------------------------------------- roots
@@ -931,6 +1067,12 @@ internal class ConsoleFiles(
      */
     fun detach() {
         generation++
+        // The media subscription outlives a view rebuild, so leaving the tab would
+        // otherwise keep the media index scanning and hold a reference to a page that
+        // is no longer on screen.
+        mediaSubscription?.dispose()
+        mediaSubscription = null
+        browseRef = null
         clearViews()
     }
 }

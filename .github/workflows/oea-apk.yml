@@ -1124,6 +1124,47 @@ jobs:
           grep -Fq 'private fun measure(' oea/src/main/java/com/oea/launcher/miniapps/ConsoleFiles.kt
           grep -Fq 'private fun storageCard(' oea/src/main/java/com/oea/launcher/miniapps/ConsoleFiles.kt
           grep -Fq 'private fun showRecent()' oea/src/main/java/com/oea/launcher/miniapps/ConsoleFiles.kt
+          # Files opens on a categories grid with real sizes, like both reference apps.
+          CFI=oea/src/main/java/com/oea/launcher/miniapps/ConsoleFiles.kt
+          FBR=oea/src/main/java/com/oea/launcher/miniapps/OeaFilesBrowse.kt
+          IDX=oea/src/main/java/com/oea/launcher/miniapps/OeaFileIndex.kt
+          CAT=oea/src/main/java/com/oea/launcher/miniapps/OeaFileCategory.kt
+          grep -Fq 'internal enum class OeaFileCategory' "$CAT"
+          grep -Fq 'fun of(name: String, mime: String?, path: String = "")' "$CAT"
+          grep -Fq 'fun looksLikeDownloadFolder(path: String): Boolean' "$CAT"
+          grep -Fq 'internal object OeaFileIndex' "$IDX"
+          grep -Fq 'fun volumes(context: Context): List<Volume>' "$IDX"
+          grep -Fq 'fun scan(' "$IDX"
+          grep -Fq 'fun save(context: Context, snapshot: Snapshot)' "$IDX"
+          grep -Fq 'internal class OeaFilesBrowse(' "$FBR"
+          # The tile grid, the storage bar, and a search box — the three things both
+          # reference apps lead with.
+          grep -Fq 'kit.sectionTitle(content, "Categories")' "$FBR"
+          grep -Fq 'kit.field("Search files and folders", query)' "$FBR"
+          grep -Fq 'used of ' "$FBR"
+          # The tab must open on the browse page, not on the grant wall.
+          grep -Fq 'if (label == null) {' "$CFI"
+          grep -Fq 'showBrowse()' "$CFI"
+          ! grep -Fq 'if (label == null) showRoots() else showFolder()' "$CFI"
+          # The media index answers Images/Videos/Audio with no grant at all.
+          grep -Fq 'mediaSubscription = OeaMediaLibrary.observe(' "$CFI"
+          # Antivirus: one dominant scan, a schedule that is armed, and per-finding rows.
+          SEC=oea/src/main/java/com/oea/launcher/security/OeaSecurityScanActivity.kt
+          SDS=oea/src/main/java/com/oea/launcher/security/OeaScanScheduler.kt
+          SCS=oea/src/main/java/com/oea/launcher/security/OeaScheduledScan.kt
+          grep -Fq 'private fun scanEverything()' "$SEC"
+          grep -Fq 'private fun showFindings(title: String, body: String)' "$SEC"
+          grep -Fq 'private fun showSchedulePicker()' "$SEC"
+          grep -Fq '"Daily scan"' "$SEC"
+          grep -Fq 'fun automaticSummary(): String' "$SEC" || grep -Fq 'private fun automaticSummary(): String' "$SEC"
+          grep -Fq 'internal object OeaScanScheduler' "$SDS"
+          grep -Fq 'fun arm(context: Context, hour: Int, minute: Int)' "$SDS"
+          grep -Fq 'fun restore(context: Context)' "$SDS"
+          grep -Fq 'class ScanScheduleRestoreReceiver : BroadcastReceiver()' "$SDS"
+          grep -Fq 'internal object OeaScheduledScan' "$SCS"
+          # The receiver is declared, and the boot restore is wired to it.
+          grep -Fq 'com.oea.launcher.security.ScheduledScanReceiver' oea/src/main/AndroidManifest.xml
+          grep -Fq 'ScanScheduleRestoreReceiver' oea/src/main/AndroidManifest.xml
           # The keypad can now spell the inverse hyperbolics as well as the inverses.
           grep -Fq '"sinh⁻¹(" to "asinh("' "$KEYS"
           grep -Fq '"tanh⁻¹(" to "atanh("' "$KEYS"

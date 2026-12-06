@@ -1184,5 +1184,34 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/oea_widget_camera_info" />
         </receiver>
+
+        <!--
+            The automatic security scan. Not exported: the alarm is OEA's own, and
+            nothing outside the app should be able to make the phone start reading
+            every installed APK.
+        -->
+        <receiver
+            android:name="com.oea.launcher.security.ScheduledScanReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.oea.launcher.SCHEDULED_SCAN" />
+            </intent-filter>
+        </receiver>
+
+        <!--
+            Every alarm on the phone is dropped by a reboot. Without this the
+            "Automatic scan" toggle would survive the restart and the daily check
+            would silently never run again.
+        -->
+        <receiver
+            android:name="com.oea.launcher.security.ScanScheduleRestoreReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>
