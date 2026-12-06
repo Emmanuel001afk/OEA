@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Bundle
 import android.util.AtomicFile
 import android.view.View
+import android.view.Gravity
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -59,8 +60,14 @@ class OeaSecurityScanActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         OeaFaultShield.guard("security-scan:create") {
             super.onCreate(savedInstanceState)
+            // The instance state only survives a rotation. The report is what a person
+            // comes back to the screen for, so it is on disk: closing the screen used to
+            // throw it away and the next visit looked like a phone never checked.
+            val restored = OeaScanHistory.lastReport(this)
             lastReportTitle = savedInstanceState?.getString("report_title").orEmpty()
+                .ifBlank { restored.first }
             lastReportBody = savedInstanceState?.getString("report_body").orEmpty()
+                .ifBlank { restored.second }
             buildShell()
         }
     }
@@ -97,6 +104,72 @@ class OeaSecurityScanActivity : Activity() {
         // is an optional extra that answers a different question, and treating it as
         // required was the thing that made this screen look unfinished.
 
+
+        // ---- status -------------------------------------------------------------
+        // The question a person opens this screen to answer is "when did I last
+        // check, and what did it find" — not "how many rules are compiled in". AVG
+        // leads with exactly that. This card is read from disk, so it survives the
+        // screen being closed, and it never presents an old result as a current one.
+        val last = OeaScanHistory.mostRecent(this)
+        val statusCard = kit.card(paddingDp = 16)
+        val headline = kit.text(
+            when {
+                last == null -> "Not checked yet"
+                last.findings > 0 -> "${last.findings} ${if (last.findings == 1) "finding" else "findings"} last time"
+                else -> "No findings last time"
+            },
+            20f,
+            if (last == null) palette.text else if (last.findings > 0) palette.warning else palette.success,
+            OeaType.medium
+        )
+        // The shield, beside the headline rather than on its own line: an ImageView
+        // added to a LinearLayout with no LayoutParams gets zero height and simply
+        // does not appear, which is what happened to the icon this card carried.
+        val headlineRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val shield = android.widget.ImageView(this).apply {
+            setImageResource(
+                if (last != null && last.findings > 0) R.drawable.oic_warning_fill
+                else R.drawable.oic_shield_fill
+            )
+            setColorFilter(if (last == null) palette.textSecondary else if (last.findings > 0) palette.warning else palette.success)
+            setPadding(0, 0, kit.dp(10), 0)
+        }
+        headlineRow.addView(shield, LinearLayout.LayoutParams(kit.dp(26), kit.dp(26)))
+        headlineRow.addView(headline, LinearLayout.LayoutParams(0, -2, 1f))
+        statusCard.addView(headlineRow)
+        statusCard.addView(
+            kit.text(
+                when {
+                    last == null ->
+                        "Nothing on this phone has been read yet. \"Read app code\" below needs no " +
+                            "list and no network, and takes a few seconds per app."
+                    else -> buildString {
+                        append(OeaScanHistory.age(last.at))
+                        append(" · ")
+                        append(last.label)
+                        if (last.examined > 0) append(" · ").append(last.examined).append(" read")
+                        if (last.worst.isNotBlank()) append("\n").append(last.worst)
+                    }
+                },
+                13f,
+                palette.textSecondary
+            ).apply { setPadding(0, kit.dp(4), 0, 0) }
+        )
+        if (last != null) {
+            val all = OeaScanHistory.runs(this)
+            statusCard.addView(
+                kit.row(
+                    statusCard, R.drawable.oic_history, "Scan history",
+                    "${all.size} ${if (all.size == 1) "run" else "runs"} kept",
+                    chevron = true
+                ) { showHistory() },
+                LinearLayout.LayoutParams(-1, -2).apply { topMargin = kit.dp(6) }
+            )
+        }
+        content.addView(statusCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = kit.dp(10) })
 
         val stats = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         // The first tile is the engine that needs nothing. Putting the imported
@@ -223,7 +296,71 @@ class OeaSecurityScanActivity : Activity() {
     private fun showReport(title: String, body: String) {
         lastReportTitle = title
         lastReportBody = body
+        // "Working…" is not a result. Only a finished report is written, so the screen
+        // never reopens showing a message that says a scan is running when none is.
+        if (!busy) OeaScanHistory.rememberReport(this, title, body)
         render()
+    }
+
+    /**
+     * Records a finished scan, and returns [body] unchanged.
+     *
+     * Wrapped around a scan's result rather than threaded through it: the report text
+     * is what the user reads, and the count and the worst finding are read back out of
+     * it, so the stored summary cannot disagree with the report beside it.
+     */
+    private fun record(kind: String, label: String, examined: Int, body: String): String {
+        val (findings, worst) = OeaScanHistory.analyse(body)
+        OeaScanHistory.record(
+            this,
+            OeaScanHistory.Run(
+                kind = kind,
+                label = label,
+                at = System.currentTimeMillis(),
+                examined = examined,
+                findings = findings,
+                worst = worst.ifBlank { if (findings > 0) "See the report" else "" },
+            )
+        )
+        // runTask takes () -> String, so the body is handed back unchanged and the
+        // caller keeps it as the lambda's last expression. Recording must not change
+        // what the user sees.
+        return body
+    }
+
+    /**
+     * Every kept run, newest first, with what it found.
+     *
+     * AVG puts this behind the scan button and it is the part people actually use:
+     * not the scan itself, but the answer to "was this here yesterday". A stored run
+     * is shown with its age, never as a live result.
+     */
+    private fun showHistory() {
+        val all = OeaScanHistory.runs(this)
+        kit.sheet("Scan history", if (all.isEmpty()) "Nothing has been run yet" else "${all.size} kept, newest first") { panel, _ ->
+            if (all.isEmpty()) {
+                kit.note(panel, "Run a scan and its result is kept here, with the time it finished.")
+                return@sheet
+            }
+            val group = kit.group(panel)
+            all.forEach { run ->
+                val detail = buildString {
+                    append(OeaScanHistory.age(run.at))
+                    append(" · ")
+                    append(if (run.clean) "nothing found" else "${run.findings} ${if (run.findings == 1) "finding" else "findings"}")
+                    if (run.worst.isNotBlank()) append(" · ").append(run.worst)
+                }
+                kit.row(
+                    group,
+                    if (run.clean) R.drawable.oic_shield_fill else R.drawable.oic_warning_fill,
+                    run.label,
+                    detail,
+                    chevron = false,
+                    iconBg = if (run.clean) palette.accentSoft else OeaTheme.alpha(palette.warning, 0x22),
+                    iconTint = if (run.clean) palette.onAccentSoft else palette.warning
+                )
+            }
+        }
     }
 
     private fun pick(request: Int) {
@@ -332,11 +469,12 @@ class OeaSecurityScanActivity : Activity() {
                 }
             }
         }
-        "Scanned $files APK files across ${apps.size} user apps" +
+        val body = "Scanned $files APK files across ${apps.size} user apps" +
             (if (failed > 0) " ($failed unreadable)." else ".") +
             "\n\n" +
             (if (matches.isEmpty()) "No signature matches found." else "${matches.size} match(es) detected:\n\n" + matches.joinToString("\n\n")) +
             "\n\n" + limitation(db.hashes.size)
+        record("hash-apps", "Hash scan of installed apps", apps.size, body)
     }
 
     // ------------------------------------------------- OEA's own code analysis
@@ -394,7 +532,7 @@ class OeaSecurityScanActivity : Activity() {
                 append("  ").append(OeaMalwareEngine.verdictSentence(report)).append("\n")
             }
         }
-        buildString {
+        val body = buildString {
             append("Read the code of ").append(read)
             append(if (read == 1) " app" else " apps").append('.')
             if (unread > 0) append(" ").append(unread).append(" could not be read and were not judged.")
@@ -409,6 +547,7 @@ class OeaSecurityScanActivity : Activity() {
             }
             append("\n\n").append(OeaMalwareEngine.methodSentence())
         }
+        record("code-apps", "App code scan", read, body)
     }
 
     /** The same read for one file the user picked, APK or not. */

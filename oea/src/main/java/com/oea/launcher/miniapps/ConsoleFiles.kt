@@ -68,6 +68,12 @@ internal class ConsoleFiles(
         val worker = Executors.newSingleThreadExecutor { Thread(it, "OeaConsoleFiles").apply { isDaemon = true } }
         const val REQUEST_TREE = 0x0F11
         const val MAX_ROWS = 400
+        /** How deep a folder measurement will walk before it gives up and says so. */
+        const val MAX_DEPTH = 8
+        /** How many entries a measurement will count before it gives up and says so. */
+        const val MAX_MEASURED = 5000
+        /** How deep the recents walk goes; a whole-phone root is not walked to the bottom. */
+        const val RECENT_WALK = 4
     }
 
     /** Bumped on every navigation; a slow listing for a folder we left is discarded. */
@@ -96,6 +102,26 @@ internal class ConsoleFiles(
     /** The long-press sheet: what can be done to one entry, and what it will cost. */
     private fun actionsFor(entry: OeaStorage.Entry) {
         val verdict = entry.verdict()
+        val treeUri = root?.toUri()
+        // A folder has no size of its own: providers report -1 for a directory, so this
+        // sheet used to say "size not reported" for every folder. Files by Google shows
+        // what a folder costs, and that number is the reason anyone opens a folder's
+        // details at all. It is measured on the worker and the line is updated in place
+        // when it arrives, so the sheet opens instantly and fills in.
+        var measureLine: TextView? = null
+        if (entry.isDirectory && treeUri != null) {
+            worker.execute {
+                val (bytes, count) = measure(entry, treeUri, depth = 0)
+                host.runOnUiThread {
+                    measureLine?.text = when {
+                        bytes < 0 -> "Too large to measure here — OEA stops at " +
+                            "$MAX_MEASURED files or $MAX_DEPTH folders deep."
+                        count == 0 -> "Empty folder"
+                        else -> sizeText(bytes) + " · " + count + if (count == 1) " file" else " files"
+                    }
+                }
+            }
+        }
         kit.sheet(entry.name, sizeText(entry.size) + " · " + verdict.kind.label) { panel, dialog ->
             val group = kit.group(panel)
             kit.row(group, R.drawable.oic_open_in_new, "Open", OeaFileKinds.explain(verdict), chevron = true) {
@@ -138,10 +164,45 @@ internal class ConsoleFiles(
                 dialog.dismiss()
                 deleteEntry(entry)
             }
+            if (entry.isDirectory && treeUri != null) {
+                val line = kit.text("Measuring…", 13.5f, kit.palette.textSecondary).apply {
+                    setPadding(kit.dp(4), kit.dp(6), kit.dp(4), 0)
+                }
+                panel.addView(line, LinearLayout.LayoutParams(-1, -2))
+                measureLine = line
+            }
             if (verdict.route != OeaFileKinds.Route.SYSTEM) {
                 kit.note(panel, "This file opens in ${verdict.route.label}, OEA's own app for it.")
             }
         }
+    }
+
+    /**
+     * The total size and file count under [entry].
+     *
+     * Depth-limited and entry-limited on purpose. A granted root can be the whole of
+     * shared storage, and walking that on a long-press would turn a details sheet into
+     * a minute of disk I/O; the limits are stated in the result rather than hidden, so
+     * "12.4 MB" above a folder with a million files is not a silent lie.
+     */
+    private fun measure(entry: OeaStorage.Entry, tree: Uri, depth: Int): Pair<Long, Int> {
+        if (depth > MAX_DEPTH) return -1L to 0
+        val children = OeaStorage.list(host, tree, entry.uri) ?: return -1L to 0
+        var bytes = 0L
+        var count = 0
+        for (child in children) {
+            if (count > MAX_MEASURED) return -1L to 0
+            if (child.isDirectory) {
+                val (inner, innerCount) = measure(child, tree, depth + 1)
+                if (inner < 0) return -1L to 0
+                bytes += inner
+                count += innerCount
+            } else {
+                if (child.size > 0) bytes += child.size
+                count++
+            }
+        }
+        return bytes to count
     }
 
     /** A short message. There is no Kit helper for this; the console uses a Toast. */
@@ -189,6 +250,20 @@ internal class ConsoleFiles(
             LinearLayout.LayoutParams(-1, kit.dp(48))
         )
 
+        // How full the phone is, before anything else. Files by Google answers this on
+        // its first screen because it is the reason people open a file manager at all;
+        // OEA's first screen offered a list of grants and nothing about the storage the
+        // grants point at.
+        storageCard(header)
+
+        if (OeaConsoleStorageStore.roots(host).isNotEmpty()) {
+            val quick = kit.group(header)
+            kit.row(
+                quick, R.drawable.oic_history, "Recent files",
+                "Newest first, across every folder you have granted", chevron = true
+            ) { showRecent() }
+        }
+
         val remembered = OeaConsoleStorageStore.roots(host)
         if (remembered.isEmpty()) {
             kit.sectionTitle(header, "No folders yet")
@@ -230,6 +305,139 @@ internal class ConsoleFiles(
             "Granting a folder lets OEA read it and, where Android allows it, rename or delete inside it. " +
                 "Nothing is copied, uploaded or indexed; the folder stays exactly where it is."
         )
+    }
+
+    /**
+     * The internal storage bar: used, free, and a proportion bar.
+     *
+     * [android.os.StatFs] on the data directory is the figure Android itself reports
+     * in Settings, so it needs no permission and no grant — it is about the volume,
+     * not about any file in it.
+     */
+    private fun storageCard(parent: LinearLayout) {
+        val stat = runCatching { android.os.StatFs(android.os.Environment.getDataDirectory().path) }.getOrNull()
+            ?: return
+        val total = stat.blockCountLong * stat.blockSizeLong
+        val free = stat.availableBlocksLong * stat.blockSizeLong
+        if (total <= 0) return
+        val used = total - free
+        val fraction = (used.toDouble() / total.toDouble()).coerceIn(0.0, 1.0)
+
+        val card = kit.card(paddingDp = 16)
+        card.addView(
+            kit.text(sizeText(used) + " of " + sizeText(total) + " used", 16f, kit.palette.text, OeaType.medium)
+        )
+        // The bar: one rounded background with a filled view on top, sized by weight so
+        // it stays correct at any width without measuring anything by hand.
+        val track = LinearLayout(host).apply {
+            orientation = LinearLayout.HORIZONTAL
+            background = kit.rounded(kit.palette.stroke, 8)
+            clipToOutline = true
+        }
+        val filledWeight = (fraction * 1000).toInt().coerceIn(1, 1000)
+        val tone = when {
+            fraction > 0.92 -> kit.palette.danger
+            fraction > 0.80 -> kit.palette.warning
+            else -> kit.palette.accent
+        }
+        track.addView(View(host).apply { setBackgroundColor(tone) }, LinearLayout.LayoutParams(0, -1, filledWeight.toFloat()))
+        track.addView(View(host), LinearLayout.LayoutParams(0, -1, (1000 - filledWeight).toFloat()))
+        card.addView(
+            track,
+            LinearLayout.LayoutParams(-1, kit.dp(10)).apply { topMargin = kit.dp(10) }
+        )
+        card.addView(
+            kit.text(
+                sizeText(free) + " free" +
+                    if (fraction > 0.92) " — the phone is nearly full" else "",
+                12.5f,
+                if (fraction > 0.92) kit.palette.danger else kit.palette.textSecondary
+            ).apply { setPadding(0, kit.dp(8), 0, 0) }
+        )
+        parent.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = kit.dp(10) })
+    }
+
+    /**
+     * The newest files across every granted root, in one list.
+     *
+     * Files by Google's Recents is the feature people use instead of browsing, because
+     * they usually want the thing they just downloaded rather than a directory tree.
+     * Walking is bounded ([RECENT_WALK]) and happens on the worker; a provider that
+     * refuses a folder contributes nothing and is not mentioned, because on a phone
+     * with five grants some of them being unreadable is normal.
+     */
+    private fun showRecent() {
+        val roots = OeaConsoleStorageStore.roots(host)
+        val sheet = kit.sheet("Recent files", "Newest first, from the folders you have granted") { panel, _ ->
+            val slot = LinearLayout(host).apply { orientation = LinearLayout.VERTICAL }
+            panel.addView(slot, LinearLayout.LayoutParams(-1, -2))
+            kit.note(slot, "Reading…")
+            worker.execute {
+                val found = ArrayList<OeaStorage.Entry>()
+                roots.forEach { candidate ->
+                    val tree = candidate.toUri() ?: return@forEach
+                    val start = OeaStorage.treeRoot(tree) ?: return@forEach
+                    collectRecent(start, tree, 0, found, ArrayList())
+                }
+                val newest = found.sortedByDescending { it.lastModified }.take(40)
+                host.runOnUiThread {
+                    slot.removeAllViews()
+                    if (newest.isEmpty()) {
+                        kit.note(slot, "No dated files found. Some providers do not report modification times.")
+                        return@runOnUiThread
+                    }
+                    val group = kit.group(slot)
+                    newest.forEach { entry ->
+                        kit.row(
+                            group,
+                            if (entry.isDirectory) R.drawable.oic_folder else R.drawable.oic_text_fields,
+                            entry.name,
+                            ago(entry.lastModified) + " · " + sizeText(entry.size),
+                            chevron = false
+                        ) {
+                            // Opening from here means pointing the browser at the folder
+                            // this file is in, which needs its parent — so the row opens
+                            // the file through the same routing the browser uses.
+                            open(entry)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun collectRecent(
+        folder: Uri,
+        tree: Uri,
+        depth: Int,
+        into: MutableList<OeaStorage.Entry>,
+        seen: MutableList<String>
+    ) {
+        if (depth > RECENT_WALK) return
+        val id = OeaStorage.documentIdOf(folder) ?: return
+        if (!seen.add(id)) return
+        val children = OeaStorage.list(host, tree, folder) ?: return
+        children.forEach { child ->
+            if (child.isDirectory) {
+                collectRecent(child.uri, tree, depth + 1, into, seen)
+            } else if (child.lastModified > 0) {
+                into.add(child)
+            }
+        }
+    }
+
+    /** "3 min ago", "yesterday", "4 days ago" — the age, because a date means nothing at a glance. */
+    private fun ago(at: Long): String {
+        if (at <= 0) return "date unknown"
+        val seconds = ((System.currentTimeMillis() - at) / 1000).coerceAtLeast(0)
+        return when {
+            seconds < 60 -> "just now"
+            seconds < 3600 -> "${seconds / 60} min ago"
+            seconds < 86400 -> "${seconds / 3600} h ago"
+            seconds < 172800 -> "yesterday"
+            seconds < 30L * 86400 -> "${seconds / 86400} days ago"
+            else -> "${seconds / (30L * 86400)} months ago"
+        }
     }
 
     private fun removeRootSheet() {
