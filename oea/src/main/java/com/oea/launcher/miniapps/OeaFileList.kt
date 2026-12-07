@@ -109,8 +109,16 @@ internal object OeaFileList {
      * "Showing the first 300" was a dead end: the other rows were unreachable and the
      * count was the only sign they existed. Now the answer is a page to continue from.
      */
-    data class Page<T>(val shown: List<T>, val total: Int) {
-        val more: Int get() = (total - shown.size).coerceAtLeast(0)
+    data class Page<T>(val shown: List<T>, val total: Int, val from: Int = 0) {
+        /**
+         * How many rows are left *after the ones shown*.
+         *
+         * This was `total - shown.size`, which is wrong whenever paging starts anywhere
+         * but the beginning: requesting rows past the end returned an empty page that
+         * still claimed `total` rows remaining. Two tests caught it — the arithmetic
+         * that looked obvious was wrong.
+         */
+        val more: Int get() = (total - (from + shown.size)).coerceAtLeast(0)
         val hasMore: Boolean get() = more > 0
     }
 
@@ -118,17 +126,22 @@ internal object OeaFileList {
     fun <T> page(items: List<T>, from: Int = 0, size: Int = PAGE): Page<T> {
         val start = from.coerceIn(0, items.size)
         val end = (start + size).coerceAtMost(items.size)
-        return Page(items.subList(start, end), items.size)
+        return Page(items.subList(start, end), items.size, start)
     }
 
-    /** What the footer says under a paged list. */
+    /**
+     * What the button under a paged list says.
+     *
+     * It names the rows this page holds, not the whole category, so a second page reads
+     * "301–600 of 1000" instead of claiming to be the first 300.
+     */
     fun moreLabel(page: Page<*>): String {
-        val shown = page.shown.size
-        val remaining = page.more
-        return if (remaining >= page.total - shown) {
-            "Showing $shown of ${page.total} — show the next $remaining"
-        } else {
-            "Showing $shown of ${page.total} — show $remaining more"
+        if (page.shown.isEmpty()) return "Nothing more to show"
+        val first = page.from + 1
+        val last = page.from + page.shown.size
+        return when {
+            page.more <= 0 -> "Showing $first–$last of ${page.total}"
+            else -> "Showing $first–$last of ${page.total} — show ${page.more} more"
         }
     }
 

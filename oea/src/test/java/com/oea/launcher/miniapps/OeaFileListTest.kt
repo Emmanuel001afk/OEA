@@ -112,18 +112,32 @@ class OeaFileListTest {
 
         val second = OeaFileList.page(items, from = 300)
         assertEquals(300, second.shown.first())
-        assertEquals(700, second.shown.size)
+        assertEquals(300, second.shown.size)
+        assertEquals(400, second.more)
 
         // The tail is reachable, which the old "showing the first 300" note did not allow.
         val last = OeaFileList.page(items, from = 900)
         assertEquals(999, last.shown.last())
         assertFalse(last.hasMore)
+        assertEquals(0, last.more)
     }
 
     @Test fun theFooterSaysWhereYouAre() {
-        val page = OeaFileList.page((0 until 1000).toList())
-        assertTrue(OeaFileList.moreLabel(page).contains("300 of 1000"))
-        assertTrue(OeaFileList.moreLabel(page).contains("700"))
+        val first = OeaFileList.page((0 until 1000).toList())
+        assertTrue(OeaFileList.moreLabel(first).contains("1–300 of 1000"))
+        assertTrue(OeaFileList.moreLabel(first).contains("700"))
+
+        // The second page must not claim to be the first one again.
+        val second = OeaFileList.page((0 until 1000).toList(), from = 300)
+        assertTrue(OeaFileList.moreLabel(second).contains("301–600 of 1000"))
+        assertTrue(OeaFileList.moreLabel(second).contains("400"))
+    }
+
+    @Test fun theLastPageOffersNothingMore() {
+        val last = OeaFileList.page((0 until 1000).toList(), from = 900)
+        val label = OeaFileList.moreLabel(last)
+        assertTrue(label.contains("901–1000 of 1000"))
+        assertFalse(label.contains("more"))
     }
 
     @Test fun pagingPastTheEndIsSafe() {
@@ -139,23 +153,25 @@ class OeaFileListTest {
 
     // ------------------------------------------------------------------ categories
 
-    @Test fun everyCategoryHasATileExceptTheCatchAll() {
-        // A category with no tile is a set of files with no way to reach them. Fonts
-        // used to fall into Other and were unreachable; they now have their own tile.
-        val grid = OeaFileCategory.grid
-        assertTrue(grid.contains(OeaFileCategory.FONT))
-        assertFalse(grid.contains(OeaFileCategory.OTHER))
-        assertEquals(grid.size, grid.distinct().size)
+    @Test fun everyCategoryHasATileIncludingTheCatchAll() {
+        // The invariant this pins, and the mistake it catches: a category with no tile
+        // is a set of files the user cannot reach. Adding a "Fonts" category looked like
+        // an improvement and broke exactly this — fonts were already reachable, and the
+        // new category had no tile, so it would have made them less reachable, not more.
+        assertEquals(OeaFileCategory.entries.size, OeaFileCategory.grid.size)
+        OeaFileCategory.grid.forEach { assertTrue(it.label.isNotBlank()) }
     }
 
-    @Test fun aFontIsAFontNotOther() {
-        assertEquals(OeaFileCategory.FONT, OeaFileCategory.of("Inter-Regular.ttf", null))
-        assertEquals(OeaFileCategory.FONT, OeaFileCategory.of("mono.otf", null))
+    @Test fun aFontStaysInOtherAsTheCategoryTestSays() {
+        // Agrees with OeaFileCategoryTest.aFontIsNotADocument. Fonts are not documents
+        // and are not worth a tile of their own; they are listed under Other, which is
+        // the point — the fix for "I can't find my fonts" is Other being reachable, not
+        // a new category.
+        assertEquals(OeaFileCategory.OTHER, OeaFileCategory.of("Inter-Regular.ttf", null))
+        assertEquals(OeaFileCategory.OTHER, OeaFileCategory.of("mono.otf", null))
     }
 
     @Test fun aFileWithNoKindStillLandsInOther() {
-        // Other is not shown in the grid, but it must still classify correctly so the
-        // folder browser and the index agree about what the file is.
         assertEquals(OeaFileCategory.OTHER, OeaFileCategory.of("mystery.bin", null))
     }
 

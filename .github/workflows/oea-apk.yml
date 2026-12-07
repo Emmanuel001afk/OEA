@@ -1233,10 +1233,14 @@ jobs:
           grep -Fq 'private fun renderFolder(state: Location.Folder)' "$BRW"
           grep -Fq 'sealed interface Location' "$BRW"
           grep -Fq 'fun goUp(): Boolean' "$BRW"
-          # Fonts get a tile; the catch-all does not, because a tile nobody can tap is
-          # the same as no tile.
-          grep -Fq 'OeaFileKinds.Kind.FONT -> FONT' "$CAT"
-          grep -Fq 'listOf(DOWNLOAD, IMAGE, VIDEO, AUDIO, DOCUMENT, APK, ARCHIVE, FONT)' "$CAT"
+          # Every category has a tile, and the files that fit none of them are still
+          # reachable from the Categories page. A bucket with no route is files hidden.
+          grep -Fq 'listOf(DOWNLOAD, IMAGE, VIDEO, AUDIO, DOCUMENT, APK, ARCHIVE, OTHER)' "$CAT"
+          grep -Fq 'val other = itemsOf(OeaFileCategory.OTHER)' "$BRW"
+          grep -Fq '"Everything else"' "$BRW"
+          ! grep -Fq 'Kind.FONT -> FONT' "$CAT"
+          # Paging is exact from any offset, not just the first page.
+          grep -Fq 'val more: Int get() = (total - (from + shown.size)).coerceAtLeast(0)' "$FLI"
           # The index keeps every row it counted, so a tile's number and its list agree.
           grep -Fq 'private const val MAX_SERIALISED = MAX_ENTRIES' oea/src/main/java/com/oea/launcher/miniapps/OeaFileIndex.kt
           grep -Fq 'internal object OeaAppPermissionDetail' "$APD"

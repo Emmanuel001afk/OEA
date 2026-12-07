@@ -29,7 +29,6 @@ internal enum class OeaFileCategory(
     DOWNLOAD("Downloads", listOf("Download", "Downloads")),
     ARCHIVE("Zips", listOf("Download")),
     APK("Installers", listOf("Download")),
-    FONT("Fonts", listOf("Download", "Fonts")),
     OTHER("Other", listOf(""));
 
     companion object {
@@ -52,10 +51,12 @@ internal enum class OeaFileCategory(
                 OeaFileKinds.Kind.DOCUMENT -> DOCUMENT
                 OeaFileKinds.Kind.ARCHIVE -> ARCHIVE
                 OeaFileKinds.Kind.APK -> APK
-                // Fonts used to fall into Other, which has no tile worth tapping and no
-                // path to the row. A file a manager can classify but cannot reach is a
-                // file it does not show, so they get their own category.
-                OeaFileKinds.Kind.FONT -> FONT
+                // Fonts stay in Other on purpose, and this was got wrong once already.
+                // Adding a Fonts tile broke the invariant below and a test that spells
+                // out why: every category must have a tile, so a new category without
+                // one is a set of files with no way to reach it. Fonts are not worth a
+                // tile, so the fix belongs in what Other can do, not in a new category.
+                OeaFileKinds.Kind.FONT -> OTHER
                 OeaFileKinds.Kind.OTHER ->
                     if (looksLikeDownloadFolder(path)) DOWNLOAD else OTHER
             }
@@ -84,13 +85,11 @@ internal enum class OeaFileCategory(
         /**
          * The order the grid is drawn in: the ones people open first come first.
          *
-         * "Other" is deliberately absent. It was the catch-all bucket, and a tile that
-         * mixes a `.db` file with a subtitle is not a category anyone can use — worse,
-         * anything that landed in it appeared in no list at all. Everything that is not
-         * a known kind is now reachable through the folder browser instead, which is
-         * where a file with no kind belongs.
+         * Every category is here, including "Other". That is deliberate and tested: a
+         * category with no tile is a set of files the user cannot reach, so an empty
+         * bucket is worse than a mixed one. Anything that lands in Other is listed.
          */
         val grid: List<OeaFileCategory> =
-            listOf(DOWNLOAD, IMAGE, VIDEO, AUDIO, DOCUMENT, APK, ARCHIVE, FONT)
+            listOf(DOWNLOAD, IMAGE, VIDEO, AUDIO, DOCUMENT, APK, ARCHIVE, OTHER)
     }
 }

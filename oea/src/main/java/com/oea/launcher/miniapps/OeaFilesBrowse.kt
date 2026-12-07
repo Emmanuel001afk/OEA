@@ -142,6 +142,25 @@ internal class OeaFilesBrowse(
         }
         content.addView(grid, LinearLayout.LayoutParams(-1, -2))
 
+        // The files that fit no category — fonts, databases, unknown extensions — had no
+        // route from this page at all. They are kept out of the grid because a mixed
+        // bucket is not a category, but "no tile" must not mean "no way to see them", so
+        // the count is stated here and opens a plain list.
+        val other = itemsOf(OeaFileCategory.OTHER)
+        if (other.isNotEmpty()) {
+            val tail = kit.group(content)
+            kit.row(
+                tail, iconFor(OeaFileCategory.OTHER),
+                "Everything else",
+                "${other.size} ${if (other.size == 1) "file" else "files"} that fit no category · " +
+                    OeaFileList.size(other.sumOf { it.size.coerceAtLeast(0) }),
+                chevron = true
+            ) {
+                location = Location.Category(OeaFileCategory.OTHER, OeaFileList.PAGE)
+                render()
+            }
+        }
+
         // -------------------------------------------------------------- recents
         val recent = recentItems()
         if (recent.isNotEmpty()) {
@@ -273,7 +292,7 @@ internal class OeaFilesBrowse(
      */
     private fun renderCategory(category: OeaFileCategory, shown: Int) {
         backChip("‹ Categories") { location = Location.Categories; render() }
-        kit.sectionTitle(content, category.label)
+        kit.sectionTitle(content, if (category == OeaFileCategory.OTHER) "Everything else" else category.label)
         val items = itemsOf(category)
         if (items.isEmpty()) {
             kit.note(content, "Nothing here that OEA can read yet.")
@@ -674,8 +693,7 @@ internal class OeaFilesBrowse(
         OeaFileCategory.DOCUMENT -> R.drawable.oic_text_fields
         OeaFileCategory.APK -> R.drawable.oic_phone_android
         OeaFileCategory.ARCHIVE -> R.drawable.oic_file_copy
-        OeaFileCategory.FONT -> R.drawable.oic_text_fields
-        else -> R.drawable.oic_folder
+        else -> R.drawable.oic_info
     }
 
     /** One tile: icon, name, and the size underneath — the shape both apps use. */
