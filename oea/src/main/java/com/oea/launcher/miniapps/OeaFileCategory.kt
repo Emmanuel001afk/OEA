@@ -51,6 +51,11 @@ internal enum class OeaFileCategory(
                 OeaFileKinds.Kind.DOCUMENT -> DOCUMENT
                 OeaFileKinds.Kind.ARCHIVE -> ARCHIVE
                 OeaFileKinds.Kind.APK -> APK
+                // Fonts stay in Other on purpose, and this was got wrong once already.
+                // Adding a Fonts tile broke the invariant below and a test that spells
+                // out why: every category must have a tile, so a new category without
+                // one is a set of files with no way to reach it. Fonts are not worth a
+                // tile, so the fix belongs in what Other can do, not in a new category.
                 OeaFileKinds.Kind.FONT -> OTHER
                 OeaFileKinds.Kind.OTHER ->
                     if (looksLikeDownloadFolder(path)) DOWNLOAD else OTHER
@@ -77,6 +82,13 @@ internal enum class OeaFileCategory(
         }
 
         /** The order the grid is drawn in: the ones people open first come first. */
+        /**
+         * The order the grid is drawn in: the ones people open first come first.
+         *
+         * Every category is here, including "Other". That is deliberate and tested: a
+         * category with no tile is a set of files the user cannot reach, so an empty
+         * bucket is worse than a mixed one. Anything that lands in Other is listed.
+         */
         val grid: List<OeaFileCategory> =
             listOf(DOWNLOAD, IMAGE, VIDEO, AUDIO, DOCUMENT, APK, ARCHIVE, OTHER)
     }

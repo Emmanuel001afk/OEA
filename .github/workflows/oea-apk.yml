@@ -1220,6 +1220,29 @@ jobs:
           grep -Fq 'private fun ensureScaffold()' "$CFI"
           # A per-app permission screen, from data the scan already collected.
           APD=oea/src/main/java/com/oea/launcher/security/OeaAppPermissionDetail.kt
+          # The file list says what a file is, never reports a missing size as zero,
+          # and keeps every category reachable instead of a dead "first 300" note.
+          FLI=oea/src/main/java/com/oea/launcher/miniapps/OeaFileList.kt
+          BRW=oea/src/main/java/com/oea/launcher/miniapps/OeaFilesBrowse.kt
+          CAT=oea/src/main/java/com/oea/launcher/miniapps/OeaFileCategory.kt
+          grep -Fq 'internal object OeaFileList' "$FLI"
+          grep -Fq 'bytes < 0 -> "size not reported"' "$FLI"
+          grep -Fq 'fun kindLabel(name: String, mime: String? = null): String' "$FLI"
+          grep -Fq 'fun <T> page(items: List<T>, from: Int = 0, size: Int = PAGE): Page<T>' "$FLI"
+          # A real folder browser, not a second copy of the grants screen.
+          grep -Fq 'private fun renderFolder(state: Location.Folder)' "$BRW"
+          grep -Fq 'sealed interface Location' "$BRW"
+          grep -Fq 'fun goUp(): Boolean' "$BRW"
+          # Every category has a tile, and the files that fit none of them are still
+          # reachable from the Categories page. A bucket with no route is files hidden.
+          grep -Fq 'listOf(DOWNLOAD, IMAGE, VIDEO, AUDIO, DOCUMENT, APK, ARCHIVE, OTHER)' "$CAT"
+          grep -Fq 'val other = itemsOf(OeaFileCategory.OTHER)' "$BRW"
+          grep -Fq '"Everything else"' "$BRW"
+          ! grep -Fq 'Kind.FONT -> FONT' "$CAT"
+          # Paging is exact from any offset, not just the first page.
+          grep -Fq 'val more: Int get() = (total - (from + shown.size)).coerceAtLeast(0)' "$FLI"
+          # The index keeps every row it counted, so a tile's number and its list agree.
+          grep -Fq 'private const val MAX_SERIALISED = MAX_ENTRIES' oea/src/main/java/com/oea/launcher/miniapps/OeaFileIndex.kt
           grep -Fq 'internal object OeaAppPermissionDetail' "$APD"
           grep -Fq 'enum class Tier(val label: String)' "$APD"
           grep -Fq 'private fun showAppPermissions(host: Activity, kit: OeaKit, packageName: String)' "$CSL"
@@ -1524,6 +1547,7 @@ jobs:
             --tests 'com.oea.launcher.applock.OeaVaultCryptoTest' \
             --tests 'com.oea.launcher.miniapps.OeaConsoleTabGuardTest' \
             --tests 'com.oea.launcher.security.OeaAppPermissionDetailTest' \
+            --tests 'com.oea.launcher.miniapps.OeaFileListTest' \
             --tests 'com.oea.launcher.miniapps.OeaStorageNameTest' \
             --tests 'com.oea.launcher.miniapps.OeaFileCategoryTest' \
             --tests 'com.oea.launcher.miniapps.OeaFileIndexTest' \

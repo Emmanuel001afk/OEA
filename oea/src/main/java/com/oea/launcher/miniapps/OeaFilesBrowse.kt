@@ -57,7 +57,15 @@ internal class OeaFilesBrowse(
     private val onSearch: (String) -> Unit,
 ) {
 
-    /** What the grid needs to know about one category. */
+    /** Where the tab is, so a redraw after a background count stays where the user was. */
+    private sealed interface Location {
+        data object Categories : Location
+        data class Category(val category: OeaFileCategory, val shown: Int) : Location
+        data class Folder(val root: OeaStorage.Root, val documentId: String?, val name: String, val shown: Int) : Location
+        data object Grant : Location
+    }
+
+    /** What this grid needs to know about one category. */
     private data class Tile(
         val category: OeaFileCategory,
         val icon: Int,
@@ -70,6 +78,7 @@ internal class OeaFilesBrowse(
     private var query = ""
     private var media = OeaMediaLibrary.cached()
     private var index = OeaFileIndex.load(host)
+    private var location: Location = Location.Categories
 
     /**
      * Draws the whole page.
@@ -81,7 +90,17 @@ internal class OeaFilesBrowse(
      */
     fun render() {
         content.removeAllViews()
+        when (val here = location) {
+            is Location.Categories -> renderCategories()
+            is Location.Category -> renderCategory(here.category, here.shown)
+            is Location.Folder -> renderFolder(here)
+            is Location.Grant -> renderGrant()
+        }
+    }
 
+    // ------------------------------------------------------------- categories
+
+    private fun renderCategories() {
         // ------------------------------------------------------------- search
         val search = kit.field("Search files and folders", query)
         search.addTextChangedListener(object : android.text.TextWatcher {
@@ -123,19 +142,34 @@ internal class OeaFilesBrowse(
         }
         content.addView(grid, LinearLayout.LayoutParams(-1, -2))
 
+        // The files that fit no category — fonts, databases, unknown extensions — had no
+        // route from this page at all. They are kept out of the grid because a mixed
+        // bucket is not a category, but "no tile" must not mean "no way to see them", so
+        // the count is stated here and opens a plain list.
+        val other = itemsOf(OeaFileCategory.OTHER)
+        if (other.isNotEmpty()) {
+            val tail = kit.group(content)
+            kit.row(
+                tail, iconFor(OeaFileCategory.OTHER),
+                "Everything else",
+                "${other.size} ${if (other.size == 1) "file" else "files"} that fit no category · " +
+                    OeaFileList.size(other.sumOf { it.size.coerceAtLeast(0) }),
+                chevron = true
+            ) {
+                location = Location.Category(OeaFileCategory.OTHER, OeaFileList.PAGE)
+                render()
+            }
+        }
+
         // -------------------------------------------------------------- recents
-        // Both reference apps put the newest files above the folders, with thumbnails
-        // rather than a list of names. The data is already here — the media index knows
-        // the thumbnails and the file index knows the rest — so this is a strip, not
-        // another walk.
         val recent = recentItems()
         if (recent.isNotEmpty()) {
             kit.sectionTitle(content, "Recent")
             val strip = LinearLayout(host).apply { orientation = LinearLayout.HORIZONTAL }
-            recent.forEachIndexed { index, item ->
+            recent.forEachIndexed { i, item ->
                 strip.addView(
                     recentTile(item),
-                    LinearLayout.LayoutParams(kit.dp(96), -2).apply { if (index > 0) leftMargin = kit.dp(10) }
+                    LinearLayout.LayoutParams(kit.dp(96), -2).apply { if (i > 0) leftMargin = kit.dp(10) }
                 )
             }
             content.addView(
@@ -145,21 +179,21 @@ internal class OeaFilesBrowse(
         }
 
         // ------------------------------------------------------------ locations
-        kit.sectionTitle(content, "Locations")
+        kit.sectionTitle(content, "Folders")
         val places = kit.group(content)
         kit.row(
-            places, R.drawable.oic_phone_android, "My Phone",
-            "The folders you have granted, in one place", chevron = true
-        ) { onManageFolders() }
+            places, R.drawable.oic_phone_android, "All folders",
+            "Every folder you have granted, browsable", chevron = true
+        ) { location = Location.Grant; render() }
         kit.row(
             places, R.drawable.oic_folder, "Add a folder",
             "Downloads, Documents, a memory card — grant once", chevron = true
         ) { onPickFolder() }
 
         // --------------------------------------------------------------- footer
-        val age = if (index.at <= 0) "" else " · counted " + OeaFilesFormat.ago(index.at)
+        val age = if (index.at <= 0) "" else " · counted " + OeaFileList.ago(index.at)
         val note = buildString {
-            append("Categories are counted from this phone's own media index and the folders you granted.")
+            append("Counted from this phone's media index and the folders you granted.")
             append(age)
             if (index.truncated) append(" The count stopped at ${OeaFileIndex.MAX_ENTRIES} files and is incomplete.")
             if (index.unreadable > 0) append(" ${index.unreadable} granted folder(s) could not be read.")
@@ -227,6 +261,9 @@ internal class OeaFilesBrowse(
                 )
             }
         }
+        // The extension sits on its own line: a truncated name loses exactly the part
+        // that says what the file is, and that was half of the naming complaint.
+        val ext = OeaFileList.extension(item.name)
         column.addView(
             kit.text(item.name, 11.5f, kit.palette.textSecondary).apply {
                 maxLines = 2
@@ -234,10 +271,298 @@ internal class OeaFilesBrowse(
             }
         )
         column.addView(
-            kit.text(OeaFilesFormat.ago(item.modified), 11f, kit.palette.textTertiary)
+            kit.text(
+                (if (ext.isNotEmpty()) ext + " · " else "") + OeaFileList.ago(item.modified),
+                11f, kit.palette.textTertiary
+            )
         )
         column.setOnClickListener { onOpenItem(item) }
         return column
+    }
+
+    // --------------------------------------------------------------- one category
+
+    /**
+     * Everything in one category, page by page.
+     *
+     * This used to draw into `content` itself and be unreachable afterwards: a redraw
+     * after a background count put the categories back, and the only way on was Back.
+     * It is now a [Location], so a count landing mid-browse refreshes the list instead
+     * of throwing the user out of it.
+     */
+    private fun renderCategory(category: OeaFileCategory, shown: Int) {
+        backChip("‹ Categories") { location = Location.Categories; render() }
+        kit.sectionTitle(content, if (category == OeaFileCategory.OTHER) "Everything else" else category.label)
+        val items = itemsOf(category)
+        if (items.isEmpty()) {
+            kit.note(content, "Nothing here that OEA can read yet.")
+            sourceNote(category)
+            return
+        }
+        val page = OeaFileList.page(items, 0, shown.coerceAtLeast(OeaFileList.PAGE))
+        kit.note(
+            content,
+            "${items.size} ${if (items.size == 1) "file" else "files"} · " +
+                OeaFileList.size(items.sumOf { it.size.coerceAtLeast(0) })
+        )
+        rows(page.shown, category)
+        if (page.hasMore || shown > OeaFileList.PAGE) {
+            content.addView(
+                kit.tonalButton(if (page.hasMore) OeaFileList.moreLabel(page) else "Show fewer") {
+                    location = Location.Category(category, if (page.hasMore) shown + OeaFileList.PAGE else OeaFileList.PAGE)
+                    render()
+                },
+                LinearLayout.LayoutParams(-1, kit.dp(46)).apply { topMargin = kit.dp(10) }
+            )
+        }
+        sourceNote(category)
+    }
+
+    /** Says where this category's rows came from, when it is not the whole phone. */
+    private fun sourceNote(category: OeaFileCategory) {
+        when (category) {
+            OeaFileCategory.IMAGE, OeaFileCategory.VIDEO, OeaFileCategory.AUDIO -> {
+                if (media?.permissionMissing == true) {
+                    kit.note(content, "OEA does not have photo, video or audio access, so this list is only what the granted folders hold.")
+                } else {
+                    kit.note(content, "From this phone's media library, plus the folders you granted.")
+                }
+            }
+            else -> {
+                if (index.items.isEmpty()) {
+                    kit.note(
+                        content,
+                        "This comes only from folders you grant. Tap Add a folder on the Categories page."
+                    )
+                } else if (index.unreadable > 0) {
+                    kit.note(
+                        content,
+                        "${index.unreadable} granted folder(s) could not be read, so this list may be missing files."
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Every file in a category, from both sources.
+     *
+     * Images, videos and audio were previously served *only* from the media library and
+     * everything else *only* from the folder index — so a photo in a granted folder that
+     * the media database had not indexed was missing, and a document was missing from
+     * search unless a folder had been granted. Both are now merged and de-duplicated by
+     * URI, which is the same rule the Recents strip already used.
+     */
+    private fun itemsOf(category: OeaFileCategory): List<OeaFileIndex.Item> {
+        // `of()` is the category filter; concatenating the whole index again doubled
+        // every row before de-duplication made it look correct.
+        val fromIndex = index.of(category)
+        val fromMedia = when (category) {
+            OeaFileCategory.IMAGE -> media?.images.orEmpty().map { it.toBrowseItem(OeaFileCategory.IMAGE) }
+            OeaFileCategory.VIDEO -> media?.videos.orEmpty().map { it.toBrowseItem(OeaFileCategory.VIDEO) }
+            OeaFileCategory.AUDIO -> media?.audio.orEmpty().map { it.toBrowseItem(OeaFileCategory.AUDIO) }
+            else -> emptyList()
+        }
+        return (fromIndex + fromMedia)
+            .distinctBy { it.uri }
+            .sortedByDescending { it.modified }
+    }
+
+    /**
+     * A list of files, with the extension, the kind and the size.
+     *
+     * Media rows are also given their folder, because "in Camera" is what tells two
+     * identical filenames apart.
+     */
+    private fun rows(items: List<OeaFileIndex.Item>, category: OeaFileCategory) {
+        if (items.isEmpty()) return
+        val group = kit.group(content)
+        items.forEach { item ->
+            val row = OeaFileList.row(
+                name = item.name,
+                modified = item.modified,
+                size = item.size,
+                folder = item.folder.takeIf { it.isNotBlank() && it != item.name },
+                mime = null
+            )
+            kit.row(
+                group,
+                iconFor(category),
+                row.name,
+                row.details,
+                value = row.extension.takeIf { it.isNotEmpty() },
+                chevron = true
+            ) { onOpenItem(item) }
+        }
+    }
+
+    // ------------------------------------------------------------------- folders
+
+    /**
+     * A real folder browser.
+     *
+     * The previous version answered "All folders" with the same grants screen the user
+     * had just come from, so the row did nothing. This lists the granted roots and then
+     * the folders and files inside them, using the document tree the grant already
+     * carries — no new permission, and no walking: one `list()` per folder on screen.
+     */
+    private fun renderGrant() {
+        backChip("‹ Categories") { location = Location.Categories; render() }
+        kit.sectionTitle(content, "All folders")
+        val roots = OeaConsoleStorageStore.roots(host)
+        if (roots.isEmpty()) {
+            kit.note(
+                content,
+                "No folder has been granted yet. Android will not let any file manager see " +
+                    "your storage without one — grant Downloads or your whole phone once."
+            )
+            content.addView(
+                kit.primaryButton("Add a folder", R.drawable.oic_folder) { onPickFolder() },
+                LinearLayout.LayoutParams(-1, kit.dp(50)).apply { topMargin = kit.dp(12) }
+            )
+            return
+        }
+        val group = kit.group(content)
+        roots.forEach { root ->
+            val count = index.items.count { it.folder == root.label }
+            kit.row(
+                group, R.drawable.oic_folder, root.label,
+                if (count > 0) "$count files counted" else "Tap to browse",
+                chevron = true
+            ) {
+                location = Location.Folder(root, null, root.label, OeaFileList.PAGE)
+                render()
+            }
+        }
+        content.addView(
+            kit.tonalButton("Add a folder", R.drawable.oic_folder) { onPickFolder() },
+            LinearLayout.LayoutParams(-1, kit.dp(46)).apply { topMargin = kit.dp(12) }
+        )
+        kit.note(content, "${roots.size} granted · this is the root of each one. Tap to go inside.")
+    }
+
+    /**
+     * The contents of one folder, with folders first.
+     *
+     * Listing happens on the frame here rather than the worker because it is a single
+     * provider query for one directory — the multi-second cost was the recursive walk,
+     * which this does not do.
+     */
+    private fun renderFolder(state: Location.Folder) {
+        backChip(if (state.documentId == null) "‹ Categories" else "‹ " + state.name) {
+            location = if (state.documentId == null) {
+                Location.Grant
+            } else {
+                Location.Folder(state.root, null, state.root.label, OeaFileList.PAGE)
+            }
+            render()
+        }
+        kit.sectionTitle(content, state.name)
+        val tree = state.root.toUri()
+        if (tree == null) {
+            kit.note(content, "That folder's permission is gone. Grant it again to browse it.")
+            return
+        }
+        if (!OeaStorage.hasAccess(host, state.root) && !OeaStorage.reattach(host, state.root)) {
+            kit.note(
+                content,
+                "Android has taken this folder's access away. It has to be granted again " +
+                    "before its contents can be listed."
+            )
+            content.addView(
+                kit.tonalButton("Grant it again") { onPickFolder() },
+                LinearLayout.LayoutParams(-1, kit.dp(46)).apply { topMargin = kit.dp(10) }
+            )
+            return
+        }
+        val folder = if (state.documentId == null) {
+            OeaStorage.treeRoot(tree)
+        } else {
+            android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, state.documentId)
+        }
+        val children = folder?.let { OeaStorage.list(host, tree, it) }
+        if (children == null) {
+            kit.note(content, "This folder could not be listed. It may have been removed, or its grant withdrawn.")
+            return
+        }
+        if (children.isEmpty()) {
+            kit.note(content, "This folder is empty.")
+            return
+        }
+        val folders = children.filter { it.isDirectory }.sortedBy { it.name.lowercase() }
+        val files = children.filterNot { it.isDirectory }.sortedByDescending { it.lastModified }
+
+        if (folders.isNotEmpty()) {
+            val group = kit.group(content)
+            folders.forEach { child ->
+                kit.row(group, R.drawable.oic_folder, child.name, "Folder", chevron = true) {
+                    location = Location.Folder(
+                        state.root,
+                        child.documentId,
+                        child.name,
+                        OeaFileList.PAGE
+                    )
+                    render()
+                }
+            }
+        }
+        if (files.isNotEmpty()) {
+            val page = OeaFileList.page(files, 0, state.shown.coerceAtLeast(OeaFileList.PAGE))
+            kit.note(
+                content,
+                "${files.size} ${if (files.size == 1) "file" else "files"} in this folder, " +
+                    "${folders.size} folder(s)"
+            )
+            val group = kit.group(content)
+            page.shown.forEach { child ->
+                val row = OeaFileList.row(
+                    name = child.name,
+                    modified = child.lastModified,
+                    size = child.size,
+                    folder = null,
+                    mime = child.mime
+                )
+                kit.row(
+                    group,
+                    iconFor(OeaFileCategory.of(child.name, child.mime)),
+                    row.name,
+                    row.details,
+                    value = row.extension.takeIf { it.isNotEmpty() },
+                    chevron = true
+                ) {
+                    onOpenItem(
+                        OeaFileIndex.Item(
+                            name = child.name,
+                            uri = child.uri.toString(),
+                            size = child.size,
+                            modified = child.lastModified,
+                            category = OeaFileCategory.of(child.name, child.mime),
+                            folder = state.name
+                        )
+                    )
+                }
+            }
+            if (page.hasMore || state.shown > OeaFileList.PAGE) {
+                content.addView(
+                    kit.tonalButton(
+                        if (page.hasMore) OeaFileList.moreLabel(page) else "Show fewer"
+                    ) {
+                        location = state.copy(
+                            shown = if (page.hasMore) state.shown + OeaFileList.PAGE else OeaFileList.PAGE
+                        )
+                        render()
+                    },
+                    LinearLayout.LayoutParams(-1, kit.dp(46)).apply { topMargin = kit.dp(10) }
+                )
+            }
+        }
+    }
+
+    private fun backChip(label: String, onClick: () -> Unit) {
+        content.addView(
+            kit.chip(label, false, onClick = onClick),
+            LinearLayout.LayoutParams(-2, kit.dp(38)).apply { bottomMargin = kit.dp(8) }
+        )
     }
 
     /** Called when a background count finishes, so the grid can fill in. */
@@ -249,6 +574,21 @@ internal class OeaFilesBrowse(
 
     fun setQuery(value: String) {
         query = value
+    }
+
+    /** True when Back should return to the categories rather than leave the tab. */
+    fun goUp(): Boolean = when (location) {
+        is Location.Categories -> false
+        is Location.Category, is Location.Folder -> {
+            location = Location.Categories
+            render()
+            true
+        }
+        is Location.Grant -> {
+            location = Location.Categories
+            render()
+            true
+        }
     }
 
     // ------------------------------------------------------------------ pieces
@@ -264,7 +604,7 @@ internal class OeaFilesBrowse(
             }
             top.addView(
                 kit.text(
-                    OeaFilesFormat.size(volume.used) + " used of " + OeaFilesFormat.size(volume.total),
+                    OeaFileList.size(volume.used) + " used of " + OeaFileList.size(volume.total),
                     15f, kit.palette.text, OeaType.medium
                 ),
                 LinearLayout.LayoutParams(0, -2, 1f)
@@ -279,7 +619,7 @@ internal class OeaFilesBrowse(
             )
             card.addView(
                 kit.text(
-                    OeaFilesFormat.size(volume.free) + " free" +
+                    OeaFileList.size(volume.free) + " free" +
                         if (volume.fraction > 0.92) " — nearly full" else "",
                     12f,
                     if (volume.fraction > 0.92) kit.palette.danger else kit.palette.textSecondary
@@ -315,52 +655,45 @@ internal class OeaFilesBrowse(
     /**
      * Every category, with its size.
      *
-     * The three media categories come from the system's media index, which the launcher
-     * has permission for; the rest come from the index of granted folders. A category
-     * with no source is marked as needing access rather than reported as empty — those
-     * are opposite statements and only one of them is true.
+     * The counts merge both sources, matching [itemsOf]: a category is complete only
+     * when every source it has is included, and the tile's number is the number of rows
+     * the list will actually show.
      */
     private fun tiles(): List<Tile> {
         val hasMedia = media != null && !(media?.permissionMissing ?: false)
-        val hasFiles = index.items.isNotEmpty()
+        val hasFiles = index.items.isNotEmpty() || index.at > 0
         val mediaGap = "Grant photo/video/audio access to count these"
         val filesGap = "Add a folder to count these"
         return OeaFileCategory.grid.map { category ->
+            val counted = itemsOf(category)
             when (category) {
-                OeaFileCategory.IMAGE -> Tile(
-                    category, R.drawable.oic_photo_library,
-                    media?.images?.sumOf { it.size } ?: 0L,
-                    media?.images?.size ?: 0,
-                    if (!hasMedia) mediaGap else null
-                )
-                OeaFileCategory.VIDEO -> Tile(
-                    category, R.drawable.oic_play_arrow,
-                    media?.videos?.sumOf { it.size } ?: 0L,
-                    media?.videos?.size ?: 0,
-                    if (!hasMedia) mediaGap else null
-                )
-                OeaFileCategory.AUDIO -> Tile(
-                    category, R.drawable.oic_music_note,
-                    media?.audio?.sumOf { it.size } ?: 0L,
-                    media?.audio?.size ?: 0,
-                    if (!hasMedia) mediaGap else null
+                OeaFileCategory.IMAGE, OeaFileCategory.VIDEO, OeaFileCategory.AUDIO -> Tile(
+                    category,
+                    iconFor(category),
+                    counted.sumOf { it.size.coerceAtLeast(0) },
+                    counted.size,
+                    if (!hasMedia && counted.isEmpty()) mediaGap else null
                 )
                 else -> Tile(
-                    category, iconFor(category),
-                    index.totalBytes(category),
-                    index.count(category),
-                    if (!hasFiles && index.at <= 0) filesGap else null
+                    category,
+                    iconFor(category),
+                    counted.sumOf { it.size.coerceAtLeast(0) },
+                    counted.size,
+                    if (!hasFiles && counted.isEmpty()) filesGap else null
                 )
             }
         }
     }
 
     private fun iconFor(category: OeaFileCategory): Int = when (category) {
+        OeaFileCategory.IMAGE -> R.drawable.oic_photo_library
+        OeaFileCategory.VIDEO -> R.drawable.oic_play_arrow
+        OeaFileCategory.AUDIO -> R.drawable.oic_music_note
         OeaFileCategory.DOWNLOAD -> R.drawable.oic_file_download
         OeaFileCategory.DOCUMENT -> R.drawable.oic_text_fields
         OeaFileCategory.APK -> R.drawable.oic_phone_android
         OeaFileCategory.ARCHIVE -> R.drawable.oic_file_copy
-        else -> R.drawable.oic_folder
+        else -> R.drawable.oic_info
     }
 
     /** One tile: icon, name, and the size underneath — the shape both apps use. */
@@ -384,7 +717,7 @@ internal class OeaFilesBrowse(
         val detail = when {
             tile.unavailable != null -> tile.unavailable
             tile.count == 0 -> "Empty"
-            else -> OeaFilesFormat.size(tile.bytes) + " · " + tile.count + if (tile.count == 1) " file" else " files"
+            else -> OeaFileList.size(tile.bytes) + " · " + tile.count + if (tile.count == 1) " file" else " files"
         }
         card.addView(
             kit.text(
@@ -410,36 +743,8 @@ internal class OeaFilesBrowse(
             android.widget.Toast.makeText(host, "Nothing in ${tile.category.label}.", android.widget.Toast.LENGTH_SHORT).show()
             return
         }
-        content.removeAllViews()
-        val back = kit.chip("‹ Categories", false) { render() }
-        content.addView(back, LinearLayout.LayoutParams(-2, kit.dp(38)).apply { bottomMargin = kit.dp(8) })
-        kit.sectionTitle(content, tile.category.label)
-
-        val items = when (tile.category) {
-            OeaFileCategory.IMAGE -> media?.images.orEmpty().map { it.toBrowseItem(OeaFileCategory.IMAGE) }
-            OeaFileCategory.VIDEO -> media?.videos.orEmpty().map { it.toBrowseItem(OeaFileCategory.VIDEO) }
-            OeaFileCategory.AUDIO -> media?.audio.orEmpty().map { it.toBrowseItem(OeaFileCategory.AUDIO) }
-            else -> index.of(tile.category)
-        }.sortedByDescending { it.modified }
-
-        if (items.isEmpty()) {
-            kit.note(content, "Nothing here that OEA can read.")
-            return
-        }
-        val group = kit.group(content)
-        items.take(300).forEach { item ->
-            kit.row(
-                group,
-                iconFor(item.category).takeIf { it != R.drawable.oic_folder } ?: R.drawable.oic_text_fields,
-                item.name,
-                OeaFilesFormat.ago(item.modified) + " · " + OeaFilesFormat.size(item.size) +
-                    if (item.folder.isNotBlank()) " · " + item.folder else "",
-                chevron = true
-            ) { onOpenItem(item) }
-        }
-        if (items.size > 300) {
-            kit.note(content, "Showing the first 300 of ${items.size}.")
-        }
+        location = Location.Category(tile.category, OeaFileList.PAGE)
+        render()
     }
 
     private fun OeaMediaLibrary.Item.toBrowseItem(category: OeaFileCategory) = OeaFileIndex.Item(
@@ -448,31 +753,20 @@ internal class OeaFilesBrowse(
         size = size,
         modified = takenAt,
         category = category,
+        // The album is the folder the file lives in as far as the media index knows,
+        // which is more useful than a bare file name beside an identical one.
         folder = album
     )
 }
 
-/** Sizes and ages, in the words the rest of the launcher uses. */
+/**
+ * Sizes and ages, under the name the rest of the module already imports.
+ *
+ * The formatting moved into [OeaFileList], which is where the row decisions live and
+ * where they can be tested. This keeps [ConsoleFiles]' search results on the same
+ * numbers as the file list instead of a second copy that can drift.
+ */
 internal object OeaFilesFormat {
-
-    fun size(bytes: Long): String = when {
-        bytes < 0 -> "size unknown"
-        bytes < 1024 -> "$bytes B"
-        bytes < 1024 * 1024 -> "${bytes / 1024} KB"
-        bytes < 1024L * 1024 * 1024 -> String.format(java.util.Locale.US, "%.1f MB", bytes / (1024.0 * 1024))
-        else -> String.format(java.util.Locale.US, "%.2f GB", bytes / (1024.0 * 1024 * 1024))
-    }
-
-    fun ago(at: Long): String {
-        if (at <= 0) return "date unknown"
-        val seconds = ((System.currentTimeMillis() - at) / 1000).coerceAtLeast(0)
-        return when {
-            seconds < 60 -> "just now"
-            seconds < 3600 -> "${seconds / 60} min ago"
-            seconds < 86_400 -> "${seconds / 3600} h ago"
-            seconds < 172_800 -> "yesterday"
-            seconds < 30L * 86_400 -> "${seconds / 86_400} days ago"
-            else -> "${seconds / (30L * 86_400)} months ago"
-        }
-    }
+    fun size(bytes: Long): String = OeaFileList.size(bytes)
+    fun ago(at: Long): String = OeaFileList.ago(at)
 }
