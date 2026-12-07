@@ -18,6 +18,19 @@ internal var Activity.miniResultHook: ((requestCode: Int, resultCode: Int, data:
         (this as? OeaMiniAppActivity)?.let { it.resultHook = value }
     }
 
+/**
+ * Which Console tab is on screen, for screens that draw asynchronously.
+ *
+ * A mini-app that finishes a background task after the user changed tab must ask before
+ * writing, or it paints its own page over a different tab's and the bar keeps saying the
+ * other tab's name. Empty when this is not a Console host.
+ */
+internal var Activity.miniTab: String
+    get() = (this as? OeaMiniAppActivity)?.consoleTab.orEmpty()
+    set(value) {
+        (this as? OeaMiniAppActivity)?.let { it.consoleTab = value }
+    }
+
 /** Called only after Android returns a runtime-permission result. */
 internal var Activity.miniPermissionHook: (() -> Unit)?
     get() = (this as? OeaMiniAppActivity)?.permissionHook

@@ -141,8 +141,14 @@ object OeaConsoleApp {
                 else -> "Console"
             }
             content.removeAllViews()
-            // A tab change cancels any listing still in flight for the old tab.
+            // A tab change cancels any listing still in flight for the old tab. Files is
+            // the only tab that works on a background thread and draws into this shared
+            // view, so this is what stops a walk that started on Files from finishing
+            // after the user moved to Security and painting the Files page over it.
             files.detach()
+            // Recorded as a second line of defence: anything asynchronous that wants to
+            // draw here asks which tab is current rather than assuming its own is.
+            host.miniTab = currentTab
             when (currentTab) {
                 "system" -> {
                     val battery = com.oea.launcher.power.OeaBatteryState.read(host)
@@ -901,6 +907,15 @@ object OeaConsoleApp {
                 orientation = LinearLayout.HORIZONTAL
                 setPadding(kit.dp(14), kit.dp(4), kit.dp(14), kit.dp(12))
             }
+            // The reason, in full. Every flagged row could say which rule fired and
+            // nothing about the rest of what the app holds, so checking an app by hand
+            // meant leaving OEA for Android's own list of bare permission names.
+            actions.addView(
+                kit.tonalButton("Permissions") {
+                    showAppPermissions(host, kit, assessment.facts.packageName)
+                },
+                LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = kit.dp(8) }
+            )
             actions.addView(
                 kit.tonalButton("App info") {
                     runCatching {
@@ -973,6 +988,76 @@ object OeaConsoleApp {
                 "uploaded, nothing is downloaded, and no external service — Play Protect included — is " +
                 "consulted or needed."
         )
+    }
+
+    /**
+     * One app's permissions, grouped by what they can cost.
+     *
+     * Read fresh from the package manager rather than from the scan, because the scan
+     * may be minutes or days old and a permission granted since then must show. The
+     * rules are shown beside it so the reason and the evidence sit together.
+     */
+    private fun showAppPermissions(host: Activity, kit: OeaKit, packageName: String) {
+        val facts = com.oea.launcher.security.OeaAppAudit.factsFor(host.applicationContext, packageName)
+        if (facts == null) {
+            // `content` belongs to the tab that opened this, and it may have been replaced
+            // since. Report into a sheet so the message has a home regardless of the tab.
+            kit.sheet("App not found", packageName) { panel, _ ->
+                kit.banner(
+                    panel, R.drawable.oic_warning_fill, "OEA could not read this app",
+                    "It may have been uninstalled since the scan.", OeaKit.Tone.WARNING
+                )
+            }
+            return
+        }
+        val lines = com.oea.launcher.security.OeaAppPermissionDetail.lines(facts)
+        val counts = com.oea.launcher.security.OeaAppPermissionDetail.counts(lines)
+        kit.sheet(
+            facts.label,
+            "${facts.packageName} · ${lines.size} ${if (lines.size == 1) "entry" else "entries"} · read now, not from the scan"
+        ) { panel, _ ->
+            val dangerous = counts[com.oea.launcher.security.OeaAppPermissionDetail.Tier.DANGEROUS] ?: 0
+            kit.banner(
+                panel,
+                if (dangerous > 0) R.drawable.oic_warning_fill else R.drawable.oic_shield,
+                if (dangerous > 0) "$dangerous permission(s) that can cost money or privacy"
+                else "No permissions in the top tier",
+                com.oea.launcher.security.OeaAppPermissionDetail.summary(lines.size),
+                if (dangerous > 0) OeaKit.Tone.WARNING else OeaKit.Tone.INFO
+            )
+            // The rules first: they are the actual reason anyone opened this.
+            val assessment = runCatching { OeaThreatEngine.assess(facts) }.getOrNull()
+            if (assessment != null && assessment.findings.isNotEmpty()) {
+                kit.sectionTitle(panel, "What OEA's rules found")
+                val rules = kit.group(panel)
+                assessment.findings.forEach { finding ->
+                    kit.row(rules, severityIcon(finding.severity), finding.title, finding.detail, chevron = false)
+                }
+            }
+            com.oea.launcher.security.OeaAppPermissionDetail.Tier.entries.forEach { tier ->
+                val group = lines.filter { it.tier == tier }
+                if (group.isEmpty()) return@forEach
+                kit.sectionTitle(panel, "${tier.label} · ${group.size}")
+                val g = kit.group(panel)
+                group.forEach { line ->
+                    kit.row(
+                        g,
+                        if (tier == com.oea.launcher.security.OeaAppPermissionDetail.Tier.DANGEROUS)
+                            R.drawable.oic_warning_fill else R.drawable.oic_check_circle_fill,
+                        line.shortName,
+                        line.explanation,
+                        value = if (line.granted) "Held" else "Only declared",
+                        chevron = false,
+                        iconTint = when {
+                            !line.granted -> kit.palette.textTertiary
+                            tier == com.oea.launcher.security.OeaAppPermissionDetail.Tier.DANGEROUS -> kit.palette.danger
+                            else -> kit.palette.textSecondary
+                        }
+                    )
+                }
+            }
+            kit.note(panel, com.oea.launcher.security.OeaAppPermissionDetail.summary(lines.size))
+        }
     }
 
     private fun showAllowList(host: Activity, kit: OeaKit) {

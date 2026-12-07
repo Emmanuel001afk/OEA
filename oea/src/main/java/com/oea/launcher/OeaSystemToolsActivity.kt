@@ -34,6 +34,8 @@ import android.widget.Toast
 import com.oea.launcher.applock.OeaAppFreezer
 import com.oea.launcher.applock.OeaAppLockPin
 import com.oea.launcher.applock.OeaAppLockStore
+import com.oea.launcher.applock.OeaVault
+import com.oea.launcher.applock.OeaVaultScreen
 import com.oea.launcher.assistant.OeaAssistant
 import com.oea.launcher.callblocker.OeaCallBlockerActivity
 import com.oea.launcher.data.OeaDataStore
@@ -381,6 +383,9 @@ open class OeaSystemToolsActivity : Activity() {
             OeaInsets.edgeToEdge(window, lightBars = !palette.dark)
             runCatching { window.decorView.setBackgroundColor(palette.background) }
             if (screen != "power") stopWaveTest()
+            // Leaving any screen closes the vault: its PIN is only held while the grid is
+            // on display, and a stale screen must not catch a later picker result.
+            if (screen != "vault") vaultScreen = null
             when (screen) {
                 "power" -> showPower()
                 "home" -> showHome()
@@ -390,6 +395,7 @@ open class OeaSystemToolsActivity : Activity() {
                 "gestures" -> showGestures()
                 "notifications" -> showNotifications()
                 "privacy" -> showPrivacy()
+                "vault" -> openVault()
                 "freezer" -> showFreezer()
                 "multitasking" -> showMultitasking()
                 "overview" -> showMultitask()
@@ -1358,6 +1364,7 @@ open class OeaSystemToolsActivity : Activity() {
             finishIslandOverlayRequest(cameFromResult = true)
             return
         }
+        if (vaultScreen?.onActivityResult(requestCode, resultCode, data) == true) return
         if (requestCode == REQUEST_DEVICE_ADMIN) {
             val canLock = OeaPower.deviceAdminCanLock(this)
             android.util.Log.i("OeaSystemToolsActivity", "Device Admin result=${resultCode}; active=${OeaPower.deviceAdminActive(this)}; forceLockGranted=${canLock}")
@@ -2064,6 +2071,9 @@ open class OeaSystemToolsActivity : Activity() {
 
     // ================================================================ privacy
 
+    /** The vault, while it is the screen on display. Null on every other screen. */
+    private var vaultScreen: OeaVaultScreen? = null
+
     private fun showPrivacy() {
         val page = page("Privacy & App Lock", "Protect apps with a PIN and keep others out of sight")
         val box = page.content
@@ -2072,6 +2082,10 @@ open class OeaSystemToolsActivity : Activity() {
         val hasPin = OeaAppLockStore.hasPin(this)
         kit.row(group, R.drawable.oic_lock, if (hasPin) "Change PIN" else "Create PIN", if (hasPin) "Your App Lock PIN is set" else "Required before locking apps") { changePin() }
         kit.row(group, R.drawable.oic_shield, "Locked apps", "${OeaAppLockStore.lockedApps(this).size} apps ask for your PIN") { openAppLockSettings() }
+        kit.row(
+            group, R.drawable.oic_photo_library, "Private vault",
+            "${OeaVault.items(this).size} files encrypted · photos, and anything else"
+        ) { show("vault") }
         kit.sectionTitle(box, "Hidden apps")
         group = kit.group(box)
         kit.row(group, R.drawable.oic_visibility_off, "Open hidden apps", "Use your ${hiddenCount()} hidden apps in their own space") { homeAction("hidden") }
@@ -2092,6 +2106,23 @@ open class OeaSystemToolsActivity : Activity() {
                 }
             }
         )
+        present(page)
+    }
+
+    /**
+     * Opens the vault.
+     *
+     * Its own page rather than a sheet: a grid of files with thumbnails needs the whole
+     * screen, and a sheet that tall is a page with extra steps.
+     */
+    private fun openVault() {
+        val page = page("Private vault", "Encrypted with your App Lock PIN")
+        val box = page.content
+        val screen = OeaVaultScreen(this, kit, box, onBack = { show("privacy") })
+        // show() clears this on any other navigation, so it lives exactly as long as the
+        // screen does.
+        vaultScreen = screen
+        screen.attach()
         present(page)
     }
 

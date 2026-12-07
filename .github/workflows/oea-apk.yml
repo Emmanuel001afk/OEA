@@ -1210,6 +1210,30 @@ jobs:
           # The old weak default is gone from the entry points.
           ! grep -Fq 'pin.length !in 4..8' oea/src/main/java/com/oea/launcher/OeaSystemToolsActivity.kt
           ! grep -Fq 'pin.length !in 4..8' oea/src/main/java/com/oea/launcher/workspace/OeaWorkspaceMenus.kt
+          # Files cannot draw over another tab. Both the tab and the page token have to
+          # agree, because either check alone can be weakened.
+          grep -Fq 'if (host.miniTab.isNotEmpty() && host.miniTab != "files") return@runOnUiThread' "$CFI"
+          grep -Fq 'if (token != generation) return@runOnUiThread' "$CFI"
+          grep -Fq 'internal var Activity.miniTab: String' oea/src/main/java/com/oea/launcher/miniapps/OeaMiniAppHooks.kt
+          # The scaffold is put back before drawing into it, or a page that replaced
+          # `content` leaves showRoots writing into detached views.
+          grep -Fq 'private fun ensureScaffold()' "$CFI"
+          # A per-app permission screen, from data the scan already collected.
+          APD=oea/src/main/java/com/oea/launcher/security/OeaAppPermissionDetail.kt
+          grep -Fq 'internal object OeaAppPermissionDetail' "$APD"
+          grep -Fq 'enum class Tier(val label: String)' "$APD"
+          grep -Fq 'private fun showAppPermissions(host: Activity, kit: OeaKit, packageName: String)' "$CSL"
+          # A real vault: AES-GCM, key from the PIN, verify before delete.
+          VAU=oea/src/main/java/com/oea/launcher/applock/OeaVault.kt
+          VSC=oea/src/main/java/com/oea/launcher/applock/OeaVaultScreen.kt
+          grep -Fq 'internal object OeaVault' "$VAU"
+          grep -Fq 'AES/GCM/NoPadding' "$VAU"
+          grep -Fq 'GCMParameterSpec' "$VAU"
+          # The original is only deleted after the copy verifies.
+          grep -Fq 'did not verify, so nothing was deleted' "$VAU"
+          grep -Fq 'internal class OeaVaultScreen(' "$VSC"
+          grep -Fq '"vault" -> openVault()' oea/src/main/java/com/oea/launcher/OeaSystemToolsActivity.kt
+          ! grep -Fq 'page.onDetach' oea/src/main/java/com/oea/launcher/OeaSystemToolsActivity.kt
           grep -Fq 'internal object OeaRulesCheck' "$RCH"
           grep -Fq 'OeaProtectionState.record(context, report, trigger)' "$RCH"
           grep -Fq 'private fun showAutomaticCheck(host: Activity, kit: OeaAppKit)' "$CSL"
@@ -1497,6 +1521,9 @@ jobs:
             --tests 'com.oea.launcher.security.OeaScanScheduleTest' \
             --tests 'com.oea.launcher.security.OeaProtectionStateTest' \
             --tests 'com.oea.launcher.applock.OeaAppLockPinTest' \
+            --tests 'com.oea.launcher.applock.OeaVaultCryptoTest' \
+            --tests 'com.oea.launcher.miniapps.OeaConsoleTabGuardTest' \
+            --tests 'com.oea.launcher.security.OeaAppPermissionDetailTest' \
             --tests 'com.oea.launcher.miniapps.OeaStorageNameTest' \
             --tests 'com.oea.launcher.miniapps.OeaFileCategoryTest' \
             --tests 'com.oea.launcher.miniapps.OeaFileIndexTest' \
