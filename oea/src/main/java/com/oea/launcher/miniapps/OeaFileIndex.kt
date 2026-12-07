@@ -34,7 +34,19 @@ internal object OeaFileIndex {
     private const val KEY = "index"
     const val MAX_DEPTH = 6
     const val MAX_ENTRIES = 20000
-    private const val MAX_SERIALISED = 4000
+    /**
+     * How many rows survive between visits.
+     *
+     * This was 4000, and it silently disagreed with [MAX_ENTRIES]: a phone with 12,000
+     * granted files showed a category tile counted from 20,000 files and then a list
+     * built from 4,000 of them, because only the newest 4,000 were persisted. The list
+     * looked like it was missing files — it was — and nothing on screen said so.
+     *
+     * Storing every row is what makes the tile's number and the list's length the same
+     * number. SharedPreferences is not the right home for 20,000 rows though, so the
+     * snapshot is written to a file instead, which is cheap and has no size cliff.
+     */
+    private const val MAX_SERIALISED = MAX_ENTRIES
 
     /** One file, with enough about it to be listed, searched and categorised. */
     data class Item(
@@ -208,10 +220,13 @@ internal object OeaFileIndex {
 
     // --------------------------------------------------------------- persistence
 
+    private fun file(context: Context) = java.io.File(context.applicationContext.filesDir, "file_index.json")
+
     /** The last snapshot, or [Snapshot.EMPTY] when the index has never been built. */
     fun load(context: Context): Snapshot {
-        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null)
-            ?: return Snapshot.EMPTY
+        val legacy = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null)
+        val raw = runCatching { file(context).readText() }.getOrNull() ?: legacy
+        ?: return Snapshot.EMPTY
         return runCatching {
             val o = JSONObject(raw)
             val array = o.optJSONArray("items") ?: JSONArray()
@@ -267,12 +282,24 @@ internal object OeaFileIndex {
             .put("truncated", snapshot.truncated)
             .put("unreadable", snapshot.unreadable)
             .put("roots", snapshot.rootsWalked)
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString(KEY, json.toString())
-            .apply()
+        runCatching {
+            val target = file(context)
+            val temp = java.io.File(target.parentFile, target.name + ".tmp")
+            // Written to a sibling and renamed, so a walk that is killed mid-write cannot
+            // leave a half-written index that reads as "you have no files".
+            temp.writeText(json.toString())
+            if (!temp.renameTo(target)) {
+                target.writeText(json.toString())
+                temp.delete()
+            }
+        }
+        // The SharedPreferences copy is only ever a migration source now; drop it once
+        // the file has been written so the same 20,000 rows are not stored twice.
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(KEY).apply()
     }
 
     fun clear(context: Context) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(KEY).apply()
+        runCatching { file(context).delete() }
     }
 }

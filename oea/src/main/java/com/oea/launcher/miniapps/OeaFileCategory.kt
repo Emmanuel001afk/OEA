@@ -29,6 +29,7 @@ internal enum class OeaFileCategory(
     DOWNLOAD("Downloads", listOf("Download", "Downloads")),
     ARCHIVE("Zips", listOf("Download")),
     APK("Installers", listOf("Download")),
+    FONT("Fonts", listOf("Download", "Fonts")),
     OTHER("Other", listOf(""));
 
     companion object {
@@ -51,7 +52,10 @@ internal enum class OeaFileCategory(
                 OeaFileKinds.Kind.DOCUMENT -> DOCUMENT
                 OeaFileKinds.Kind.ARCHIVE -> ARCHIVE
                 OeaFileKinds.Kind.APK -> APK
-                OeaFileKinds.Kind.FONT -> OTHER
+                // Fonts used to fall into Other, which has no tile worth tapping and no
+                // path to the row. A file a manager can classify but cannot reach is a
+                // file it does not show, so they get their own category.
+                OeaFileKinds.Kind.FONT -> FONT
                 OeaFileKinds.Kind.OTHER ->
                     if (looksLikeDownloadFolder(path)) DOWNLOAD else OTHER
             }
@@ -77,7 +81,16 @@ internal enum class OeaFileCategory(
         }
 
         /** The order the grid is drawn in: the ones people open first come first. */
+        /**
+         * The order the grid is drawn in: the ones people open first come first.
+         *
+         * "Other" is deliberately absent. It was the catch-all bucket, and a tile that
+         * mixes a `.db` file with a subtitle is not a category anyone can use — worse,
+         * anything that landed in it appeared in no list at all. Everything that is not
+         * a known kind is now reachable through the folder browser instead, which is
+         * where a file with no kind belongs.
+         */
         val grid: List<OeaFileCategory> =
-            listOf(DOWNLOAD, IMAGE, VIDEO, AUDIO, DOCUMENT, APK, ARCHIVE, OTHER)
+            listOf(DOWNLOAD, IMAGE, VIDEO, AUDIO, DOCUMENT, APK, ARCHIVE, FONT)
     }
 }

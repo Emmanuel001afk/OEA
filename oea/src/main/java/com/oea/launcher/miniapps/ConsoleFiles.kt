@@ -239,6 +239,21 @@ internal class ConsoleFiles(
     }
 
     /**
+     * Back inside a browsed folder goes up one level, instead of leaving the tab.
+     *
+     * The folder browser is now several levels deep, so Back has to mean "up" while it
+     * is open — otherwise the only way to climb out of a memory card is to reopen the
+     * whole Console. Returns false when there is nowhere to go up to, so the host falls
+     * through to its own handling.
+     */
+    fun handleBack(): Boolean {
+        val page = browseRef ?: return false
+        if (page.goUp()) return true
+        // Not inside a sub-page: Back should reach the Console's own tab handling.
+        return false
+    }
+
+    /**
      * Puts the header, list and status strip back into `content` when a page that drew
      * directly into it has replaced them.
      *
@@ -330,53 +345,75 @@ internal class ConsoleFiles(
         }
     }
 
-    /** The search box on the browse page searches the index, not one folder. */
+    /**
+     * The search box on the browse page searches everything OEA can see.
+     *
+     * It used to search the folder index and the media library separately, caption
+     * media rows "In the media library" with no size or date, and stop at 100 rows
+     * without saying so. A search that silently hides matches is worse than no search,
+     * because the user concludes the file is gone.
+     */
     private fun showSearchResults(text: String) {
         browseQuery = text
-        val matches = OeaFileIndex.load(host).matches(text)
-        val mediaMatches = OeaMediaLibrary.cached()?.let { snapshot ->
-            (snapshot.images.map { it.name to it.uri.toString() } +
-                snapshot.videos.map { it.name to it.uri.toString() } +
-                snapshot.audio.map { it.name to it.uri.toString() })
-                .filter { it.first.contains(text, ignoreCase = true) }
-        }.orEmpty()
+        val fromIndex = OeaFileIndex.load(host).matches(text)
+        val mediaSnapshot = OeaMediaLibrary.cached()
+        val fromMedia = when {
+            mediaSnapshot == null -> emptyList()
+            else -> (mediaSnapshot.images.map { it to OeaFileCategory.IMAGE } +
+                mediaSnapshot.videos.map { it to OeaFileCategory.VIDEO } +
+                mediaSnapshot.audio.map { it to OeaFileCategory.AUDIO })
+                .filter { (item, _) ->
+                    item.name.contains(text, ignoreCase = true) ||
+                        item.album.contains(text, ignoreCase = true)
+                }
+        }
+        // One merged list: the same file found by both sources must appear once, and
+        // the index copy carries a real size, so it wins.
+        val indexedUris = fromIndex.mapTo(HashSet()) { it.uri }
+        val merged = fromIndex + fromMedia
+            .filter { (item, _) -> item.uri.toString() !in indexedUris }
+            .map { (item, category) ->
+                OeaFileIndex.Item(
+                    name = item.name,
+                    uri = item.uri.toString(),
+                    size = item.size,
+                    modified = item.takenAt,
+                    category = category,
+                    folder = item.album
+                )
+            }
+
         content.removeAllViews()
         content.addView(
             kit.chip("‹ Categories", false) { browseQuery = ""; showBrowse() },
             LinearLayout.LayoutParams(-2, kit.dp(38)).apply { bottomMargin = kit.dp(8) }
         )
         kit.sectionTitle(content, "Results for \"$text\"")
-        if (matches.isEmpty() && mediaMatches.isEmpty()) {
+        if (merged.isEmpty()) {
             kit.note(
                 content,
-                "Nothing matches. Only the folders you have granted are searched, so a file " +
-                    "in an un-granted folder cannot be found here."
+                "Nothing matches. This searches the media on your phone and the folders you " +
+                    "have granted, so a file in a folder you have not granted cannot be found here."
             )
             return
         }
+        kit.note(content, "${merged.size} ${if (merged.size == 1) "match" else "matches"}")
         val group = kit.group(content)
-        matches.take(100).forEach { item ->
+        merged.forEach { item ->
+            val row = OeaFileList.row(
+                name = item.name,
+                modified = item.modified,
+                size = item.size,
+                folder = item.folder.takeIf { it.isNotBlank() }
+            )
             kit.row(
-                group, R.drawable.oic_text_fields, item.name,
-                OeaFilesFormat.ago(item.modified) + " · " + OeaFilesFormat.size(item.size) + " · " + item.folder,
+                group,
+                R.drawable.oic_text_fields,
+                row.name,
+                row.details,
+                value = row.extension.takeIf { it.isNotEmpty() },
                 chevron = true
             ) { openIndexed(item) }
-        }
-        mediaMatches.take(100).forEach { (name, uri) ->
-            kit.row(group, R.drawable.oic_photo_library, name, "In the media library", chevron = true) {
-                dispatch(
-                    OeaStorage.Entry(
-                        uri = android.net.Uri.parse(uri),
-                        name = name,
-                        mime = "",
-                        size = -1,
-                        lastModified = 0,
-                        isDirectory = false,
-                        documentId = ""
-                    ),
-                    OeaFileKinds.decide(name, null)
-                )
-            }
         }
     }
 

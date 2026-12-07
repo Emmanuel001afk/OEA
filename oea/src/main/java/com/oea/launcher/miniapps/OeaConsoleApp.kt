@@ -113,6 +113,10 @@ object OeaConsoleApp {
         }
         host.miniResultHook = resultHook
 
+        // Back climbs out of a browsed folder before it leaves the Console.
+        val backHook: () -> Boolean = { currentTab == "files" && files.handleBack() }
+        host.miniBackHook = backHook
+
         shell.bar.addAction(R.drawable.oic_developer_mode, "Command terminal") {
             showCommandSystem(host, kit)
         }
@@ -431,6 +435,7 @@ object OeaConsoleApp {
             // pool would refuse every later task while the tab still looks alive.
             files.detach()
             if (host.miniResultHook === resultHook) host.miniResultHook = null
+            if (host.miniBackHook === backHook) host.miniBackHook = null
         }
         renderTab()
         return shell.root
