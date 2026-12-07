@@ -909,7 +909,13 @@ internal class OeaWorkspaceMenus(private val w: OeaWorkspace) {
         if (OeaAppLockStore.isLocked(context, key)) {
             val waiting = OeaAppLockStore.waitRemaining(context)
             if (waiting > 0L) {
-                w.post { k.confirm("App Lock is paused", OeaAppLockPin.waitMessage(waiting) + " Wrong attempts are counted across every locked app.", "OK", negative = "") }
+                w.post {
+                    android.widget.Toast.makeText(
+                        context,
+                        "App Lock is paused. " + OeaAppLockPin.waitMessage(waiting),
+                        android.widget.Toast.LENGTH_LONG
+                    ).show()
+                }
                 return
             }
             k.prompt("Unlock ${app.label}", "Enter your OEA App Lock PIN to remove the lock.", "PIN", numeric = true, password = true, confirmLabel = "Remove lock") { pin ->
@@ -942,7 +948,13 @@ internal class OeaWorkspaceMenus(private val w: OeaWorkspace) {
         val k = activityKit() ?: return
         val waiting = OeaAppLockStore.waitRemaining(context)
         if (waiting > 0L) {
-            w.post { k.confirm("App Lock is paused", OeaAppLockPin.waitMessage(waiting) + " Wrong attempts are counted across every locked app.", "OK", negative = "") }
+            w.post {
+                    android.widget.Toast.makeText(
+                        context,
+                        "App Lock is paused. " + OeaAppLockPin.waitMessage(waiting),
+                        android.widget.Toast.LENGTH_LONG
+                    ).show()
+                }
             return
         }
         k.prompt("Unlock ${app.label}", "This app is protected by OEA App Lock.", "PIN", numeric = true, password = true, confirmLabel = "Unlock") { pin ->
