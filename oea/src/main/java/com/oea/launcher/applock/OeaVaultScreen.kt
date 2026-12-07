@@ -9,7 +9,7 @@ import android.view.View
 import android.widget.ImageView
 import android.widget.LinearLayout
 import com.oea.launcher.R
-import com.oea.launcher.ui.OeaAppKit
+import com.oea.launcher.ui.OeaKit
 import com.oea.launcher.ui.OeaType
 import java.io.File
 import java.text.SimpleDateFormat
@@ -36,7 +36,11 @@ import java.util.concurrent.Executors
  */
 internal class OeaVaultScreen(
     private val host: Activity,
-    private val kit: OeaAppKit,
+    /**
+     * Either kit: the settings screen and the Console each build their own,
+     * and this screen uses only members both have.
+     */
+    private val kit: OeaKit,
     private val content: LinearLayout,
     private val onBack: () -> Unit,
 ) {
@@ -111,7 +115,7 @@ internal class OeaVaultScreen(
             "Encrypted with a key derived from your App Lock PIN and stored in OEA's own " +
                 "private folder. Nothing here is in the gallery. Losing the PIN loses these files — " +
                 "that is what makes the encryption real.",
-            OeaAppKit.Tone.INFO
+            OeaKit.Tone.INFO
         )
     }
 
@@ -120,7 +124,7 @@ internal class OeaVaultScreen(
         if (waiting > 0L) {
             kit.banner(
                 content, R.drawable.oic_lock, "Paused", OeaAppLockPin.waitMessage(waiting),
-                OeaAppKit.Tone.WARNING
+                OeaKit.Tone.WARNING
             )
             content.addView(
                 kit.tonalButton("Try again") { attach() },
@@ -133,7 +137,7 @@ internal class OeaVaultScreen(
                 content, R.drawable.oic_warning_fill, "Set an App Lock PIN first",
                 "The vault's key is derived from that PIN. Without one there is nothing to " +
                     "encrypt with, so OEA will not create a vault you cannot open.",
-                OeaAppKit.Tone.WARNING
+                OeaKit.Tone.WARNING
             )
             content.addView(
                 kit.tonalButton("Open Privacy settings") { onBack() },

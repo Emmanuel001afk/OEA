@@ -715,6 +715,105 @@ def check_field_access(rel: str, src: str, model: dict[str, set[str]], strict_fi
 
 # ----------------------------------------------------------------------- main
 
+def check_inherited_nested_types() -> list[str]:
+    """
+    Catch `OeaAppKit.Tone` when `Tone` is declared on `OeaKit`.
+
+    A nested type is reachable through its owner *and through subclasses of the
+    owner* — but only one direction. Writing it through a subclass that does not
+    declare it is an error, and it reached CI as `Unresolved reference 'Tone'`
+    in three places at once.
+
+    Deliberately narrow, because the general version of this check needs a real
+    type model and produced hundreds of false positives against enums and
+    ordinary classes. This one only fires when:
+
+      * the owner is a class in this tree that has a supertype in this tree,
+      * that supertype (or one of its ancestors) *does* declare the nested type,
+      * and no class along the chain from the owner down to it does.
+
+    In other words: the name exists, and it exists on the wrong class in the
+    same hierarchy. Silence everywhere else.
+    """
+    problems: list[str] = []
+    files = [f for f in all_sources() if f.endswith(".kt") and "/src/main/" in f.replace(os.sep, "/")]
+    supertypes: dict[str, str] = {}
+    nested: dict[str, set[str]] = {}
+
+    for f in files:
+        src = open(f, encoding="utf-8").read()
+        for cm in re.finditer(
+            r"(?:^|\n)\s*(?:public |internal |open |sealed |abstract |data |enum )*class\s+(\w+)"
+            r"\s*(?:\([^)]*\))?\s*:\s*([\w.]+)",
+            src
+        ):
+            supertypes.setdefault(cm.group(1), cm.group(2).split(".")[-1])
+        # Declarations that sit one level inside a class body.
+        for cm in re.finditer(r"(?:^|\n)\s*(?:public |internal |open |sealed |abstract |data |enum )*(?:class|interface|object|enum class)\s+(\w+)", src):
+            pass
+        # Map nested type -> owner by walking each class body.
+        for cm in re.finditer(r"(?:^|\n)(?:public |internal |open |sealed |abstract |data )*class\s+(\w+)", src):
+            owner, start = cm.group(1), cm.end()
+            brace = src.find("{", start)
+            if brace < 0:
+                continue
+            depth, j = 0, brace
+            while j < len(src):
+                if src[j] == "{":
+                    depth += 1
+                elif src[j] == "}":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                j += 1
+            body = src[brace + 1:j]
+            for nm in re.finditer(
+                r"(?:^|\n)\s{2,}(?:public |internal |open |sealed |abstract |data |enum |annotation )*(?:class|interface|object)\s+(\w+)",
+                body
+            ):
+                nested.setdefault(owner, set()).add(nm.group(1))
+
+    for f in files:
+        rel = os.path.relpath(f, ROOT)
+        src = open(f, encoding="utf-8").read()
+        for m in re.finditer(r"(?<![\w.])([A-Z]\w*)\.([A-Z]\w*)", src):
+            owner, member = m.group(1), m.group(2)
+            if owner not in supertypes:
+                continue
+            if member in nested.get(owner, set()):
+                continue
+            # Walk up to find the ancestor that declares it.
+            cls, seen, declarer = supertypes.get(owner), set(), None
+            while cls and cls not in seen:
+                seen.add(cls)
+                if member in nested.get(cls, set()):
+                    declarer = cls
+                    break
+                cls = supertypes.get(cls)
+            if declarer is None:
+                continue
+            # An intermediate class between the owner and that ancestor may redeclare
+            # the name, which makes the use legal again. Stop *before* the declarer —
+            # including it here is what made the first version of this check always
+            # return nothing, because the class that declares the member was also the
+            # one whose declaration suppressed the finding.
+            between, cur = [], owner
+            while True:
+                nxt = supertypes.get(cur)
+                if nxt is None or nxt == declarer:
+                    break
+                between.append(nxt)
+                cur = nxt
+            if any(member in nested.get(b, set()) for b in between):
+                continue
+            line = src[:m.start()].count("\n") + 1
+            problems.append(
+                f"{rel}:{line}: '{owner}.{member}' — {member} is declared on a supertype "
+                f"of {owner}, so write it as the declaring class"
+            )
+    return problems
+
+
 def all_sources() -> list[str]:
     out = []
     for base in MODULES:
@@ -859,6 +958,7 @@ def main() -> int:
         if os.path.exists(p):
             problems += check_manifest_classes(p)
 
+    problems += check_inherited_nested_types()
     problems += check_app_registration()
     problems += check_drawables_exist()
     problems += check_manifest_xml_is_well_formed()

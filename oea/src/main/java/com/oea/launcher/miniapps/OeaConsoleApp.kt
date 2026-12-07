@@ -1000,11 +1000,14 @@ object OeaConsoleApp {
     private fun showAppPermissions(host: Activity, kit: OeaKit, packageName: String) {
         val facts = com.oea.launcher.security.OeaAppAudit.factsFor(host.applicationContext, packageName)
         if (facts == null) {
-            kit.banner(
-                content, R.drawable.oic_warning_fill, "App not found",
-                "OEA could not read $packageName. It may have been uninstalled since the scan.",
-                OeaKit.Tone.WARNING
-            )
+            // `content` belongs to the tab that opened this, and it may have been replaced
+            // since. Report into a sheet so the message has a home regardless of the tab.
+            kit.sheet("App not found", packageName) { panel, _ ->
+                kit.banner(
+                    panel, R.drawable.oic_warning_fill, "OEA could not read this app",
+                    "It may have been uninstalled since the scan.", OeaKit.Tone.WARNING
+                )
+            }
             return
         }
         val lines = com.oea.launcher.security.OeaAppPermissionDetail.lines(facts)
