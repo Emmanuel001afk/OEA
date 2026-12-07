@@ -272,6 +272,27 @@ object OeaConsoleApp {
                         "Old target SDK on a phone-facing app means missing years of Android hardening", chevron = false
                     )
 
+                    // The finding and the lock, in the same place. An app the rules
+                    // called dangerous that opens without a PIN is the one combination
+                    // neither screen was showing.
+                    if (guard != null && guard.flagged > 0) {
+                        kit.sectionTitle(content, "Findings vs App Lock")
+                        val lockGroup = kit.group(content)
+                        kit.row(
+                            lockGroup, R.drawable.oic_lock, "Lock the flagged apps",
+                            "${guard.flagged} flagged · ${com.oea.launcher.applock.OeaAppLockStore.lockedApps(host).size} locked. " +
+                                "A finding does not lock anything by itself.",
+                            chevron = true
+                        ) {
+                            runCatching {
+                                host.startActivity(
+                                    Intent(host, com.oea.launcher.OeaSystemToolsActivity::class.java)
+                                        .putExtra(com.oea.launcher.OeaSystemToolsActivity.EXTRA_SCREEN, "privacy")
+                                )
+                            }.onFailure { consoleToast(host, "Privacy settings unavailable") }
+                        }
+                    }
+
                     kit.sectionTitle(content, "Checks that run themselves")
                     val auto = kit.group(content)
                     val autoRules = com.oea.launcher.security.OeaProtectionState.automatic(host)

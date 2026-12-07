@@ -32,6 +32,7 @@ import android.widget.ListView
 import android.widget.TextView
 import android.widget.Toast
 import com.oea.launcher.applock.OeaAppFreezer
+import com.oea.launcher.applock.OeaAppLockPin
 import com.oea.launcher.applock.OeaAppLockStore
 import com.oea.launcher.assistant.OeaAssistant
 import com.oea.launcher.callblocker.OeaCallBlockerActivity
@@ -2075,15 +2076,34 @@ open class OeaSystemToolsActivity : Activity() {
         group = kit.group(box)
         kit.row(group, R.drawable.oic_visibility_off, "Open hidden apps", "Use your ${hiddenCount()} hidden apps in their own space") { homeAction("hidden") }
         kit.row(group, R.drawable.oic_edit, "Choose hidden apps", "${hiddenCount()} hidden from Home, the drawer and search") { hiddenAppsDialog() }
-        kit.note(box, "Locked apps ask for your PIN when opened from OEA Home, the drawer, Overview and split screen.")
+        val failures = OeaAppLockStore.failures(this)
+        kit.note(
+            box,
+            buildString {
+                append("Locked apps ask for your PIN when opened from OEA Home, the drawer, ")
+                append("Overview and split screen. ")
+                if (hasPin) {
+                    append("The PIN is stored stretched and salted, not as plain text. ")
+                    append(OeaAppLockPin.FREE_ATTEMPTS).append(" wrong tries are allowed before a wait, ")
+                    append("and the count survives closing OEA.")
+                    if (failures > 0) append("\n\n").append(failures).append(" wrong attempt(s) recorded since the last success.")
+                } else {
+                    append("No PIN is set, so nothing can be locked yet.")
+                }
+            }
+        )
         present(page)
     }
 
     private fun changePin() {
         val hasPin = OeaAppLockStore.hasPin(this)
         fun setNew() {
-            kit.prompt(if (hasPin) "New PIN" else "Create App Lock PIN", "4–8 digits", "PIN", numeric = true, password = true) { pin ->
-                if (pin.length !in 4..8 || !pin.all(Char::isDigit)) return@prompt "PIN must be 4–8 digits"
+            kit.prompt(
+                if (hasPin) "New PIN" else "Create App Lock PIN",
+                "${OeaAppLockPin.MIN_LENGTH}–${OeaAppLockPin.MAX_LENGTH} digits. Repeated digits and runs like 1234 are refused.",
+                "PIN", numeric = true, password = true
+            ) { pin ->
+                OeaAppLockPin.validate(pin)?.let { return@prompt it }
                 OeaAppLockStore.setPin(this, pin)
                 toast("App Lock PIN saved.")
                 rerender()
@@ -2095,7 +2115,13 @@ open class OeaSystemToolsActivity : Activity() {
             return
         }
         kit.prompt("Current PIN", "Enter your current PIN to change it", "Current PIN", numeric = true, password = true, confirmLabel = "Next") { pin ->
-            if (!OeaAppLockStore.verifyPin(this, pin)) return@prompt "Incorrect PIN"
+            val wait = OeaAppLockStore.waitRemaining(this)
+            if (wait > 0L) return@prompt OeaAppLockPin.waitMessage(wait)
+            if (!OeaAppLockStore.verifyPin(this, pin)) {
+                val after = OeaAppLockStore.waitRemaining(this)
+                if (after > 0L) return@prompt OeaAppLockPin.waitMessage(after)
+                return@prompt "Incorrect PIN"
+            }
             window.decorView.post { setNew() }
             null
         }
@@ -2121,10 +2147,48 @@ open class OeaSystemToolsActivity : Activity() {
             onSuccess()
             return
         }
-        kit.prompt("Unlock ${app.label}", "This app is protected by OEA App Lock.", "PIN", numeric = true, password = true, confirmLabel = "Unlock") { pin ->
-            if (!OeaAppLockStore.verifyPin(this, pin)) return@prompt "Incorrect PIN"
+        askForPin("Unlock ${app.label}", "This app is protected by OEA App Lock.") {
             window.decorView.post { onSuccess() }
-            null
+        }
+    }
+
+    /**
+     * The one PIN prompt in this Activity.
+     *
+     * Every unlock path goes through here so the attempt counter cannot be sidestepped
+     * by picking a different door. The lockout is checked *before* the box is shown:
+     * letting someone type into a prompt that is doomed to fail is just a slower way of
+     * telling them no.
+     */
+    private fun askForPin(title: String, subtitle: String, onSuccess: () -> Unit) {
+        val waiting = OeaAppLockStore.waitRemaining(this)
+        if (waiting > 0L) {
+            kit.banner(
+                window.decorView as? android.view.ViewGroup ?: return,
+                R.drawable.oic_lock, "App Lock is paused",
+                OeaAppLockPin.waitMessage(waiting) + " Wrong attempts are counted across every " +
+                    "locked app, and closing OEA does not reset them.",
+                OeaKit.Tone.WARNING
+            )
+            toast(OeaAppLockPin.waitMessage(waiting))
+            return
+        }
+        val left = OeaAppLockStore.attemptsLeft(this)
+        kit.prompt(title, subtitle, "PIN", numeric = true, password = true, confirmLabel = "Unlock") { pin ->
+            if (OeaAppLockStore.verifyPin(this, pin)) {
+                // An old unsalted PIN is re-stored in the strong format now that we
+                // hold the plaintext; the store cannot do that from a digest.
+                runCatching { OeaAppLockStore.upgradePin(this, pin) }
+                onSuccess()
+                return@prompt null
+            }
+            val wait = OeaAppLockStore.waitRemaining(this)
+            if (wait > 0L) {
+                window.decorView.post { toast(OeaAppLockPin.waitMessage(wait)) }
+                return@prompt "Incorrect PIN"
+            }
+            if (left in 1..2) "Incorrect PIN · $left ${if (left == 1) "try" else "tries"} left"
+            else "Incorrect PIN"
         }
     }
 
@@ -3149,8 +3213,8 @@ open class OeaSystemToolsActivity : Activity() {
                             OeaAppLockStore.setLocked(this, lockKey, true)
                             toast("${app.label} locked by OEA.")
                         } else {
-                            kit.prompt("Create App Lock PIN", "Set a 4–8 digit PIN to lock ${app.label}.", "PIN", numeric = true, password = true, confirmLabel = "Create and lock") { pin ->
-                                if (pin.length !in 4..8 || !pin.all(Char::isDigit)) return@prompt "PIN must be 4–8 digits."
+                            kit.prompt("Create App Lock PIN", "Choose a PIN to lock ${app.label}. A weak PIN is refused, because this is the only thing standing in front of the app.", "PIN", numeric = true, password = true, confirmLabel = "Create and lock") { pin ->
+                                OeaAppLockPin.validate(pin)?.let { return@prompt it }
                                 OeaAppLockStore.setPin(this, pin)
                                 OeaAppLockStore.setLocked(this, lockKey, true)
                                 toast("${app.label} locked by OEA.")

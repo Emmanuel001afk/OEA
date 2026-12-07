@@ -187,6 +187,120 @@ def build_symbol_table(files) -> dict[str, set[str]]:
     return table
 
 
+def blank_strings(src: str) -> str:
+    """
+    Blank the contents of string literals, keeping quotes and newlines.
+
+    A name inside a sentence — "see OeaLowMode", a log tag — is not a reference to
+    anything. Scanning it as code produced three false "not imported" reports, one of
+    them for a string in a different Gradle module that could not import it anyway.
+    Templates `${...}` are kept, because those are code.
+    """
+    out = list(src)
+    i, n = 0, len(src)
+    raw = False
+    in_tmpl = 0
+    while i < n:
+        if in_tmpl:
+            if src[i] == "{":
+                in_tmpl += 1
+            elif src[i] == "}":
+                in_tmpl -= 1
+            i += 1
+            continue
+        if src.startswith('"""', i):
+            raw = not raw
+            i += 3
+            continue
+        if src[i] == '"' and not raw:
+            # A plain string: blank until the closing quote, but keep ${...} code.
+            i += 1
+            while i < n and src[i] != '"':
+                if src[i] == "\\":
+                    out[i] = " "
+                    if i + 1 < n:
+                        out[i + 1] = " "
+                    i += 2
+                    continue
+                if src.startswith("${", i):
+                    # Skip the template expression so its contents stay visible.
+                    depth = 0
+                    i += 1
+                    while i < n:
+                        if src[i] == "{":
+                            depth += 1
+                        elif src[i] == "}":
+                            depth -= 1
+                            if depth == 0:
+                                i += 1
+                                break
+                        i += 1
+                    continue
+                if src[i] != "\n":
+                    out[i] = " "
+                i += 1
+            if i < n:
+                i += 1
+            continue
+        if raw and src[i] not in '\n' and not src.startswith('"""', i):
+            out[i] = " "
+        i += 1
+    return "".join(out)
+
+
+def blank_comments(src: str) -> str:
+    """
+    Replace comments with spaces, keeping every newline.
+
+    `strip_comments` deletes text, which shifts column and line offsets, so every
+    message it produced pointed at the wrong line. Reporting the wrong line is worse
+    than reporting nothing: it sends the reader to code that is fine.
+    """
+    out = list(src)
+    i, n = 0, len(src)
+    ctx = []
+    while i < n:
+        c = src[i]
+        if ctx and ctx[-1] == "str":
+            if src.startswith('"""', i):
+                ctx.pop()
+                i += 3
+                continue
+            if c == "\\":
+                i += 2
+                continue
+            if c == '"':
+                ctx.pop()
+            i += 1
+            continue
+        if src.startswith("//", i):
+            while i < n and src[i] != "\n":
+                out[i] = " "
+                i += 1
+            continue
+        if src.startswith("/*", i):
+            out[i] = out[i + 1] = " "
+            i += 2
+            while i < n and not src.startswith("*/", i):
+                if src[i] != "\n":
+                    out[i] = " "
+                i += 1
+            if i < n:
+                out[i] = out[i + 1] = " "
+                i += 2
+            continue
+        if src.startswith('"""', i):
+            ctx.append("str")
+            i += 3
+            continue
+        if c == '"':
+            ctx.append("str")
+            i += 1
+            continue
+        i += 1
+    return "".join(out)
+
+
 def strip_comments(src: str) -> str:
     """Remove // and /* */ comments while leaving string literals intact."""
     out = []
@@ -233,18 +347,47 @@ def strip_comments(src: str) -> str:
     return "".join(out)
 
 
-def check_symbols(rel: str, src: str, table: dict[str, set[str]], strict_files: set[str]) -> list[str]:
+def check_symbols(
+    rel: str,
+    src: str,
+    table: dict[str, set[str]],
+    strict_files: set[str],
+    only_import_errors: bool = False,
+) -> list[str]:
+    """
+    Names from this project used without a reachable declaration.
+
+    `only_import_errors` skips the "not declared anywhere" branch. That branch is
+    noisy on files outside the game shell — manifest aliases, nested classes and
+    generated names all look undeclared — but the *other* branch, "declared in a
+    package this file neither lives in nor imports", is exact. It is the error a
+    compiler reports as an unresolved reference and it is what a missing import
+    looks like, which is why it is worth running over every source.
+    """
     if rel not in strict_files:
         return []
     problems = []
-    src = strip_comments(src)
+    # Blanked, not stripped: line numbers in the report must match the file. Strings
+    # go too -- a name mentioned in a sentence is not a reference.
+    src = blank_strings(blank_comments(src))
     pkg = package_of(src)
     imported_pkgs = set()
     imported_symbols = set()
-    for m in re.finditer(r"^import\s+([\w\.]+)(?:\.(\w+))?", src, re.M):
-        imported_pkgs.add(m.group(1))
-        if m.group(2):
-            imported_symbols.add(m.group(2))
+    # The capture has to be split off the *end*, not left to a greedy group: with
+    # `([\w\.]+)(?:\.(\w+))?` the first group swallows the whole dotted name and the
+    # optional second group never matches, so no imported symbol was ever recorded and
+    # the symbol check silently passed everything.
+    for m in re.finditer(r"^[ \t]*import\s+([\w\.]+)", src, re.M):
+        path = m.group(1)
+        if path.endswith(".*"):
+            imported_pkgs.add(path[:-2])
+            continue
+        head, _, tail = path.rpartition(".")
+        if head:
+            imported_pkgs.add(head)
+            imported_symbols.add(tail)
+        else:
+            imported_pkgs.add(path)
     local_decls = set(DECL_RE.findall(src))
     for m in re.finditer(r"(?<![\w.\$])((?:Oea|Game)[A-Z]\w*)\b", src):
         name = m.group(1)
@@ -252,10 +395,26 @@ def check_symbols(rel: str, src: str, table: dict[str, set[str]], strict_files: 
             continue
         packages = table.get(name)
         if not packages:
+            if only_import_errors:
+                continue
             line = src[: m.start()].count("\n") + 1
             problems.append(f"{rel}:{line}: '{name}' is not declared in any OEA module")
             continue
         if pkg in packages:
+            continue
+        # Importing one symbol from a package does not bring in the others, so a
+        # sibling import must not excuse a missing one. This was a real false negative:
+        # OeaSystemToolsActivity imported OeaAppFreezer from the applock package, which
+        # made a missing OeaAppLockPin import look fine.
+        star = any(ip in imported_pkgs and ip.endswith(".*") for ip in imported_pkgs)
+        explicitly_imported_elsewhere = only_import_errors and not star and any(
+            ip == p for p in packages for ip in imported_pkgs
+        )
+        if explicitly_imported_elsewhere:
+            line = src[: m.start()].count("\n") + 1
+            problems.append(
+                f"{rel}:{line}: '{name}' is used but not imported from {sorted(packages)}"
+            )
             continue
         if not any(ip == p or p.startswith(ip + ".") or ip.startswith(p + ".") for p in packages for ip in imported_pkgs):
             line = src[: m.start()].count("\n") + 1
@@ -643,6 +802,16 @@ def main() -> int:
         "oea/src/main/java/com/oea/launcher/games/OeaGameEntries.kt",
         "oea/src/main/java/com/oea/launcher/games/OeaGamesArt.kt",
     }
+    # Every main source gets the import-reachability check, not just the nine game
+    # files above. A missing import is the one class of mistake the compiler catches
+    # and this workspace cannot, and restricting the check to nine files meant the
+    # rest of the app had no protection from the cheapest check we have.
+    wide = set(strict)
+    for f in files:
+        rel_path = os.path.relpath(f, ROOT).replace(os.sep, "/")
+        if rel_path.endswith(".kt") and "/src/main/" in rel_path:
+            wide.add(rel_path)
+
     table = build_symbol_table(files)
     type_model = build_type_model(files)
 
@@ -651,6 +820,7 @@ def main() -> int:
         rel = os.path.relpath(f, ROOT)
         problems += check_balance(rel, src)
         problems += check_symbols(rel, src, table, strict)
+        problems += check_symbols(rel, src, table, wide, only_import_errors=True)
         problems += check_field_access(rel, src, type_model, strict)
 
     # GameKit usage inside the standalone shell.
