@@ -239,6 +239,20 @@ internal class ConsoleFiles(
     }
 
     /**
+     * Puts the header, list and status strip back into `content` when a page that drew
+     * directly into it has replaced them.
+     *
+     * Cheap and idempotent: if the scaffold is already attached this does nothing.
+     */
+    private fun ensureScaffold() {
+        if (header.parent === content && list.parent === content && status.parent === content) return
+        content.removeAllViews()
+        content.addView(header)
+        content.addView(list)
+        content.addView(status)
+    }
+
+    /**
      * The categories page, and the count behind it.
      *
      * The page draws immediately from whatever is cached and from the system's media
@@ -269,22 +283,49 @@ internal class ConsoleFiles(
         // asked. Subscribing here is what makes those three tiles show real sizes on the
         // first visit instead of "grant access" for permission the app already holds.
         mediaSubscription?.dispose()
+        val mediaToken = generation
         mediaSubscription = OeaMediaLibrary.observe(
             host,
             setOf(OeaMediaLibrary.Kind.IMAGE, OeaMediaLibrary.Kind.VIDEO, OeaMediaLibrary.Kind.AUDIO)
         ) { snapshot ->
+            // The media index can land well after the tab changed; see countFiles.
+            if (mediaToken != generation) return@observe
             browseRef?.update(OeaFileIndex.load(host), snapshot)
         }
     }
 
-    /** Walks the granted folders and hands the result back to the open browse page. */
+    /**
+     * Walks the granted folders and hands the result back to the browse page.
+     *
+     * ## The bug this fixes
+     *
+     * This used to resolve `browse ?: browseRef` at *callback* time and redraw
+     * unconditionally. Both the walk and the media index take seconds on a real phone,
+     * so leaving the Files tab mid-walk meant the result arrived after the user had
+     * switched to System or Security — and it redrew the shared `content` view with the
+     * Files page. The tab bar still said "Security", because the bar is updated from the
+     * nav callback and not from this draw. That is exactly "the Files screen shows up
+     * under Security".
+     *
+     * The token is captured when the walk starts and compared when it lands, so a result
+     * that arrives for a page nobody is looking at is dropped.
+     */
     private fun countFiles(browse: OeaFilesBrowse?) {
         val roots = OeaConsoleStorageStore.roots(host)
+        val token = generation
         worker.execute {
             val snapshot = OeaFileIndex.scan(host, roots)
             if (roots.isNotEmpty()) OeaFileIndex.save(host, snapshot)
             host.runOnUiThread {
-                (browse ?: browseRef)?.update(snapshot, OeaMediaLibrary.cached())
+                // Two independent checks, because either one alone can be weakened:
+                // the token catches a rebuilt page, and the tab catches a page that
+                // was never rebuilt because the user navigated away and back.
+                if (token != generation) return@runOnUiThread
+                if (host.miniTab.isNotEmpty() && host.miniTab != "files") return@runOnUiThread
+                val page = browse ?: browseRef ?: return@runOnUiThread
+                // The page is only trusted if it is still the one on screen; a rebuild
+                // replaces browseRef and bumps the token, so this is the same check.
+                page.update(snapshot, OeaMediaLibrary.cached())
             }
         }
     }
@@ -367,6 +408,11 @@ internal class ConsoleFiles(
      */
     private fun showRoots() {
         generation++
+        // The browse page replaces `content` with its own children, so the scaffold this
+        // method draws into may not be attached any more. Without this, any path that
+        // calls showRoots while the categories page is open — returning from the folder
+        // picker, removing a grant — drew into detached views and left a blank tab.
+        ensureScaffold()
         header.removeAllViews()
         list.removeAllViews()
         status.text = ""
@@ -639,6 +685,7 @@ internal class ConsoleFiles(
             return
         }
         val token = ++generation
+        ensureScaffold()
         header.removeAllViews()
         list.removeAllViews()
         busy = true

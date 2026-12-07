@@ -52,6 +52,12 @@ open class OeaMiniAppActivity : Activity() {
      */
     var resultHook: ((requestCode: Int, resultCode: Int, data: android.content.Intent?) -> Boolean)? = null
 
+    /**
+     * The Console tab currently on screen, kept here rather than in the Console closure
+     * so a background result can ask which tab it is drawing for. See [miniTab].
+     */
+    var consoleTab: String = ""
+
     /** Called only after Android returns a runtime-permission result. */
     var permissionHook: (() -> Unit)? = null
 
