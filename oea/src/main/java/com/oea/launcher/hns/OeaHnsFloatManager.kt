@@ -468,6 +468,9 @@ object OeaHnsFloatManager {
         runCatching { session.wm.removeView(session.bubbleView) }
         runCatching { session.controller.destroy() }
         OeaHnsKeepAliveService.sync(context.applicationContext)
+        // The host exists only for the windows; with the last one gone it would
+        // otherwise sit in its own task for as long as OEA runs.
+        if (synchronized(sessions) { sessions.isEmpty() }) OeaHnsFloatHostActivity.release()
     }
 
     fun closeAll(context: Context) {
@@ -482,6 +485,7 @@ object OeaHnsFloatManager {
             runCatching { s.controller.destroy() }
         }
         OeaHnsKeepAliveService.sync(context.applicationContext)
+        OeaHnsFloatHostActivity.release()
     }
 
     private fun installDragTouch(ctx: Context, handle: View, session: FloatingSession) {
