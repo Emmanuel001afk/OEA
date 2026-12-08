@@ -34,7 +34,11 @@ class OeaLiveWindowSession(
     val activityName: String,
     val appLabel: String,
     private val startX: Int,
-    private val startY: Int
+    private val startY: Int,
+    /** When set, the app is shown inside this View instead of a floating window. */
+    private val paneParent: android.view.ViewGroup? = null,
+    private val paneWidth: Int = 0,
+    private val paneHeight: Int = 0
 ) : OeaLiveWindowOverlay.Callbacks {
 
     companion object {
@@ -139,7 +143,12 @@ class OeaLiveWindowSession(
             o.onSurfaceTextureReady = { st -> bindTexture(st) }
             o.onFramePulse = { onFrameRendered() }
             try {
-                o.attach(startX, startY)
+                val parent = paneParent
+                if (parent != null) {
+                    o.attachAsPane(parent, paneWidth, paneHeight)
+                } else {
+                    o.attach(startX, startY)
+                }
                 overlay = o
                 o.setStatusBadge("STARTING", 0xFF9CCEFF.toInt())
                 o.setStatusLine("Starting $appLabel on a private display…")

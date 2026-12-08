@@ -63,6 +63,30 @@ object OeaFloatingWindows {
      * returns the linked clone or seamlessly auto-provisions one if [OeaHnsStore.autoCloneOnMultitask]
      * is enabled (default true).
      */
+    /**
+     * The clone that stands for a package, named by package rather than by app entry.
+     *
+     * Settings and the split launcher only know a package name, so they cannot use
+     * [resolveOeaClone]. This resolves the same way — an existing clone of that
+     * package, else a new one when auto-clone is on — and returns null when there is
+     * nothing and OEA is not allowed to create it.
+     */
+    fun resolveOeaCloneByPackage(
+        context: Context,
+        packageName: String,
+        label: String
+    ): OeaHnsStore.CloneRecord? {
+        OeaHnsStore.findForApp(context, packageName, null)?.let { return it }
+        if (!OeaHnsStore.autoCloneOnMultitask(context)) return null
+        return OeaHnsStore.ensureClone(
+            context = context,
+            packageName = packageName,
+            className = "",
+            label = label,
+            showInLauncher = false
+        )
+    }
+
     fun resolveOeaClone(context: Context, app: OeaAppInfo): OeaHnsStore.CloneRecord? {
         OeaHnsStore.cloneIdFromClass(app.className)?.let { cid ->
             OeaHnsStore.byId(context, cid)?.let { return it }

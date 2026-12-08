@@ -160,8 +160,58 @@ class OeaLiveWindowOverlay(
         }
     }
 
+    /**
+     * Attaches the same presenter, touch layer and status line into [parent]
+     * instead of into its own window.
+     *
+     * Split screen is not two floating windows pushed together — the panes have to
+     * fill exact halves of one screen and stay there. This builds the identical
+     * content and hands it to a normal View hierarchy, so everything that already
+     * works about frames, touch mapping and liveness keeps working, and only the
+     * container changes.
+     */
+    fun attachAsPane(parent: android.view.ViewGroup, width: Int, height: Int) {
+        if (root != null) return
+        windowWidth = width
+        windowHeight = height
+        val container = buildContent()
+        root = container
+        parent.addView(
+            container,
+            android.view.ViewGroup.LayoutParams(width, height)
+        )
+    }
+
+    /** Removes a pane-mode presenter from its parent, without touching a window. */
+    fun detachPane() {
+        val r = root ?: return
+        val parent = r.parent as? android.view.ViewGroup
+        try {
+            parent?.removeView(r)
+        } catch (_: Throwable) {
+        }
+        root = null
+        params = null
+        textureView = null
+        imageView = null
+        touchLayer = null
+        textStrip = null
+        textInput = null
+        statusBadge = null
+        statusLine = null
+        titleBar = null
+        resizeHandle = null
+    }
+
     fun detach() {
         val r = root ?: return
+        // A pane has no window to remove; it belongs to its parent View.
+        if (r.parent !is android.view.WindowManager) {
+            if (params == null) {
+                detachPane()
+                return
+            }
+        }
         try {
             wm?.removeView(r)
         } catch (_: Throwable) {

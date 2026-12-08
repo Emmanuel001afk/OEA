@@ -12,6 +12,8 @@ import android.os.Process
 import android.os.SystemClock
 import android.widget.Toast
 import com.oea.launcher.assistant.OeaAssistant
+import com.oea.launcher.hns.OeaCloneSplitActivity
+import com.oea.launcher.hns.OeaHnsCloneInstall
 import com.oea.launcher.hns.OeaHnsSplitActivity
 import com.oea.launcher.hns.OeaHnsStore
 import com.oea.launcher.model.OeaAppInfo
@@ -61,11 +63,23 @@ object OeaSplitLauncher {
                 OeaHnsSplitActivity.open(context, c1.id, c2.id)
                 return Result(true, "Opened OEA Split Screen.")
             }
-            return Result(
-                false,
-                "OEA Split Screen needs real clones of both apps. Float each one once so OEA " +
-                    "can clone and install it, then split them."
-            )
+            val c1 = OeaFloatingWindows.resolveOeaCloneByPackage(context, first, first.substringAfterLast('.'))
+                ?: return Result(false, "Clone $first in H&S first (or turn on Auto-prepare in H&S Settings).")
+            val c2 = OeaFloatingWindows.resolveOeaCloneByPackage(context, second, second.substringAfterLast('.'))
+                ?: return Result(false, "Clone $second in H&S first (or turn on Auto-prepare in H&S Settings).")
+            if (!c1.installed || !c2.installed) {
+                // Cloning is the only thing that makes a real app splittable, so
+                // start it for whichever half is not ready rather than refusing.
+                if (!c1.installed) OeaHnsCloneInstall.request(context, c1)
+                if (!c2.installed) OeaHnsCloneInstall.request(context, c2)
+                return Result(
+                    true,
+                    "OEA is cloning ${listOf(c1, c2).filter { !it.installed }.joinToString(" and ") { it.displayLabel }}. " +
+                        "Android will ask you to confirm; split them again afterwards."
+                )
+            }
+            OeaCloneSplitActivity.open(context, c1.id, c2.id)
+            return Result(true, "Opened OEA Split Screen with two real apps.")
         }
         val a = OeaMultitaskIntents.resolve(context, first, null)
             ?: return Result(false, "The first app cannot be launched.")
@@ -79,14 +93,10 @@ object OeaSplitLauncher {
     /** Splits two app entries strictly according to the selected Multitask mode (OEA vs Android). */
     fun launchPair(context: Context, first: OeaAppInfo, second: OeaAppInfo): Result {
         if (OeaFloatingWindows.defaultMode(context) == OeaFloatingWindows.MODE_OEA) {
-            // Only OEA's own apps can be split as Views. Anything else is a real app
-            // and needs a real, installed clone — which OEA cannot fake with a browser.
+            // OEA's own apps split as Views; everything else splits as two real
+            // clones on two private displays.
             if (first.packageName != context.packageName || second.packageName != context.packageName) {
-                return Result(
-                    false,
-                    "OEA Split Screen needs real clones of both apps. Float each one once so OEA " +
-                        "can clone and install it, then split them."
-                )
+                return launchPair(context, first.packageName, second.packageName)
             }
             val c1 = OeaFloatingWindows.resolveOeaClone(context, first)
                 ?: return Result(false, "Clone ${first.label} in H&S first (or turn on Auto-prepare in H&S Settings).")

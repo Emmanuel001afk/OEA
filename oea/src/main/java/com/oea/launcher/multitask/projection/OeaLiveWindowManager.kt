@@ -139,6 +139,56 @@ object OeaLiveWindowManager {
         return "Starting a live window for $appLabel. Real app, private display, phone screen untouched."
     }
 
+    /**
+     * Starts an app inside [parent] — half of OEA's split screen — instead of in a
+     * floating window of its own.
+     *
+     * Returns null, with the reason in [message], when the projection cannot run
+     * at all; the caller shows that sentence rather than an empty pane.
+     */
+    fun startInPane(
+        service: AccessibilityService,
+        parent: android.view.ViewGroup,
+        width: Int,
+        height: Int,
+        packageName: String,
+        appLabel: String
+    ): OeaLiveWindowSession? {
+        val existing = find(packageName, null)
+        if (existing != null) {
+            message = "$appLabel is already open in a live window. Close it first."
+            return null
+        }
+        if (!canStart()) {
+            message = "Up to $MAX_WINDOWS live windows can run at once. Close one first."
+            return null
+        }
+        if (synchronized(sessions) { sessions.any { it.state == OeaProjectionState.STARTING } }) {
+            message = "Another app is still starting. Wait a moment, then split."
+            return null
+        }
+        val launchIntent = com.oea.launcher.multitask.OeaMultitaskIntents.resolve(service, packageName, null)
+        val activityName = launchIntent?.component?.className
+        if (activityName == null) {
+            message = "$appLabel has no launchable activity."
+            return null
+        }
+        val session = OeaLiveWindowSession(
+            service, packageName, activityName, appLabel,
+            startX = 0, startY = 0,
+            paneParent = parent, paneWidth = width, paneHeight = height
+        )
+        synchronized(sessions) { sessions.add(session) }
+        updateEventMask()
+        notifyStateChanged()
+        session.start()
+        return session
+    }
+
+    /** Why the last [startInPane] refused, when it did. */
+    @Volatile var message: String = ""
+        private set
+
     /** Stops one session. */
     fun stop(session: OeaLiveWindowSession) {
         synchronized(sessions) { sessions.remove(session) }

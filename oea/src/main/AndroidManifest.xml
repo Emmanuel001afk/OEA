@@ -774,6 +774,20 @@
             android:theme="@style/OeaPanelTheme"
             android:windowSoftInputMode="adjustResize"
             android:allowEmbedded="true" />
+        <!-- Two real apps side by side: each half is a private display with a
+             clone launched onto it. -->
+        <activity
+            android:name="com.oea.launcher.hns.OeaCloneSplitActivity"
+            android:exported="false"
+            android:label="OEA Split Screen"
+            android:icon="@drawable/ic_oea_hns"
+            android:roundIcon="@drawable/ic_oea_hns"
+            android:taskAffinity="com.oea.launcher.hns.clone_split"
+            android:launchMode="singleTask"
+            android:theme="@style/OeaFullscreenAppTheme"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+            android:allowEmbedded="true" />
         <activity
             android:name="com.oea.launcher.hns.OeaHnsSplitActivity"
             android:exported="false"
