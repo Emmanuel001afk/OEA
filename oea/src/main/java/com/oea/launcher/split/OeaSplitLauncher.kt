@@ -55,13 +55,17 @@ object OeaSplitLauncher {
     fun launchPair(context: Context, first: String, second: String): Result {
         if (first.isBlank() || second.isBlank() || first == second) return Result(false, "Choose two different apps.")
         if (OeaFloatingWindows.defaultMode(context) == OeaFloatingWindows.MODE_OEA) {
-            // OEA's own apps can be mounted as Views and split natively. Everything
-            // else has to be a clone that is really installed.
-            if (first == context.packageName && second == context.packageName) {
-                val c1 = OeaHnsStore.ensureClone(context, first, "", first.substringAfterLast('.'))
-                val c2 = OeaHnsStore.ensureClone(context, second, "", second.substringAfterLast('.'))
-                OeaHnsSplitActivity.open(context, c1.id, c2.id)
-                return Result(true, "Opened OEA Split Screen.")
+            // A package name is not enough to identify one of OEA's own apps: they
+            // all share this package, so "split com.oea.launcher twice" cannot say
+            // which two. The Home pair and the app list know the component; Settings,
+            // Console and a voice command do not.
+            val own = context.packageName
+            if (first == own || second == own) {
+                return Result(
+                    false,
+                    "OEA's own apps all share one package, so OEA cannot tell which two you mean " +
+                        "from a package name. Split them from Home, where each app is named."
+                )
             }
             val c1 = OeaFloatingWindows.resolveOeaCloneByPackage(context, first, first.substringAfterLast('.'))
                 ?: return Result(false, "Clone $first in H&S first (or turn on Auto-prepare in H&S Settings).")
@@ -78,7 +82,11 @@ object OeaSplitLauncher {
                         "Android will ask you to confirm; split them again afterwards."
                 )
             }
-            OeaCloneSplitActivity.open(context, c1.id, c2.id)
+            OeaCloneSplitActivity.open(
+                context,
+                OeaCloneSplitActivity.Target(c1.installedPackage, c1.displayLabel),
+                OeaCloneSplitActivity.Target(c2.installedPackage, c2.displayLabel)
+            )
             return Result(true, "Opened OEA Split Screen with two real apps.")
         }
         val a = OeaMultitaskIntents.resolve(context, first, null)
@@ -90,23 +98,65 @@ object OeaSplitLauncher {
         return launchPair(context, a, b)
     }
 
+    /** What one half of a split should launch. */
+    private fun splitTarget(context: Context, app: OeaAppInfo): OeaCloneSplitActivity.Target? {
+        if (app.packageName == context.packageName) {
+            return OeaCloneSplitActivity.Target(app.packageName, app.label, app.className)
+        }
+        val clone = OeaFloatingWindows.resolveOeaClone(context, app) ?: return null
+        if (!clone.installed) return null
+        return OeaCloneSplitActivity.Target(clone.installedPackage, clone.displayLabel)
+    }
+
+    private fun OeaAppInfo.isInstalledClone(context: Context): Boolean =
+        OeaFloatingWindows.resolveOeaClone(context, this)?.installed == true
+
     /** Splits two app entries strictly according to the selected Multitask mode (OEA vs Android). */
     fun launchPair(context: Context, first: OeaAppInfo, second: OeaAppInfo): Result {
         if (OeaFloatingWindows.defaultMode(context) == OeaFloatingWindows.MODE_OEA) {
-            // OEA's own apps split as Views; everything else splits as two real
-            // clones on two private displays.
-            if (first.packageName != context.packageName || second.packageName != context.packageName) {
-                return launchPair(context, first.packageName, second.packageName)
-            }
-            val c1 = OeaFloatingWindows.resolveOeaClone(context, first)
-                ?: return Result(false, "Clone ${first.label} in H&S first (or turn on Auto-prepare in H&S Settings).")
-            val c2 = if (first.packageName == second.packageName && first.className == second.className) {
-                OeaHnsStore.createClone(context, second.packageName, second.className, second.label)
-            } else {
-                OeaFloatingWindows.resolveOeaClone(context, second)
+            val own = context.packageName
+            val bothOwn = first.packageName == own && second.packageName == own
+
+            // Two of OEA's own apps: their Views are OEA's, so they mount straight
+            // into the two panes. No display, no projection, and they behave exactly
+            // as they do full screen.
+            if (bothOwn) {
+                val c1 = OeaFloatingWindows.resolveOeaClone(context, first)
+                    ?: return Result(false, "Clone ${first.label} in H&S first (or turn on Auto-prepare in H&S Settings).")
+                val c2 = OeaFloatingWindows.resolveOeaClone(context, second)
                     ?: return Result(false, "Clone ${second.label} in H&S first (or turn on Auto-prepare in H&S Settings).")
+                // The same component twice means two copies of one app, which is a
+                // legitimate thing to ask for — but it needs a second clone, not the
+                // same record in both panes.
+                val secondRecord = if (c1.id == c2.id) {
+                    OeaHnsStore.createClone(context, second.packageName, second.className, second.label)
+                } else c2
+                OeaHnsSplitActivity.open(context, c1.id, secondRecord.id)
+                return Result(true, "Opened OEA Split Screen.")
             }
-            OeaHnsSplitActivity.open(context, c1.id, c2.id)
+
+            // Every other pairing needs a display per pane. A general app has to be
+            // an installed clone; OEA's own apps can be projected directly, because
+            // their activities are already embeddable.
+            val t1 = splitTarget(context, first)
+                ?: return Result(false, "Clone ${first.label} in H&S first (or turn on Auto-prepare in H&S Settings).")
+            val t2 = splitTarget(context, second)
+                ?: return Result(false, "Clone ${second.label} in H&S first (or turn on Auto-prepare in H&S Settings).")
+            val missing = listOfNotNull(
+                first.takeIf { it.packageName != own && !it.isInstalledClone(context) },
+                second.takeIf { it.packageName != own && !it.isInstalledClone(context) }
+            )
+            if (missing.isNotEmpty()) {
+                missing.forEach { app ->
+                    OeaFloatingWindows.resolveOeaClone(context, app)?.let { OeaHnsCloneInstall.request(context, it) }
+                }
+                return Result(
+                    true,
+                    "OEA is cloning ${missing.joinToString(" and ") { it.label }}. Android will ask you " +
+                        "to confirm; split them again afterwards."
+                )
+            }
+            OeaCloneSplitActivity.open(context, t1, t2)
             return Result(true, "Opened OEA Split Screen.")
         }
         if (first.packageName == second.packageName && first.className == second.className) {

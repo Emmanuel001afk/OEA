@@ -152,9 +152,10 @@ object OeaLiveWindowManager {
         width: Int,
         height: Int,
         packageName: String,
-        appLabel: String
+        appLabel: String,
+        className: String? = null
     ): OeaLiveWindowSession? {
-        val existing = find(packageName, null)
+        val existing = find(packageName, className)
         if (existing != null) {
             message = "$appLabel is already open in a live window. Close it first."
             return null
@@ -167,7 +168,7 @@ object OeaLiveWindowManager {
             message = "Another app is still starting. Wait a moment, then split."
             return null
         }
-        val launchIntent = com.oea.launcher.multitask.OeaMultitaskIntents.resolve(service, packageName, null)
+        val launchIntent = com.oea.launcher.multitask.OeaMultitaskIntents.resolve(service, packageName, className)
         val activityName = launchIntent?.component?.className
         if (activityName == null) {
             message = "$appLabel has no launchable activity."
@@ -215,6 +216,26 @@ object OeaLiveWindowManager {
             before != sessions.size
         }
         if (changed) updateEventMask()
+    }
+
+    /** True when a launch is in progress, which blocks any other launch. */
+    fun isLaunching(): Boolean =
+        synchronized(sessions) { sessions.any { it.state == OeaProjectionState.STARTING } }
+
+    /** Runs [then] once no launch is in progress — immediately if none is. */
+    fun whenIdle(then: () -> Unit) {
+        if (!isLaunching()) {
+            then()
+            return
+        }
+        val previous = onStateChanged
+        onStateChanged = {
+            previous?.invoke()
+            if (!isLaunching()) {
+                onStateChanged = previous
+                then()
+            }
+        }
     }
 
     fun notifyStateChanged() {
