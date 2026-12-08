@@ -990,8 +990,10 @@ open class OeaSystemToolsActivity : Activity() {
      * and a user who goes looking for icons in Settings first.
      */
     private fun pickAppForIcon() {
-        val apps = runCatching { com.oea.launcher.model.OeaAppModel(this).query() }.getOrDefault(emptyList())
-            .sortedBy { it.label.lowercase() }
+        // apps() serves from the engine's warm list and falls back to a background
+        // query; querying the PackageManager here would freeze Settings on a phone
+        // with a couple of hundred apps.
+        val apps = apps().sortedBy { it.label.lowercase() }
         if (apps.isEmpty()) {
             toast("No apps to change")
             return
@@ -1027,8 +1029,7 @@ open class OeaSystemToolsActivity : Activity() {
                 val applied = OeaIconOverrides.applyToAll(
                     this,
                     look,
-                    runCatching { com.oea.launcher.model.OeaAppModel(this).query() }.getOrDefault(emptyList())
-                        .map { it.packageName to it.className.takeIf { c -> c.isNotBlank() } },
+                    apps().map { it.packageName to it.className.takeIf { c -> c.isNotBlank() } },
                 )
                 OeaIconController.shared(this).invalidate()
                 toast("$applied apps now use ${look.summary()}")
