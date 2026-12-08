@@ -416,7 +416,7 @@ object OeaHnsApp {
             kit = kit,
             clone = clone,
             subtitle = "$modeBadge · $engineLabel",
-            onPrimaryTap = { OeaHnsHostActivity.open(host, clone.id) },
+            onPrimaryTap = { OeaHnsCloneLauncher.open(host, clone) },
             onFloatTap = {
                 if (!clone.installed) {
                     OeaHnsCloneInstall.request(host, clone)
@@ -671,7 +671,7 @@ object OeaHnsApp {
                             kit = kit,
                             clone = clone,
                             subtitle = "Secret Clone · Hidden behind PIN",
-                            onPrimaryTap = { OeaHnsHostActivity.open(host, clone.id) },
+                            onPrimaryTap = { OeaHnsCloneLauncher.open(host, clone) },
                             onFloatTap = {
                                 val out = OeaHnsFloatManager.openFloating(host, clone)
                                 if (out.needsOverlayPermission) OeaHnsFloatManager.openOverlayPermissionSetup(host)
@@ -817,9 +817,22 @@ object OeaHnsApp {
     ) {
         kit.sheet(clone.displayLabel, clone.sourcePackage) { panel, dialog ->
             val g = kit.group(panel)
-            kit.row(g, R.drawable.oic_open_in_full, "Open inside H&S", "Full-screen isolated runner") {
+            kit.row(
+                g,
+                R.drawable.oic_open_in_full,
+                if (clone.installed) "Open the clone" else "Open inside H&S",
+                if (clone.installed) "Launches the installed app in its own task"
+                else "Not installed yet — shows the install button"
+            ) {
                 dialog.dismiss()
-                OeaHnsHostActivity.open(host, clone.id)
+                OeaHnsCloneLauncher.open(host, clone)
+            }
+            // Companion apps have one setup step, and it is the app's own.
+            OeaHnsCloneLauncher.companionHint(clone.sourcePackage)?.let { hint ->
+                kit.note(panel, hint)
+            }
+            OeaHnsCloneLauncher.signInNote(clone.sourcePackage)?.let { note ->
+                kit.note(panel, note)
             }
             kit.row(g, R.drawable.oic_select_window, "Open in OEA Floating Window", "Draggable resizable window above apps") {
                 dialog.dismiss()

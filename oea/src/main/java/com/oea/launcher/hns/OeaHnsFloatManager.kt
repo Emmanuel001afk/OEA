@@ -22,6 +22,7 @@ import android.widget.TextView
 import com.oea.launcher.R
 import com.oea.launcher.icons.OeaIconController
 import com.oea.launcher.multitask.OeaFloatingWindowService
+import com.oea.launcher.multitask.projection.OeaLiveWindowManager
 import kotlin.math.abs
 
 /**
@@ -109,6 +110,21 @@ object OeaHnsFloatManager {
      * If that clone is already floating, restores and brings it to front.
      */
     fun openFloating(context: Context, record: OeaHnsStore.CloneRecord): FloatOutcome {
+        // An installed clone is a real app in its own process. OEA cannot mount its
+        // views, so it is shown on a private display instead — the same way any other
+        // real app is floated. The in-process window below is only for clones that
+        // are not installed yet, where the only honest content is the install button.
+        if (record.installed) {
+            val service = OeaFloatingWindowService.instance()
+                ?: return FloatOutcome(
+                    false,
+                    "Turn on OEA Assistant so OEA can show ${record.displayLabel} in a window. " +
+                        "It is off right now — OEA needs it to reach into an app it does not own."
+                )
+            val message = OeaLiveWindowManager.start(service, record.installedPackage, record.displayLabel)
+            return FloatOutcome(OeaLiveWindowManager.find(record.installedPackage) != null, message)
+        }
+
         synchronized(sessions) {
             val existing = sessions.firstOrNull { it.clone.id == record.id }
             if (existing != null) {
@@ -163,7 +179,6 @@ object OeaHnsFloatManager {
         val controller = OeaHnsRuntime.mount(
             baseContext = overlayCtx,
             record = record,
-            hostActivity = null,
             hostActivity = null,
             onInstallRequested = { clone -> OeaHnsCloneInstall.request(overlayCtx, clone) }
         )
