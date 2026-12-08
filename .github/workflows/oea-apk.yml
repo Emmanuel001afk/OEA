@@ -75,6 +75,23 @@ jobs:
             done
             exit 1
           fi
+      - name: Link resources (aapt2) before anything that packages them
+        # compileDebugKotlin does not link resources: processDebugResources only
+        # runs when something packages, which is why a broken drawable first shows
+        # up inside a camera test as "exit code 1" with no cause line. This step
+        # runs that task on its own and prints its whole failure, trimmed.
+        run: |
+          set -o pipefail
+          if ! ./gradlew :oea:processDebugResources --stacktrace 2>&1 | tee "$RUNNER_TEMP/res.log"; then
+            { grep -nE 'Caused by|Suppressed|Unable to|Android resource|aapt|error:' "$RUNNER_TEMP/res.log" || true; } | head -40 | while IFS= read -r line; do
+              printf '::error::%s\n' "${line//%/%25}"
+            done
+            echo "---- last 30 lines ----"
+            tail -30 "$RUNNER_TEMP/res.log" | while IFS= read -r line; do
+              printf '::error::%s\n' "${line//%/%25}"
+            done
+            exit 1
+          fi
       - name: Camera geometry regression tests
         run: |
           set -o pipefail
