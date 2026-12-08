@@ -52,7 +52,10 @@ class OeaIconStylesTest {
         // A hand-edited preference, a palette dropped in a later version, or a
         // value written by a build that had more options must not produce an icon
         // that draws nothing.
-        listOf(null, "", "|", "nonsense", "nonsense|nonsense", "circle|vanished_palette", "  |  ")
+        // "circle|vanished_palette" is deliberately NOT here: a removed palette
+        // keeps the form that is still valid, which has its own test below. Listing
+        // it here was my error, and CI caught the contradiction between the two.
+        listOf(null, "", "|", "nonsense", "nonsense|nonsense", "  |  ", "circle circle|", "||")
             .forEach { raw ->
                 val look = OeaIconStyles.decode(raw)
                 assertNull("unexpected form for '$raw'", look.formOrNull())
