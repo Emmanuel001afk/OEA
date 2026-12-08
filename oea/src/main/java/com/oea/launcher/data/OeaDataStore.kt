@@ -466,6 +466,14 @@ class OeaDataStore private constructor(context: Context) {
     /** "system" keeps the device icon mask; circle/squircle/rounded/square/teardrop reshape adaptive icons. */
     fun iconShape() = prefs.getString(KEY_ICON_SHAPE, "system") ?: "system"
     fun setIconShape(v: String) { prefs.edit().putString(KEY_ICON_SHAPE, v).apply() }
+    /**
+     * Which of OEA's own home-screen icons the user chose. Kept here next to the
+     * shape preference because both describe how OEA looks on the launcher, but
+     * this one is read back by [com.oea.launcher.icons.OeaAppIconVariants] to
+     * repair component state if a launcher or an update forgets it.
+     */
+    fun appIconVariant() = prefs.getString(KEY_APP_ICON_VARIANT, null)
+    fun setAppIconVariant(v: String) { prefs.edit().putString(KEY_APP_ICON_VARIANT, v).apply() }
     fun animationSpeed() = prefs.getInt(KEY_ANIMATION_SPEED, 1).coerceIn(0, 2)
     fun setAnimationSpeed(value: Int) { prefs.edit().putInt(KEY_ANIMATION_SPEED, value.coerceIn(0, 2)).apply() }
     fun animationDuration(baseMillis: Long): Long = (baseMillis * when (animationSpeed()) { 0 -> 1.25; 2 -> 0.75; else -> 1.0 }).toLong().coerceAtLeast(60L)
@@ -516,6 +524,7 @@ class OeaDataStore private constructor(context: Context) {
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_SHOW_MOST_USED = "show_most_used"
         private const val KEY_ICON_SHAPE = "icon_shape"
+        private const val KEY_APP_ICON_VARIANT = "app_icon_variant"
         private const val KEY_ICON_PACK_PACKAGE = "icon_pack_package"
         private const val KEY_ANIMATION_SPEED = "animation_speed"
         private const val KEY_WALLPAPER_URI = "wallpaper_uri"

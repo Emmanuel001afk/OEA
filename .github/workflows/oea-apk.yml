@@ -63,7 +63,31 @@ jobs:
         run: |
           set -o pipefail
           if ! ./gradlew :oea:compileDebugKotlin --stacktrace 2>&1 | tee "$RUNNER_TEMP/compile.log"; then
+            # A resource-linking failure has no `e:` line: aapt2 reports through
+            # "Suppressed:"/NoSuchElementException and the real cause is the first
+            # line that names a file. Print those too, or this step reports a
+            # failure nobody can act on.
+            { grep -nE 'Caused by|Suppressed|Unable to get|Android resource|aapt|processDebugResources|\* What went wrong|^> Task' "$RUNNER_TEMP/compile.log" || true; } | head -40 | while IFS= read -r line; do
+              printf '::error::%s\n' "${line//%/%25}"
+            done
             { grep -E '^e: ' "$RUNNER_TEMP/compile.log" || true; } | head -80 | while IFS= read -r line; do
+              printf '::error::%s\n' "${line//%/%25}"
+            done
+            exit 1
+          fi
+      - name: Link resources (aapt2) before anything that packages them
+        # compileDebugKotlin does not link resources: processDebugResources only
+        # runs when something packages, which is why a broken drawable first shows
+        # up inside a camera test as "exit code 1" with no cause line. This step
+        # runs that task on its own and prints its whole failure, trimmed.
+        run: |
+          set -o pipefail
+          if ! ./gradlew :oea:processDebugResources --stacktrace 2>&1 | tee "$RUNNER_TEMP/res.log"; then
+            { grep -nE 'Caused by|Suppressed|Unable to|Android resource|aapt|error:' "$RUNNER_TEMP/res.log" || true; } | head -40 | while IFS= read -r line; do
+              printf '::error::%s\n' "${line//%/%25}"
+            done
+            echo "---- last 30 lines ----"
+            tail -30 "$RUNNER_TEMP/res.log" | while IFS= read -r line; do
               printf '::error::%s\n' "${line//%/%25}"
             done
             exit 1
@@ -1273,6 +1297,45 @@ jobs:
           # onSizeChanged must cancel before it replaces the buffers.
           awk '/override fun onSizeChanged/,/drawnHeight = rh/' "$CAL2" | grep -Fq 'generation++'
           grep -Fq 'private fun post(token: Int, body: () -> Unit)' "$CAL2"
+          # Diagnostics export writes a real file, then shares that same file. The
+          # MediaStore row is removed again if the write fails, so a failed export
+          # never leaves a 0-byte report the user trusts.
+          FEX=oea/src/main/java/com/oea/launcher/fault/OeaFaultExport.kt
+          grep -Fq 'internal object OeaFaultExport' "$FEX"
+          grep -Fq 'MediaStore.Downloads.EXTERNAL_CONTENT_URI' "$FEX"
+          grep -Fq 'RELATIVE_PATH, "Download/" + FOLDER' "$FEX"
+          grep -Fq 'FLAG_GRANT_READ_URI_PERMISSION' "$FEX"
+          grep -Fq 'Nothing here was sent anywhere' "$FEX"
+          grep -Fq 'private fun downloadLog(host: Activity, faults: List<OeaFaultRecord>)' "$CSL"
+          grep -Fq 'private fun shareLog(host: Activity, faults: List<OeaFaultRecord>)' "$CSL"
+          grep -Fq '"Download the log"' "$CSL"
+          # OEA's own icon: one manifest alias per identity, exactly one enabled,
+          # and the default kept off an alias so OEA always has an icon.
+          AIM=oea/src/main/java/com/oea/launcher/icons/OeaAppIconVariants.kt
+          AMF=oea/src/main/AndroidManifest.xml
+          grep -Fq 'object OeaAppIconVariants' "$AIM"
+          grep -Fq 'fun componentsToDisable(chosen: Variant)' "$AIM"
+          grep -Fq 'PackageManager.DONT_KILL_APP' "$AIM"
+          # Ten identities carry an alias; the default does not, because Home keeps
+          # its own launcher filter and two entries for OEA is a visible bug.
+          test "$(grep -c 'android:name=".OeaIconAlias' "$AMF")" -eq 9
+          ! grep -Fq 'OeaIconAliasOcean' "$AMF"
+          test "$(grep -Fc '<category android:name="android.intent.category.LAUNCHER" />' "$AMF")" -eq 32
+          # Every alias ships disabled: a fresh install shows exactly one OEA icon,
+          # and Home's own filter is the one that shows it.
+          awk '/^[[:space:]]*<activity-alias>[[:space:]]*$/{f=1;next} /<\/activity-alias>/{f=0} f&&/android:enabled="true"/{print}' "$AMF" | grep -q . && { echo "an icon alias ships enabled"; exit 1; }
+          # Every alias must point at Home, or the launcher entry opens nothing.
+          test "$(grep -c 'android:targetActivity=".OeaLauncherActivity"' "$AMF")" -eq 9
+          # The default identity is the launcher icon that already ships.
+          test -f oea/src/main/res/mipmap-anydpi-v26/ic_oea_launcher.xml
+          for V in midnight cyan sunset sunset_drop forest ember violet paper ink; do
+            test -f "oea/src/main/res/mipmap-anydpi-v26/ic_oea_ident_$V.xml"
+            test -f "oea/src/main/res/drawable/ic_oea_ident_$V.xml"
+            grep -Fq "@mipmap/ic_oea_ident_$V" "$AMF" || { echo "no manifest icon for $V"; exit 1; }
+            # Every identity must point at a resource that resolves, or the build
+            # fails at resource linking rather than anywhere readable.
+            grep -Fq "@drawable/ic_oea_ident_$V" "oea/src/main/res/mipmap-anydpi-v26/ic_oea_ident_$V.xml" || { echo "identity background missing for $V"; exit 1; }
+          done
           grep -Fq '"Everything else"' "$BRW"
           ! grep -Fq 'Kind.FONT -> FONT' "$CAT"
           # Paging is exact from any offset, not just the first page.
@@ -1587,6 +1650,7 @@ jobs:
             --tests 'com.oea.launcher.miniapps.OeaFileIndexSeedTest' \
             --tests 'com.oea.launcher.fault.OeaStallPolicyTest' \
             --tests 'com.oea.launcher.miniapps.OeaFractalSurfaceTest' \
+            --tests 'com.oea.launcher.icons.OeaAppIconVariantsTest' \
             --tests 'com.oea.launcher.miniapps.OeaStorageNameTest' \
             --tests 'com.oea.launcher.miniapps.OeaFileCategoryTest' \
             --tests 'com.oea.launcher.miniapps.OeaFileIndexTest' \

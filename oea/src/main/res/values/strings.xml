@@ -6,4 +6,17 @@
     <string name="oea_floating_window_label">OEA Floating Window</string>
     <string name="oea_floating_window_description">OEA Floating Window draws a draggable, resizable multitasking container above other apps on devices whose native split-screen is disabled. The workspace lists your apps and requests real Android windows for them. If you opt in to the experimental Live app windows, OEA also starts the real selected app on a private (virtual) display, shows its live picture inside an OEA floating window and translates your taps and typed text into the real app through accessibility actions, while the app you were using keeps the phone screen. OEA verifies the app really runs there; when a manufacturer blocks it, OEA says so instead of faking it. Nothing is recorded or sent anywhere.</string>
     <string name="oea_floating_window_summary">Draggable floating multitasking container and optional live app windows for OEA Launcher</string>
+
+    <!-- Home-screen identity variants. The label the launcher shows when that
+         icon is chosen; kept short because home screens truncate hard. -->
+    <string name="oea_icon_variant_ocean">OEA Ocean</string>
+    <string name="oea_icon_variant_midnight">OEA Midnight</string>
+    <string name="oea_icon_variant_cyan">OEA Cyan</string>
+    <string name="oea_icon_variant_sunset">OEA Sunset</string>
+    <string name="oea_icon_variant_sunset_drop">OEA Sunset Teardrop</string>
+    <string name="oea_icon_variant_forest">OEA Forest</string>
+    <string name="oea_icon_variant_ember">OEA Ember</string>
+    <string name="oea_icon_variant_violet">OEA Violet</string>
+    <string name="oea_icon_variant_paper">OEA Paper</string>
+    <string name="oea_icon_variant_ink">OEA Ink</string>
 </resources>
