@@ -63,7 +63,14 @@ internal object OeaVault {
         val mime: String,
         /** True when this is a picture the viewer can show. */
         val image: Boolean,
-    )
+    ) {
+        val video: Boolean
+            get() = mime.startsWith("video/") || name.substringAfterLast('.').lowercase() in
+                setOf("mp4", "mkv", "webm", "mov", "3gp", "avi")
+        val audio: Boolean
+            get() = mime.startsWith("audio/") || name.substringAfterLast('.').lowercase() in
+                setOf("mp3", "m4a", "wav", "ogg", "flac", "aac", "opus")
+    }
 
     /** The outcome of putting one file in. */
     sealed interface Result {
@@ -223,14 +230,17 @@ internal object OeaVault {
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, item.name)
             put(MediaStore.MediaColumns.MIME_TYPE, item.mime.ifBlank { "application/octet-stream" })
-            if (item.image) {
-                put(MediaStore.MediaColumns.RELATIVE_PATH, "Pictures/OEA")
+            when {
+                item.image -> put(MediaStore.MediaColumns.RELATIVE_PATH, "Pictures/OEA")
+                item.video -> put(MediaStore.MediaColumns.RELATIVE_PATH, "Movies/OEA")
+                item.audio -> put(MediaStore.MediaColumns.RELATIVE_PATH, "Music/OEA")
             }
         }
-        val collection = if (item.image) {
-            MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-        } else {
-            MediaStore.Downloads.EXTERNAL_CONTENT_URI
+        val collection = when {
+            item.image -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            item.video -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+            item.audio -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+            else -> MediaStore.Downloads.EXTERNAL_CONTENT_URI
         }
         val target = runCatching { resolver.insert(collection, values) }.getOrNull()
             ?: return "Android would not create a place for that file."

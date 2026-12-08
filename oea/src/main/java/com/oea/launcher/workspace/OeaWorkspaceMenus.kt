@@ -31,6 +31,9 @@ import com.oea.launcher.applock.OeaAppLockPin
 import com.oea.launcher.applock.OeaAppLockStore
 import com.oea.launcher.assistant.OeaAssistant
 import com.oea.launcher.data.OeaDataStore
+import com.oea.launcher.hns.OeaHnsFloatManager
+import com.oea.launcher.hns.OeaHnsStore
+import com.oea.launcher.miniapps.OeaMiniApps
 import com.oea.launcher.model.OeaAppInfo
 import com.oea.launcher.multitask.OeaFloatingWindows
 import com.oea.launcher.multitask.OeaMultitaskLauncher
@@ -231,17 +234,21 @@ internal class OeaWorkspaceMenus(private val w: OeaWorkspace) {
     private fun appPopup(tile: OeaTileView, ref: OeaWorkspace.TileRef, app: OeaAppInfo) {
         val key = w.appKey(app)
         val pkg = app.packageName
-        val frozen = w.isFrozen(pkg)
+        val virtualCloneId = OeaHnsStore.cloneIdFromClass(app.className)
+        val frozen = virtualCloneId == null && w.isFrozen(pkg)
         val locked = OeaAppLockStore.isLocked(context, key)
-        val shortcutList = w.shortcuts.shortcuts(pkg, app.className)
+        val shortcutList = if (virtualCloneId == null) w.shortcuts.shortcuts(pkg, app.className) else emptyList()
         val status = when {
+            virtualCloneId != null -> "H&S Dual App"
             frozen -> "Frozen"
             locked -> "Locked with OEA App Lock"
             w.badgeFor(pkg) > 0 -> "${w.badgeFor(pkg)} notification" + if (w.badgeFor(pkg) == 1) "" else "s"
             else -> null
         }
         showPopup(bounds(tile), 288) { card ->
-            popupHeader(card, app.label, status) { w.openAppInfo(pkg) }
+            popupHeader(card, app.label, status) {
+                if (virtualCloneId != null) OeaMiniApps.open(context, "voice") else w.openAppInfo(pkg)
+            }
             shortcutList.forEach { info ->
                 val pin = ImageView(context).apply {
                     setImageDrawable(kit.icon(R.drawable.oic_push_pin, palette.textSecondary))
@@ -257,7 +264,7 @@ internal class OeaWorkspaceMenus(private val w: OeaWorkspace) {
                     if (!w.shortcuts.start(pkg, info.id, bounds(tile), w.launchOptions(tile))) w.toast("This shortcut could not be opened")
                 }
             }
-            if (shortcutList.isEmpty() && !w.shortcuts.hasPermission() && !w.isDefaultHome()) {
+            if (virtualCloneId == null && shortcutList.isEmpty() && !w.shortcuts.hasPermission() && !w.isDefaultHome()) {
                 popupRow(card, kit.icon(R.drawable.oic_home, palette.accent), "Set as default Home for app shortcuts") { w.requestDefaultHome() }
             }
             val actions = mutableListOf<Action>()
@@ -272,9 +279,20 @@ internal class OeaWorkspaceMenus(private val w: OeaWorkspace) {
             actions += Action(R.drawable.oic_splitscreen, "Split") { splitWith(app) }
             actions += Action(R.drawable.oic_select_window, "Float") { floating(app) }
             actions += Action(R.drawable.oic_palette, "Change icon") { w.openIconPicker(app) }
-            actions += Action(R.drawable.oic_ac_unit, if (frozen) "Unfreeze" else "Freeze") { freezeToggle(app) }
+            if (virtualCloneId != null) {
+                actions += Action(R.drawable.oic_layers, "Manage H&S") { OeaMiniApps.open(context, "voice") }
+                actions += Action(R.drawable.oic_visibility_off, "Hide from Home") {
+                    val rec = OeaHnsStore.byId(context, virtualCloneId)
+                    if (rec != null) {
+                        OeaHnsStore.update(context, rec.copy(showInLauncher = false))
+                        w.toast("${app.label} hidden back inside H&S")
+                    }
+                }
+            } else {
+                actions += Action(R.drawable.oic_ac_unit, if (frozen) "Unfreeze" else "Freeze") { freezeToggle(app) }
+            }
             actions += Action(if (locked) R.drawable.oic_lock_open else R.drawable.oic_lock, if (locked) "Unlock" else "Lock") { lockToggle(app) }
-            if (ref.source == OeaWorkspace.Source.DRAWER && pkg != context.packageName) {
+            if (virtualCloneId == null && ref.source == OeaWorkspace.Source.DRAWER && pkg != context.packageName) {
                 actions += Action(R.drawable.oic_visibility_off, "Hide") {
                     w.store.setHidden(pkg, app.className, true)
                     w.drawer.refresh()
@@ -288,7 +306,7 @@ internal class OeaWorkspaceMenus(private val w: OeaWorkspace) {
                 w.toast(if (now) "${app.label} pinned to the top of the drawer" else "${app.label} unpinned")
                 w.drawer.refresh()
             }
-            if (!w.isSystemApp(pkg) && pkg != context.packageName) actions += Action(R.drawable.oic_delete, "Uninstall") { w.uninstall(pkg) }
+            if (virtualCloneId == null && !w.isSystemApp(pkg) && pkg != context.packageName) actions += Action(R.drawable.oic_delete, "Uninstall") { w.uninstall(pkg) }
             actionGrid(card, actions)
         }
     }
@@ -776,9 +794,20 @@ internal class OeaWorkspaceMenus(private val w: OeaWorkspace) {
         // so a package filter left each OEA app with none of the others to pair
         // with (and hid the rest of OEA from the picker entirely).
         val others = w.drawerApps().filter { w.appKey(it) != w.appKey(app) }
-        k.pickApps("Split ${app.label} with…", "Pick the app for the other half of the screen.", others, emptySet(), { w.appKey(it) }, multi = false) { chosen ->
+        val oeaMode = OeaFloatingWindows.defaultMode(context) == OeaFloatingWindows.MODE_OEA
+        val sub = if (oeaMode) {
+            "Pick the second app to open immediately in OEA Split Screen."
+        } else {
+            "Pick the app for the other half of Android split screen."
+        }
+        k.pickApps("Split ${app.label} with…", sub, others, emptySet(), { w.appKey(it) }, multi = false) { chosen ->
             val other = others.firstOrNull { w.appKey(it) in chosen } ?: return@pickApps
-            k.sheet("${app.label} + ${other.label}", "Open both apps in split screen. Save the pair to open them together with one tap.") { panel, dialog ->
+            if (oeaMode) {
+                // Immediate seamless execution in OEA Multitask mode — no extra detour dialog!
+                w.launchPair(OeaWorkspaceStore.Folder("tmp", "", 0, 0, listOf(w.appKey(app), w.appKey(other)), OeaWorkspaceStore.KIND_PAIR))
+                return@pickApps
+            }
+            k.sheet("${app.label} + ${other.label}", "Open both apps in Android split screen, or save the pair to Home.") { panel, dialog ->
                 panel.addView(k.buttonRow(
                     k.quietButton("Save pair") {
                         dialog.dismiss()
@@ -794,22 +823,54 @@ internal class OeaWorkspaceMenus(private val w: OeaWorkspace) {
     }
 
     private fun floating(app: OeaAppInfo) {
+        val selectedMode = OeaFloatingWindows.defaultMode(context)
+        if (selectedMode == OeaFloatingWindows.MODE_OEA) {
+            // Strictly obey OEA Multitask mode: NEVER check Android freeformEnabled() and
+            // NEVER show false warnings claiming floating windows are off on the device!
+            if (!OeaHnsFloatManager.canDrawFloating(context)) {
+                val k = activityKit()
+                if (k != null) {
+                    k.sheet(
+                        "One-time setup for OEA Floating Windows",
+                        "OEA Multitask is selected. Allow \"Display over other apps\" once for OEA, and floating windows will open immediately whenever you tap Float."
+                    ) { panel, dialog ->
+                        panel.addView(k.buttonRow(
+                            k.quietButton("Not now") { dialog.dismiss() },
+                            k.primaryButton("Allow permission") {
+                                dialog.dismiss()
+                                OeaHnsFloatManager.openOverlayPermissionSetup(context)
+                            }
+                        ))
+                    }
+                } else {
+                    OeaHnsFloatManager.openOverlayPermissionSetup(context)
+                }
+                return
+            }
+            val launchOea = {
+                val res = OeaFloatingWindows.launchDefault(context, app)
+                if (!res.success) w.toast(res.message)
+            }
+            if (OeaAppLockStore.isLocked(context, w.appKey(app))) showUnlockPrompt(app) { launchOea() } else launchOea()
+            return
+        }
+
+        // MODE_NATIVE (Android Multitask explicitly selected in Settings):
         if (!OeaMultitaskLauncher.freeformEnabled(context)) {
             val k = activityKit() ?: return
-            k.sheet("Floating windows are off", "Android keeps floating (freeform) windows behind a developer switch on phones. Turn on Developer options › \"Enable freeform windows\", then restart your phone. On phones where that switch does not exist, OEA's own floating window works instead: a draggable, resizable container that stays above any app.") { panel, dialog ->
+            k.sheet(
+                "Android Freeform is off on this phone",
+                "You selected Android Multitask in OEA Settings, which requires Developer options › \"Enable freeform windows\" (plus a reboot on many phones). If your phone blocks Android freeform, switch to OEA Multitask in Settings › Multitasking."
+            ) { panel, dialog ->
                 panel.addView(k.buttonRow(
-                    k.quietButton("Try anyway") {
+                    k.quietButton("Try Android anyway") {
                         dialog.dismiss()
-                        w.toast(OeaFloatingWindows.launchDefault(context, app).message)
+                        w.toast(OeaMultitaskLauncher.launchFloating(context, app).message)
                     },
-                    k.quietButton("OEA floating window") {
+                    k.quietButton("Switch to OEA Multitask") {
                         dialog.dismiss()
-                        if (OeaFloatingWindows.isAccessibilityEnabled(context)) {
-                            OeaFloatingWindows.setEnabled(context, true)
-                            w.toast("The OEA floating window appears over the next app you open.")
-                        } else {
-                            OeaFloatingWindows.openSetup(context)
-                        }
+                        OeaFloatingWindows.setDefaultMode(context, OeaFloatingWindows.MODE_OEA)
+                        floating(app)
                     },
                     k.primaryButton("Developer options") {
                         dialog.dismiss()
@@ -819,8 +880,8 @@ internal class OeaWorkspaceMenus(private val w: OeaWorkspace) {
             }
             return
         }
-        val launch = { w.toast(OeaFloatingWindows.launchDefault(context, app).message) }
-        if (OeaAppLockStore.isLocked(context, w.appKey(app))) showUnlockPrompt(app) { launch() } else launch()
+        val launchNative = { w.toast(OeaMultitaskLauncher.launchFloating(context, app).message) }
+        if (OeaAppLockStore.isLocked(context, w.appKey(app))) showUnlockPrompt(app) { launchNative() } else launchNative()
     }
 
     private fun homeIntent(): Intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)

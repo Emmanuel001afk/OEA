@@ -96,7 +96,7 @@ object OeaMiniApps {
             "console", "Console", "Central utility: diagnostics, device info, security, command system", R.drawable.ic_oea_console, OeaConsoleActivity::class.java, Style.FullBleed
         ) { host, palette -> OeaConsoleApp.build(host, palette) },
         App(
-            "voice", "Voice", "Launcher's own speech recognizer — offline + launcher commands", R.drawable.ic_oea_voice, OeaVoiceActivity::class.java, Style.FullBleed
+            "voice", "H&S", "Clone apps, OEA floating & split workspace, PIN-encrypted secret vault", R.drawable.ic_oea_hns, OeaVoiceActivity::class.java, Style.FullBleed
         ) { host, palette -> OeaVoiceApp.build(host, palette) }
     )
 

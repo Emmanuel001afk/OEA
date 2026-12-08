@@ -20,7 +20,9 @@ import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.os.Build
 import android.util.LruCache
+import com.oea.launcher.R
 import com.oea.launcher.data.OeaDataStore
+import com.oea.launcher.hns.OeaHnsStore
 import com.oea.launcher.model.OeaAppInfo
 import com.oea.launcher.ui.OeaTheme
 import org.xmlpull.v1.XmlPullParser
@@ -406,6 +408,26 @@ class OeaIconController(private val context: Context) {
     private class Raw(val drawable: Drawable, val fromPack: Boolean)
 
     private fun rawIcon(packageName: String, className: String?, pack: String?): Raw? {
+        OeaHnsStore.cloneIdFromClass(className)?.let { cloneId ->
+            val clone = OeaHnsStore.byId(context, cloneId) ?: return null
+            val baseRaw = if (clone.importedApkPath.isNotBlank() && File(clone.importedApkPath).isFile) {
+                runCatching {
+                    val info = packageManager.getPackageArchiveInfo(clone.importedApkPath, 0)?.applicationInfo
+                    if (info != null) {
+                        info.sourceDir = clone.importedApkPath
+                        info.publicSourceDir = clone.importedApkPath
+                        info.loadIcon(packageManager)?.let { Raw(it, false) }
+                    } else null
+                }.getOrNull()
+            } else {
+                rawIcon(clone.sourcePackage, clone.sourceClass.ifBlank { null }, pack)
+            }
+            val src = baseRaw?.drawable
+                ?: context.getDrawable(R.drawable.ic_oea_hns)
+                ?: return null
+            return Raw(badgeCloneIcon(src), baseRaw?.fromPack == true)
+        }
+
         val override = OeaIconOverrides.spec(context, packageName, className)
         val key = "${pack.orEmpty()}|$packageName/${className.orEmpty()}|${override.orEmpty()}"
         rawStates[key]?.let { state ->
@@ -699,6 +721,54 @@ class OeaIconController(private val context: Context) {
         }
         packMappings[packPackage] = result
         return result
+    }
+
+    /** Renders [source] with a crisp corner H&S dual-app badge so Home clones stand apart cleanly. */
+    private fun badgeCloneIcon(source: Drawable): Drawable {
+        val px = 192
+        val bmp = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        source.setBounds(0, 0, px, px)
+        source.draw(canvas)
+
+        val badgeRadius = px * 0.19f
+        val cx = px * 0.77f
+        val cy = px * 0.77f
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFF0F1729.toInt()
+            style = Paint.Style.FILL
+        }
+        val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFF5BA8FF.toInt()
+            style = Paint.Style.STROKE
+            strokeWidth = px * 0.025f
+        }
+        canvas.drawCircle(cx, cy, badgeRadius, bgPaint)
+        canvas.drawCircle(cx, cy, badgeRadius, ringPaint)
+
+        // Two overlapping mini-squares inside badge = discreet clone mark
+        val sq = badgeRadius * 0.62f
+        val sqPaintBack = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0x995BA8FF.toInt()
+            style = Paint.Style.FILL
+        }
+        val sqPaintFront = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.FILL
+        }
+        canvas.drawRoundRect(
+            RectF(cx - sq * 0.85f, cy - sq * 0.85f, cx + sq * 0.25f, cy + sq * 0.25f),
+            sq * 0.22f,
+            sq * 0.22f,
+            sqPaintBack
+        )
+        canvas.drawRoundRect(
+            RectF(cx - sq * 0.25f, cy - sq * 0.25f, cx + sq * 0.85f, cy + sq * 0.85f),
+            sq * 0.22f,
+            sq * 0.22f,
+            sqPaintFront
+        )
+        return BitmapDrawable(context.resources, bmp)
     }
 
     companion object {

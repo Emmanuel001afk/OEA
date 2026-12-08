@@ -20,6 +20,8 @@ import com.oea.launcher.applock.OeaAppFreezer
 import com.oea.launcher.data.OeaDataStore
 import com.oea.launcher.fault.OeaFaultLog
 import com.oea.launcher.fault.OeaFaultRecord
+import com.oea.launcher.hns.OeaHnsFloatManager
+import com.oea.launcher.hns.OeaHnsStore
 import com.oea.launcher.privilege.OeaPrivileges
 import com.oea.launcher.security.OeaThreatEngine
 import com.oea.launcher.ui.OeaAppKit
@@ -1924,33 +1926,51 @@ Examples:
 
             "multitask" -> when (parts.getOrNull(1)?.lowercase()) {
                 "status" -> {
+                    val mode = com.oea.launcher.multitask.OeaFloatingWindows.defaultMode(ctx)
+                    val canOverlay = OeaHnsFloatManager.canDrawFloating(ctx)
+                    val activeFloats = OeaHnsFloatManager.count()
+                    val clones = OeaHnsStore.list(ctx).size
                     val freeform = com.oea.launcher.multitask.OeaMultitaskLauncher.freeformEnabled(ctx)
-                    val split = "Split-screen: supported on Android 7+ via ActivityManager, but OEM and app can restrict. OEA uses split-screen via intent and verifies with Assistant."
-                    val window = "OEA floating window: ${if (com.oea.launcher.multitask.OeaFloatingWindows.enabled(ctx)) "on" else "off"} (overlay container; works without freeform)"
-                    "Freeform (floating windows): ${if (freeform) "enabled" else "disabled"}\n$split\n$window\nPIP: ${if (Build.VERSION.SDK_INT >= 26) "supported (Android 8+)" else "not supported"}\nAuthorize freeform: Developer options › Enable freeform windows + Force resizable, reboot"
+                    "Selected mode: ${if (mode == com.oea.launcher.multitask.OeaFloatingWindows.MODE_OEA) "OEA Multitask" else "Android Multitask"}\n" +
+                        "OEA Floating Windows (Display over other apps): ${if (canOverlay) "ready ($activeFloats/${OeaHnsFloatManager.MAX_WINDOWS} active)" else "needs overlay permission"}\n" +
+                        "OEA Split Screen (OeaHnsSplitActivity): ready (0 permissions needed)\n" +
+                        "H&S Workspace Clones: $clones configured\n" +
+                        "Android native freeform: ${if (freeform) "enabled" else "disabled on this phone"}"
+                }
+                "mode" -> when (parts.getOrNull(2)?.lowercase()) {
+                    "oea" -> {
+                        com.oea.launcher.multitask.OeaFloatingWindows.setDefaultMode(ctx, com.oea.launcher.multitask.OeaFloatingWindows.MODE_OEA)
+                        "Multitasking mode set to: OEA Multitask"
+                    }
+                    "android", "native" -> {
+                        com.oea.launcher.multitask.OeaFloatingWindows.setDefaultMode(ctx, com.oea.launcher.multitask.OeaFloatingWindows.MODE_NATIVE)
+                        "Multitasking mode set to: Android Multitask"
+                    }
+                    else -> "Usage: multitask mode oea|android"
                 }
                 "window" -> {
                     val svc = com.oea.launcher.multitask.OeaFloatingWindows
                     when (parts.getOrNull(2)?.lowercase()) {
                         "on" -> if (svc.isAccessibilityEnabled(ctx)) {
                             svc.setEnabled(ctx, true)
-                            "OEA floating window: on • a draggable, resizable container appears over the next app"
+                            "Legacy Floating Launcher Bar: on"
                         } else {
-                            "OEA floating window needs Accessibility first: Settings › Accessibility › OEA Floating Window"
+                            "Legacy Floating Launcher Bar needs Accessibility: Settings › Accessibility › OEA Floating Window"
                         }
                         "off" -> {
                             svc.setEnabled(ctx, false)
-                            "OEA floating window: off"
+                            OeaHnsFloatManager.closeAll(ctx)
+                            "Closed active OEA floating windows."
                         }
-                        else -> "OEA floating window: ${if (svc.enabled(ctx)) "on" else "off"} • accessibility: ${if (svc.isAccessibilityEnabled(ctx)) "granted" else "not granted"}\nUsage: multitask window on|off"
+                        else -> "Active OEA floating windows: ${OeaHnsFloatManager.count()}\nUsage: multitask window on|off"
                     }
                 }
                 "split" -> {
-                    if (parts.size < 4) return "Usage: multitask split <pkg1> <pkg2> OR split <pkg1> <pkg2> (alias)"
+                    if (parts.size < 4) return "Usage: multitask split <pkg1> <pkg2> OR split <pkg1> <pkg2>"
                     val result = com.oea.launcher.split.OeaSplitLauncher.launchPair(ctx, parts[2], parts[3])
-                    "Split result: ${result.message} • success=${result.success}\nWhat it does: requests Android split-screen with two apps side-by-side\nWhy might fail: OEM disables split, app opts out, not in foreground\nConfirm: check recents for split divider"
+                    "Split result: ${result.message} • success=${result.success}"
                 }
-                else -> "Usage: multitask status|split <pkg1> <pkg2>|window on|off"
+                else -> "Usage: multitask status|mode oea|android|split <pkg1> <pkg2>|window on|off"
             }
 
             "split" -> {
