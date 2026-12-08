@@ -8,6 +8,7 @@ import android.content.pm.ResolveInfo
 import android.os.Build
 import android.util.Log
 import com.oea.launcher.OeaLauncherActivity
+import com.oea.launcher.hns.OeaHnsStore
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -93,15 +94,33 @@ class OeaAppModel(private val context: Context) {
         }.onFailure { Log.w(TAG, "Could not persist the app catalogue cache", it) }
     }
 
-    /** Queries every launchable activity. Call from a worker for initial loads. */
+    /** Queries every launchable activity plus visible H&S dual-app clones. Call from a worker for initial loads. */
     fun query(): List<OeaAppInfo> {
         val pm = context.packageManager
         val intent = Intent(Intent.ACTION_MAIN).apply { addCategory(Intent.CATEGORY_LAUNCHER) }
         val collator = Collator.getInstance().apply { strength = Collator.PRIMARY }
-        return pm.queryIntentActivities(intent, 0)
+        val realApps = pm.queryIntentActivities(intent, 0)
             .mapNotNull { info: ResolveInfo -> toAppInfo(info, pm) }
             .distinctBy { ComponentName(it.packageName, it.className) }
             .filterNot { it.packageName == context.packageName && it.className == OeaLauncherActivity::class.java.name }
+
+        val visibleClones = runCatching {
+            OeaHnsStore.list(context)
+                .filter { it.visibleOnLauncher }
+                .map { clone ->
+                    OeaAppInfo(
+                        packageName = context.packageName,
+                        className = clone.virtualClassName,
+                        label = clone.displayLabel,
+                        category = -1,
+                        system = false,
+                        stamp = clone.createdAt xor clone.displayLabel.hashCode().toLong()
+                    )
+                }
+        }.getOrDefault(emptyList())
+
+        return (realApps + visibleClones)
+            .distinctBy { ComponentName(it.packageName, it.className) }
             .sortedWith { a, b ->
                 val labels = collator.compare(a.label, b.label)
                 if (labels != 0) labels else ComponentName(a.packageName, a.className)

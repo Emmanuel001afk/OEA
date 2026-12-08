@@ -6,6 +6,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.provider.Settings
+import com.oea.launcher.hns.OeaHnsFloatManager
+import com.oea.launcher.hns.OeaHnsStore
+import com.oea.launcher.model.OeaAppInfo
 
 /**
  * Entry point for OEA's Floating Multitasking Window.
@@ -31,9 +34,11 @@ object OeaFloatingWindows {
 
     /** The selected default is explicit; never silently request the other service as fallback. */
     const val MODE_NATIVE = "native"
+    /** Alias for [MODE_NATIVE] representing Android's system freeform / split-screen engine. */
+    const val MODE_ANDROID = MODE_NATIVE
     const val MODE_OEA = "oea"
     fun defaultMode(context: Context): String =
-        prefs(context).getString(KEY_DEFAULT_MODE, MODE_NATIVE)?.takeIf { it == MODE_NATIVE || it == MODE_OEA } ?: MODE_NATIVE
+        prefs(context).getString(KEY_DEFAULT_MODE, MODE_OEA)?.takeIf { it == MODE_NATIVE || it == MODE_OEA } ?: MODE_OEA
     fun setDefaultMode(context: Context, mode: String) {
         prefs(context).edit().putString(KEY_DEFAULT_MODE, if (mode == MODE_OEA) MODE_OEA else MODE_NATIVE).apply()
     }
@@ -50,30 +55,53 @@ object OeaFloatingWindows {
     /** True when the user wants the floating window on. */
     fun enabled(context: Context) = prefs(context).getBoolean(KEY_ENABLED, false)
 
-    /** Routes floating-window requests through the user's selected default. */
-    fun launchDefault(context: Context, app: com.oea.launcher.model.OeaAppInfo): OeaMultitaskLauncher.Result {
-        if (defaultMode(context) == MODE_NATIVE) return OeaMultitaskLauncher.launchFloating(context, app)
-        if (!isAccessibilityEnabled(context)) {
-            return OeaMultitaskLauncher.Result(false,
-                "OEA floating workspace is your selected default, but its optional accessibility service is off. Enable OEA Floating Window in OEA Settings only if you want to use this method.")
+    /**
+     * Resolves an H&S [OeaHnsStore.CloneRecord] for [app] when running in [MODE_OEA].
+     * If [app] is already an H&S virtual clone entry, returns it directly; otherwise
+     * returns the linked clone or seamlessly auto-provisions one if [OeaHnsStore.autoCloneOnMultitask]
+     * is enabled (default true).
+     */
+    fun resolveOeaClone(context: Context, app: OeaAppInfo): OeaHnsStore.CloneRecord? {
+        OeaHnsStore.cloneIdFromClass(app.className)?.let { cid ->
+            OeaHnsStore.byId(context, cid)?.let { return it }
         }
-        setEnabled(context, true)
-        val service = instance()
-        if (service == null) return OeaMultitaskLauncher.Result(false,
-            "OEA Floating Window accessibility is enabled, but Android has not connected the service yet. Reopen OEA Settings and check its status.")
-        service.expand()
-        // Honour which app was asked for: with live windows on, the app opens
-        // here and now. OEA never falls back to Android freeform unasked —
-        // that is a different method with different requirements.
-        val opened = service.openApp(app)
-        if (opened != null) return OeaMultitaskLauncher.Result(true, opened)
-        val why = if (!com.oea.launcher.multitask.projection.OeaLiveWindows.enabled(context)) {
-            "Live app windows are off, so tap ${app.label} there to open it."
-        } else {
-            "All ${com.oea.launcher.multitask.projection.OeaLiveWindowManager.MAX_WINDOWS} live window slots are in use, so close one and tap ${app.label} there."
+        OeaHnsStore.findForApp(context, app.packageName, app.className)?.let { return it }
+        if (!OeaHnsStore.autoCloneOnMultitask(context)) return null
+        return OeaHnsStore.ensureClone(
+            context = context,
+            packageName = app.packageName,
+            className = app.className,
+            label = app.label,
+            showInLauncher = false
+        )
+    }
+
+    /** Routes floating-window requests strictly through the user's selected default mode. */
+    fun launchDefault(context: Context, app: OeaAppInfo): OeaMultitaskLauncher.Result {
+        if (defaultMode(context) == MODE_NATIVE) {
+            return OeaMultitaskLauncher.launchFloating(context, app)
         }
-        return OeaMultitaskLauncher.Result(true,
-            "Opened OEA Floating Workspace. $why Android/OEM policy may refuse or ignore a freeform request; the accessibility overlay itself cannot contain another app's Activity.")
+        // MODE_OEA: Use OEA's own Display-over-other-apps floating window manager directly!
+        // Never chain or fall back to Android Freeform, and never require Accessibility.
+        if (!OeaHnsFloatManager.canDrawFloating(context)) {
+            return OeaMultitaskLauncher.Result(
+                false,
+                "Allow \"Display over other apps\" once in OEA Settings › Multitasking so OEA can draw floating windows."
+            )
+        }
+        val clone = resolveOeaClone(context, app)
+            ?: return OeaMultitaskLauncher.Result(
+                false,
+                "${app.label} has no H&S workspace instance yet. Clone it in H&S or enable Auto-prepare in H&S Settings."
+            )
+        val out = OeaHnsFloatManager.openFloating(context, clone)
+        return OeaMultitaskLauncher.Result(out.success, out.message)
+    }
+
+    /** Opens [app] on the legacy accessibility floating workspace when explicitly requested. */
+    fun openInLegacyWorkspace(app: OeaAppInfo): String? {
+        val service = instance() ?: return null
+        return service.openApp(app)
     }
 
     /** Turns the OEA-side preference on/off. */

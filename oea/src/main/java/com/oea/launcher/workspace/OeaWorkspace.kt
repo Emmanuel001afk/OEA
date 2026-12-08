@@ -53,6 +53,8 @@ import com.oea.launcher.OeaSystemToolsActivity
 import com.oea.launcher.R
 import com.oea.launcher.applock.OeaAppFreezer
 import com.oea.launcher.applock.OeaAppLockStore
+import com.oea.launcher.hns.OeaHnsHostActivity
+import com.oea.launcher.hns.OeaHnsStore
 import com.oea.launcher.assistant.OeaAssistant
 import com.oea.launcher.assistant.OeaSystemActions
 import com.oea.launcher.data.OeaDataStore
@@ -2161,6 +2163,12 @@ class OeaWorkspace(context: Context) : FrameLayout(context) {
     }
 
     private fun startApp(app: OeaAppInfo, source: View?) {
+        OeaHnsStore.cloneIdFromClass(app.className)?.let { cloneId ->
+            OeaHnsHostActivity.open(context, cloneId)
+            store.recordLaunch(app.packageName, app.className)
+            if (drawerOpen) closeDrawer(animate = false)
+            return
+        }
         val component = ComponentName(app.packageName, app.className)
         val bounds = source?.let { viewBounds(it) }
         val options = launchOptions(source)

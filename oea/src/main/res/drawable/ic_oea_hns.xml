@@ -1,0 +1,12 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#FF111927" android:pathData="M26,4h56a22,22 0,0 1 22,22v56a22,22 0,0 1 -22,22h-56a22,22 0,0 1 -22,-22v-56a22,22 0,0 1 22,-22z" />
+    <!-- Back card (cloned layer) -->
+    <path android:fillColor="#FF253759" android:pathData="M42,24h36a10,10 0,0 1 10,10v34a10,10 0,0 1 -10,10h-36a10,10 0,0 1 -10,-10v-34a10,10 0,0 1 10,-10z" />
+    <!-- Front shield/vault card -->
+    <path android:fillColor="#FFF7F9FC" android:pathData="M28,32h40a11,11 0,0 1 11,11v35a11,11 0,0 1 -11,11h-40a11,11 0,0 1 -11,-11v-35a11,11 0,0 1 11,-11z" />
+    <!-- Keyhole / lock emblem -->
+    <path android:strokeColor="#FF111927" android:strokeWidth="4.2" android:strokeLineCap="round" android:pathData="M40,52v-5a8,8 0,0 1 16,0v5" />
+    <path android:fillColor="#FF111927" android:pathData="M37,52h22a5,5 0,0 1 5,5v14a5,5 0,0 1 -5,5h-22a5,5 0,0 1 -5,-5v-14a5,5 0,0 1 5,-5z" />
+    <path android:fillColor="#FF3EE0B1" android:pathData="M48,60a3.4,3.4 0,1 1 0,6.8a3.4,3.4 0,1 1 0,-6.8z" />
+    <path android:strokeColor="#FF3EE0B1" android:strokeWidth="3.0" android:strokeLineCap="round" android:pathData="M48,66v4.5" />
+</vector>

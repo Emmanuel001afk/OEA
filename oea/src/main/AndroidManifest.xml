@@ -719,9 +719,9 @@
         <activity
             android:name="com.oea.launcher.miniapps.OeaVoiceActivity"
             android:exported="true"
-            android:label="Voice"
-            android:icon="@drawable/ic_oea_voice"
-            android:roundIcon="@drawable/ic_oea_voice"
+            android:label="H&amp;S"
+            android:icon="@drawable/ic_oea_hns"
+            android:roundIcon="@drawable/ic_oea_hns"
             android:taskAffinity="com.oea.launcher.app.voice"
             android:launchMode="singleTask"
             android:theme="@style/OeaBrandedPanelTheme"
@@ -732,6 +732,29 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <activity
+            android:name="com.oea.launcher.hns.OeaHnsHostActivity"
+            android:exported="false"
+            android:label="H&amp;S Workspace"
+            android:icon="@drawable/ic_oea_hns"
+            android:roundIcon="@drawable/ic_oea_hns"
+            android:taskAffinity="com.oea.launcher.hns.host"
+            android:theme="@style/OeaFullscreenAppTheme"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+            android:allowEmbedded="true" />
+        <activity
+            android:name="com.oea.launcher.hns.OeaHnsSplitActivity"
+            android:exported="false"
+            android:label="OEA Split Screen"
+            android:icon="@drawable/ic_oea_hns"
+            android:roundIcon="@drawable/ic_oea_hns"
+            android:taskAffinity="com.oea.launcher.hns.split"
+            android:launchMode="singleTask"
+            android:theme="@style/OeaFullscreenAppTheme"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+            android:allowEmbedded="true" />
         <!-- Games are standalone mini-apps now: each has its own icon, label
              and task, and opens on its own front menu. The shared hub is no
              longer a launcher entry; it stays as the screen behind them. -->
@@ -1093,6 +1116,14 @@
             android:name="com.oea.launcher.gameboost.OeaGameCaptureService"
             android:exported="false"
             android:foregroundServiceType="mediaProjection" />
+        <service
+            android:name="com.oea.launcher.hns.OeaHnsKeepAliveService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps the user's active OEA floating windows alive while floating above other apps." />
+        </service>
         <!-- Faulty power button alternatives: screen-off wake gestures and an
              optional screen-on proximity cover-to-lock gesture. -->
         <service

@@ -9,6 +9,8 @@ import android.os.UserHandle
 import android.util.Log
 import android.view.ContextThemeWrapper
 import com.oea.launcher.R
+import com.oea.launcher.hns.OeaHnsHostActivity
+import com.oea.launcher.hns.OeaHnsStore
 import com.oea.launcher.icons.OeaIconController
 import com.oea.launcher.model.OeaAppInfo
 import com.oea.launcher.model.OeaAppModel
@@ -242,6 +244,10 @@ class OeaLauncherEngine(context: Context) {
     }
 
     fun launchApp(packageName: String, className: String) {
+        OeaHnsStore.cloneIdFromClass(className)?.let { cloneId ->
+            OeaHnsHostActivity.open(appContext, cloneId)
+            return
+        }
         // Central freeze guard: block any OEA-initiated launch of frozen apps.
         if (com.oea.launcher.applock.OeaAppFreezer.isFrozen(appContext, packageName)) {
             Log.w(TAG, "Launch blocked for frozen $packageName")

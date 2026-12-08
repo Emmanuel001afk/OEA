@@ -12,6 +12,10 @@ import android.os.Process
 import android.os.SystemClock
 import android.widget.Toast
 import com.oea.launcher.assistant.OeaAssistant
+import com.oea.launcher.hns.OeaHnsSplitActivity
+import com.oea.launcher.hns.OeaHnsStore
+import com.oea.launcher.model.OeaAppInfo
+import com.oea.launcher.multitask.OeaFloatingWindows
 import com.oea.launcher.multitask.OeaMultitaskIntents
 
 /**
@@ -48,6 +52,12 @@ object OeaSplitLauncher {
      */
     fun launchPair(context: Context, first: String, second: String): Result {
         if (first.isBlank() || second.isBlank() || first == second) return Result(false, "Choose two different apps.")
+        if (OeaFloatingWindows.defaultMode(context) == OeaFloatingWindows.MODE_OEA) {
+            val c1 = OeaHnsStore.ensureClone(context, first, "", first.substringAfterLast('.'))
+            val c2 = OeaHnsStore.ensureClone(context, second, "", second.substringAfterLast('.'))
+            OeaHnsSplitActivity.open(context, c1.id, c2.id)
+            return Result(true, "Opened OEA Split Screen.")
+        }
         val a = OeaMultitaskIntents.resolve(context, first, null)
             ?: return Result(false, "The first app cannot be launched.")
         val b = OeaMultitaskIntents.resolve(context, second, null)
@@ -57,8 +67,20 @@ object OeaSplitLauncher {
         return launchPair(context, a, b)
     }
 
-    /** Splits two app entries, resolving each to the component OEA means. */
-    fun launchPair(context: Context, first: com.oea.launcher.model.OeaAppInfo, second: com.oea.launcher.model.OeaAppInfo): Result {
+    /** Splits two app entries strictly according to the selected Multitask mode (OEA vs Android). */
+    fun launchPair(context: Context, first: OeaAppInfo, second: OeaAppInfo): Result {
+        if (OeaFloatingWindows.defaultMode(context) == OeaFloatingWindows.MODE_OEA) {
+            val c1 = OeaFloatingWindows.resolveOeaClone(context, first)
+                ?: return Result(false, "Clone ${first.label} in H&S first (or turn on Auto-prepare in H&S Settings).")
+            val c2 = if (first.packageName == second.packageName && first.className == second.className) {
+                OeaHnsStore.createClone(context, second.packageName, second.className, second.label)
+            } else {
+                OeaFloatingWindows.resolveOeaClone(context, second)
+                    ?: return Result(false, "Clone ${second.label} in H&S first (or turn on Auto-prepare in H&S Settings).")
+            }
+            OeaHnsSplitActivity.open(context, c1.id, c2.id)
+            return Result(true, "Opened OEA Split Screen.")
+        }
         if (first.packageName == second.packageName && first.className == second.className) {
             return Result(false, "Choose two different apps.")
         }
