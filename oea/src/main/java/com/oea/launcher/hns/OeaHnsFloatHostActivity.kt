@@ -48,6 +48,19 @@ class OeaHnsFloatHostActivity : Activity() {
         fun alive(): Boolean = instance?.let { !it.isFinishing && !it.isDestroyed } == true
 
         /**
+         * Lets the host go once no floating window needs it.
+         *
+         * It exists only to give OEA's apps an Activity to build in. Left alive, it
+         * is a transparent activity holding a task for as long as OEA runs.
+         */
+        fun release() {
+            instance?.let { activity -> runCatching { activity.finish() } }
+            instance = null
+            pending = null
+            pendingFailure = null
+        }
+
+        /**
          * The live host, for a caller that is already inside a mount and cannot wait.
          *
          * Returns null when there is none: the caller then shows its own honest
