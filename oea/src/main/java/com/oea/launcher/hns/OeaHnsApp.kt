@@ -97,12 +97,13 @@ object OeaHnsApp {
             body.removeAllViews()
             when (activeShell.nav?.selected ?: "clones") {
                 "multitask" -> {
-                    activeShell.bar.subtitleView.text = "OEA Floating Windows & Split Screen"
+                    activeShell.bar.setSubtitle("OEA Floating Windows & Split Screen")
                     renderMultitaskTab(host, kit, body, ::toast, renderActive)
                 }
                 "secret" -> {
-                    activeShell.bar.subtitleView.text =
+                    activeShell.bar.setSubtitle(
                         if (unlockedPin != null) "Encrypted vault unlocked" else "PIN-locked private area"
+                    )
                     renderSecretTab(
                         host = host,
                         kit = kit,
@@ -147,8 +148,8 @@ object OeaHnsApp {
                     )
                 }
                 else -> {
-                    activeShell.bar.subtitleView.text = "Isolated apps inside OEA"
-                    if (OeaHnsStore.lockClonesBehindPin(host) && OeaAppLockStore.hasPin(host) && !clonesGateUnlocked) {
+                    activeShell.bar.setSubtitle("Isolated apps inside OEA")
+                    if (OeaHnsStore.lockClonesTab(host) && OeaAppLockStore.hasPin(host) && !clonesGateUnlocked) {
                         renderPinPromptCard(
                             host = host,
                             kit = kit,
@@ -217,18 +218,18 @@ object OeaHnsApp {
                         R.drawable.oic_lock,
                         "Lock Clones tab with PIN",
                         "Require your PIN immediately when opening H&S",
-                        OeaHnsStore.lockClonesBehindPin(host)
+                        OeaHnsStore.lockClonesTab(host)
                     ) { checked ->
                         if (checked && !OeaAppLockStore.hasPin(host)) {
                             dialog.dismiss()
                             promptCreateNewPin(host, kit) { newPin ->
-                                OeaHnsStore.setLockClonesBehindPin(host, true)
+                                OeaHnsStore.setLockClonesTab(host, true)
                                 unlockedPin = newPin
                                 clonesGateUnlocked = true
                                 renderActive()
                             }
                         } else {
-                            OeaHnsStore.setLockClonesBehindPin(host, checked)
+                            OeaHnsStore.setLockClonesTab(host, checked)
                             if (checked) clonesGateUnlocked = true
                         }
                     }
@@ -327,7 +328,7 @@ object OeaHnsApp {
             "Cloned apps run directly inside OEA's own runtime — so they can stay private inside H&S, " +
                 "show as a second dual-app on OEA Home, and open in OEA Floating Windows or OEA Split Screen " +
                 "even when your phone blocks Android multitasking.",
-            OeaKit.Tone.ACCENT
+            OeaKit.Tone.INFO
         )
 
         // Action row: Clone App + Import APK
@@ -1305,7 +1306,7 @@ object OeaHnsApp {
                             player.start()
                         }
                         onTempMediaCreated(tmp, player)
-                        kit.banner(body, R.drawable.oic_music_note, "Playing ${item.name}", "Decrypted in private temp cache — wiped automatically when you leave.", OeaKit.Tone.ACCENT)
+                        kit.banner(body, R.drawable.oic_music_note, "Playing ${item.name}", "Decrypted in private temp cache — wiped automatically when you leave.", OeaKit.Tone.INFO)
                         body.addView(
                             kit.tonalButton("Pause / Resume") {
                                 if (player.isPlaying) player.pause() else player.start()

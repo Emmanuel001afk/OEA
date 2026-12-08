@@ -980,44 +980,46 @@ object OeaHnsRuntime {
     private fun evalQuickMath(raw: String): String? = runCatching {
         val src = raw.replace('×', '*').replace('÷', '/').replace('−', '-').replace(" ", "")
         if (src.isEmpty()) return null
-        var pos = 0
-        fun peek(): Char = if (pos < src.length) src[pos] else '\u0000'
-        fun parseExpr(): Double {
-            var v = parseTerm()
-            while (peek() == '+' || peek() == '-') {
-                val op = src[pos++]
-                val r = parseTerm()
-                v = if (op == '+') v + r else v - r
+        val parser = object {
+            var pos = 0
+            fun peek(): Char = if (pos < src.length) src[pos] else '\u0000'
+            fun parseExpr(): Double {
+                var v = parseTerm()
+                while (peek() == '+' || peek() == '-') {
+                    val op = src[pos++]
+                    val r = parseTerm()
+                    v = if (op == '+') v + r else v - r
+                }
+                return v
             }
-            return v
-        }
-        fun parseTerm(): Double {
-            var v = parseFactor()
-            while (peek() == '*' || peek() == '/') {
-                val op = src[pos++]
-                val r = parseFactor()
-                v = if (op == '*') v * r else v / r
+            fun parseTerm(): Double {
+                var v = parseFactor()
+                while (peek() == '*' || peek() == '/') {
+                    val op = src[pos++]
+                    val r = parseFactor()
+                    v = if (op == '*') v * r else v / r
+                }
+                return v
             }
-            return v
-        }
-        fun parseFactor(): Double {
-            if (peek() == '+') { pos++; return parseFactor() }
-            if (peek() == '-') { pos++; return -parseFactor() }
-            if (peek() == '(') {
-                pos++
-                val v = parseExpr()
-                if (peek() == ')') pos++
-                return if (peek() == '%') { pos++; v / 100.0 } else v
+            fun parseFactor(): Double {
+                if (peek() == '+') { pos++; return parseFactor() }
+                if (peek() == '-') { pos++; return -parseFactor() }
+                if (peek() == '(') {
+                    pos++
+                    val v = parseExpr()
+                    if (peek() == ')') pos++
+                    return if (peek() == '%') { pos++; v / 100.0 } else v
+                }
+                val start = pos
+                while (pos < src.length && (src[pos].isDigit() || src[pos] == '.')) pos++
+                require(pos > start)
+                var v = src.substring(start, pos).toDouble()
+                if (peek() == '%') { pos++; v /= 100.0 }
+                return v
             }
-            val start = pos
-            while (pos < src.length && (src[pos].isDigit() || src[pos] == '.')) pos++
-            require(pos > start)
-            var v = src.substring(start, pos).toDouble()
-            if (peek() == '%') { pos++; v /= 100.0 }
-            return v
         }
-        val ans = parseExpr()
-        if (pos != src.length || !ans.isFinite()) return null
+        val ans = parser.parseExpr()
+        if (parser.pos != src.length || !ans.isFinite()) return null
         val asLong = ans.toLong()
         if (ans == asLong.toDouble()) asLong.toString()
         else java.math.BigDecimal(ans).round(java.math.MathContext(10, java.math.RoundingMode.HALF_UP))
