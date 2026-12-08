@@ -104,10 +104,25 @@ internal object OeaFileIndex {
         context: Context,
         roots: List<OeaStorage.Root>,
         cancelled: () -> Boolean = { false },
-        onProgress: (Snapshot) -> Unit = {}
+        onProgress: (Snapshot) -> Unit = {},
+        /**
+         * Rows that are known without a folder grant.
+         *
+         * Photos, videos and music come from the phone's media database, which the
+         * launcher already has permission for. Without this the index only ever knew
+         * about granted folders, so a phone with 3,000 photos and no grant produced an
+         * empty index and the categories said "0 files" — the missing-files complaint,
+         * at its root.
+         */
+        seed: List<Item> = emptyList(),
     ): Snapshot {
         val items = ArrayList<Item>()
+        // Seeded rows are de-duplicated against the walk by URI, so a photo that is both
+        // in the media database and inside a granted folder is counted once.
         val seen = HashSet<String>()
+        seed.forEach { item ->
+            if (seen.add(item.uri)) items.add(item)
+        }
         var unreadable = 0
         var walked = 0
         var truncated = false

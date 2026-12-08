@@ -247,6 +247,25 @@ internal class ConsoleFiles(
      * through to its own handling.
      */
     fun handleBack(): Boolean {
+        // Inside the folder browser: step up one folder, and at the top of the tree go
+        // back to the categories page rather than leaving the tab.
+        if (root != null) {
+            val tree = root?.toUri()
+            val current = folder
+            if (tree != null && current != null) {
+                val parent = OeaStorage.parentOf(host, tree, current)
+                if (parent != null && parent != current) {
+                    folder = parent
+                    showFolder()
+                    return true
+                }
+            }
+            root = null
+            folder = null
+            query = ""
+            attach()
+            return true
+        }
         val page = browseRef ?: return false
         if (page.goUp()) return true
         // Not inside a sub-page: Back should reach the Console's own tab handling.
@@ -282,6 +301,14 @@ internal class ConsoleFiles(
             content = content,
             onOpenItem = { item -> openIndexed(item) },
             onOpenPath = { _, _ -> showRoots() },
+            // Hand off to the Console's own folder browser, which is the only one with
+            // sort, search, rename, copy, move, delete and new-folder in it.
+            onOpenRoot = { chosen ->
+                root = chosen
+                folder = OeaStorage.treeRoot(chosen.toUri() ?: return@OeaFilesBrowse)
+                query = ""
+                attach()
+            },
             onPickFolder = { pickTree() },
             onManageFolders = { showRoots() },
             onRefresh = { countFiles(browse = null) },
@@ -329,8 +356,15 @@ internal class ConsoleFiles(
         val roots = OeaConsoleStorageStore.roots(host)
         val token = generation
         worker.execute {
-            val snapshot = OeaFileIndex.scan(host, roots)
-            if (roots.isNotEmpty()) OeaFileIndex.save(host, snapshot)
+            // Media first: the phone's own media database knows about photos, videos and
+            // music that live outside any granted folder, and those were missing from
+            // every category count until a folder happened to be granted. Seeding the
+            // walk with them means the index describes the phone, not only the grants.
+            val snapshot = OeaFileIndex.scan(host, roots, seed = OeaMediaIndex.seed(host))
+            // Saved even with no roots: a phone with photos and no grant still has a
+            // useful index, and refusing to save it meant the categories reset to empty
+            // on every launch.
+            if (roots.isNotEmpty() || snapshot.items.isNotEmpty()) OeaFileIndex.save(host, snapshot)
             host.runOnUiThread {
                 // Two independent checks, because either one alone can be weakened:
                 // the token catches a rebuilt page, and the tab catches a page that
@@ -738,8 +772,12 @@ internal class ConsoleFiles(
             kit.chip("‹ " + (root?.label ?: "Folders"), false) {
                 val parent = OeaStorage.parentOf(host, tree, current)
                 if (parent == null || parent == current) {
+                    // Top of the granted folder: go back to the categories page, which
+                    // is where the user came in. This used to go to the grants list,
+                    // which is a screen they had not asked for.
                     root = null
                     folder = null
+                    query = ""
                     attach()
                 } else {
                     folder = parent

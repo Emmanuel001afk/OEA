@@ -1229,14 +1229,25 @@ jobs:
           grep -Fq 'bytes < 0 -> "size not reported"' "$FLI"
           grep -Fq 'fun kindLabel(name: String, mime: String? = null): String' "$FLI"
           grep -Fq 'fun <T> page(items: List<T>, from: Int = 0, size: Int = PAGE): Page<T>' "$FLI"
-          # A real folder browser, not a second copy of the grants screen.
-          grep -Fq 'private fun renderFolder(state: Location.Folder)' "$BRW"
+          # The tab remembers where it is, so a count landing mid-browse does not throw
+          # the user back to the categories page.
           grep -Fq 'sealed interface Location' "$BRW"
           grep -Fq 'fun goUp(): Boolean' "$BRW"
           # Every category has a tile, and the files that fit none of them are still
           # reachable from the Categories page. A bucket with no route is files hidden.
           grep -Fq 'listOf(DOWNLOAD, IMAGE, VIDEO, AUDIO, DOCUMENT, APK, ARCHIVE, OTHER)' "$CAT"
           grep -Fq 'val other = itemsOf(OeaFileCategory.OTHER)' "$BRW"
+          # One folder browser, not two: the categories screen hands off to the one with
+          # rename, copy, move, delete and new folder in it.
+          grep -Fq 'private val onOpenRoot: (OeaStorage.Root) -> Unit' "$BRW"
+          grep -Fq 'onOpenRoot = { chosen ->' "$CFI"
+          ! grep -Fq 'private fun renderFolder(state: Location.Folder)' "$BRW"
+          # The index is seeded from the media database, so a phone with no grant still
+          # has categories instead of reading "0 files".
+          MDI=oea/src/main/java/com/oea/launcher/miniapps/OeaMediaIndex.kt
+          grep -Fq 'internal object OeaMediaIndex' "$MDI"
+          grep -Fq 'seed: List<Item> = emptyList()' oea/src/main/java/com/oea/launcher/miniapps/OeaFileIndex.kt
+          grep -Fq 'seed = OeaMediaIndex.seed(host)' "$CFI"
           grep -Fq '"Everything else"' "$BRW"
           ! grep -Fq 'Kind.FONT -> FONT' "$CAT"
           # Paging is exact from any offset, not just the first page.
@@ -1548,6 +1559,7 @@ jobs:
             --tests 'com.oea.launcher.miniapps.OeaConsoleTabGuardTest' \
             --tests 'com.oea.launcher.security.OeaAppPermissionDetailTest' \
             --tests 'com.oea.launcher.miniapps.OeaFileListTest' \
+            --tests 'com.oea.launcher.miniapps.OeaFileIndexSeedTest' \
             --tests 'com.oea.launcher.miniapps.OeaStorageNameTest' \
             --tests 'com.oea.launcher.miniapps.OeaFileCategoryTest' \
             --tests 'com.oea.launcher.miniapps.OeaFileIndexTest' \

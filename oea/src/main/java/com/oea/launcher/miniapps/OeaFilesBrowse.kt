@@ -51,6 +51,17 @@ internal class OeaFilesBrowse(
     private val content: LinearLayout,
     private val onOpenItem: (OeaFileIndex.Item) -> Unit,
     private val onOpenPath: (OeaStorage.Root, String?) -> Unit,
+    /**
+     * Opens a granted root in the Console's own folder browser.
+     *
+     * There used to be a second, smaller browser in this class. It could list one
+     * folder and nothing else — no sort, no rename, no copy, move or delete, no new
+     * folder — because all of that already existed in [ConsoleFiles.showFolder] and
+     * had never been reachable from the categories screen. Two browsers with different
+     * abilities, and the one a user reached first was the weaker. This screen now hands
+     * off to the real one.
+     */
+    private val onOpenRoot: (OeaStorage.Root) -> Unit,
     private val onPickFolder: () -> Unit,
     private val onManageFolders: () -> Unit,
     private val onRefresh: () -> Unit,
@@ -61,7 +72,6 @@ internal class OeaFilesBrowse(
     private sealed interface Location {
         data object Categories : Location
         data class Category(val category: OeaFileCategory, val shown: Int) : Location
-        data class Folder(val root: OeaStorage.Root, val documentId: String?, val name: String, val shown: Int) : Location
         data object Grant : Location
     }
 
@@ -93,7 +103,6 @@ internal class OeaFilesBrowse(
         when (val here = location) {
             is Location.Categories -> renderCategories()
             is Location.Category -> renderCategory(here.category, here.shown)
-            is Location.Folder -> renderFolder(here)
             is Location.Grant -> renderGrant()
         }
     }
@@ -427,135 +436,15 @@ internal class OeaFilesBrowse(
             val count = index.items.count { it.folder == root.label }
             kit.row(
                 group, R.drawable.oic_folder, root.label,
-                if (count > 0) "$count files counted" else "Tap to browse",
+                if (count > 0) "$count files counted · tap to browse" else "Tap to browse",
                 chevron = true
-            ) {
-                location = Location.Folder(root, null, root.label, OeaFileList.PAGE)
-                render()
-            }
+            ) { onOpenRoot(root) }
         }
         content.addView(
             kit.tonalButton("Add a folder", R.drawable.oic_folder) { onPickFolder() },
             LinearLayout.LayoutParams(-1, kit.dp(46)).apply { topMargin = kit.dp(12) }
         )
         kit.note(content, "${roots.size} granted · this is the root of each one. Tap to go inside.")
-    }
-
-    /**
-     * The contents of one folder, with folders first.
-     *
-     * Listing happens on the frame here rather than the worker because it is a single
-     * provider query for one directory — the multi-second cost was the recursive walk,
-     * which this does not do.
-     */
-    private fun renderFolder(state: Location.Folder) {
-        backChip(if (state.documentId == null) "‹ Categories" else "‹ " + state.name) {
-            location = if (state.documentId == null) {
-                Location.Grant
-            } else {
-                Location.Folder(state.root, null, state.root.label, OeaFileList.PAGE)
-            }
-            render()
-        }
-        kit.sectionTitle(content, state.name)
-        val tree = state.root.toUri()
-        if (tree == null) {
-            kit.note(content, "That folder's permission is gone. Grant it again to browse it.")
-            return
-        }
-        if (!OeaStorage.hasAccess(host, state.root) && !OeaStorage.reattach(host, state.root)) {
-            kit.note(
-                content,
-                "Android has taken this folder's access away. It has to be granted again " +
-                    "before its contents can be listed."
-            )
-            content.addView(
-                kit.tonalButton("Grant it again") { onPickFolder() },
-                LinearLayout.LayoutParams(-1, kit.dp(46)).apply { topMargin = kit.dp(10) }
-            )
-            return
-        }
-        val folder = if (state.documentId == null) {
-            OeaStorage.treeRoot(tree)
-        } else {
-            android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, state.documentId)
-        }
-        val children = folder?.let { OeaStorage.list(host, tree, it) }
-        if (children == null) {
-            kit.note(content, "This folder could not be listed. It may have been removed, or its grant withdrawn.")
-            return
-        }
-        if (children.isEmpty()) {
-            kit.note(content, "This folder is empty.")
-            return
-        }
-        val folders = children.filter { it.isDirectory }.sortedBy { it.name.lowercase() }
-        val files = children.filterNot { it.isDirectory }.sortedByDescending { it.lastModified }
-
-        if (folders.isNotEmpty()) {
-            val group = kit.group(content)
-            folders.forEach { child ->
-                kit.row(group, R.drawable.oic_folder, child.name, "Folder", chevron = true) {
-                    location = Location.Folder(
-                        state.root,
-                        child.documentId,
-                        child.name,
-                        OeaFileList.PAGE
-                    )
-                    render()
-                }
-            }
-        }
-        if (files.isNotEmpty()) {
-            val page = OeaFileList.page(files, 0, state.shown.coerceAtLeast(OeaFileList.PAGE))
-            kit.note(
-                content,
-                "${files.size} ${if (files.size == 1) "file" else "files"} in this folder, " +
-                    "${folders.size} folder(s)"
-            )
-            val group = kit.group(content)
-            page.shown.forEach { child ->
-                val row = OeaFileList.row(
-                    name = child.name,
-                    modified = child.lastModified,
-                    size = child.size,
-                    folder = null,
-                    mime = child.mime
-                )
-                kit.row(
-                    group,
-                    iconFor(OeaFileCategory.of(child.name, child.mime)),
-                    row.name,
-                    row.details,
-                    value = row.extension.takeIf { it.isNotEmpty() },
-                    chevron = true
-                ) {
-                    onOpenItem(
-                        OeaFileIndex.Item(
-                            name = child.name,
-                            uri = child.uri.toString(),
-                            size = child.size,
-                            modified = child.lastModified,
-                            category = OeaFileCategory.of(child.name, child.mime),
-                            folder = state.name
-                        )
-                    )
-                }
-            }
-            if (page.hasMore || state.shown > OeaFileList.PAGE) {
-                content.addView(
-                    kit.tonalButton(
-                        if (page.hasMore) OeaFileList.moreLabel(page) else "Show fewer"
-                    ) {
-                        location = state.copy(
-                            shown = if (page.hasMore) state.shown + OeaFileList.PAGE else OeaFileList.PAGE
-                        )
-                        render()
-                    },
-                    LinearLayout.LayoutParams(-1, kit.dp(46)).apply { topMargin = kit.dp(10) }
-                )
-            }
-        }
     }
 
     private fun backChip(label: String, onClick: () -> Unit) {
@@ -579,7 +468,7 @@ internal class OeaFilesBrowse(
     /** True when Back should return to the categories rather than leave the tab. */
     fun goUp(): Boolean = when (location) {
         is Location.Categories -> false
-        is Location.Category, is Location.Folder -> {
+        is Location.Category -> {
             location = Location.Categories
             render()
             true
