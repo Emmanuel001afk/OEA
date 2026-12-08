@@ -126,11 +126,16 @@ class OeaIconPickerActivity : Activity() {
         kit.sectionTitle(box, "Form and colour")
         kit.note(box, "Give $label its own shape and colours. This is per app — changing it here leaves every other app alone.")
         val lookGroup = kit.group(box)
-        shapeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        colourRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        // Local values as well as the fields: the fields are nullable (they exist so
+        // renderLook() can refresh the rows later), and a nullable cannot be handed
+        // to hscroll() or a scroll view is built around nothing.
+        val shapes = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val colours = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        shapeRow = shapes
+        colourRow = colours
         lookGroup.addView(kit.text("Shape", 13f, kit.palette.textSecondary))
         lookGroup.addView(
-            kit.hscroll(shapeRow),
+            kit.hscroll(shapes),
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = kit.dp(6) }
         )
         lookGroup.addView(
@@ -138,7 +143,7 @@ class OeaIconPickerActivity : Activity() {
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = kit.dp(14) }
         )
         lookGroup.addView(
-            kit.hscroll(colourRow),
+            kit.hscroll(colours),
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = kit.dp(6) }
         )
         // The preview is the current row's own image: what the user is choosing is
