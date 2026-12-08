@@ -3752,6 +3752,7 @@ open class OeaSystemToolsActivity : Activity() {
                         kit.note(panel, fault.body())
                         panel.addView(kit.buttonRow(
                             kit.quietButton("Copy") { copyToClipboard(fault.body(), "Fault copied") },
+                            kit.tonalButton("Download") { downloadFault(fault) },
                             kit.primaryButton("Share") {
                                 runCatching {
                                     startActivity(Intent.createChooser(
@@ -3764,6 +3765,15 @@ open class OeaSystemToolsActivity : Activity() {
                     }
                 }
             }
+            group = kit.group(box)
+            // Download first: the request is to get the whole thing out as one file,
+            // and that has to be the easiest thing on the screen to find.
+            kit.row(group, R.drawable.oic_file_download, "Download the log",
+                "One .txt in Download/OEA with every problem and this session's counts") { downloadStabilityLog() }
+            kit.row(group, R.drawable.oic_share_filled, "Share the log",
+                "The same file, straight into a chat or an email") { shareStabilityLog() }
+            kit.row(group, R.drawable.oic_text_fields, "Read it as text",
+                "Everything the file contains, on screen, with copy") { viewStabilityLog() }
             group = kit.group(box)
             kit.row(group, R.drawable.oic_delete, "Clear the log", "Removes the recorded entries; OEA's settings stay as they are") {
                 kit.confirm("Clear the stability log?", "Only the recorded problems are removed. This does not change any setting.", "Clear", destructive = true) {
@@ -3779,6 +3789,79 @@ open class OeaSystemToolsActivity : Activity() {
         kit.note(box, "OEA never sends this anywhere. The log lives in OEA's own private storage and is only read by this screen.")
         present(page)
     }
+
+    /**
+     * The whole stability picture as one file, in Download/OEA.
+     *
+     * Built from the same three sources the screen shows - the persisted records,
+     * the engine guard's counts and this session's shield counts - so the file and
+     * the screen can never disagree about what happened. Written off the UI thread
+     * for the same reason the console export is: a bad session can be hundreds of
+     * records and this is a screen that must not stutter.
+     */
+    private fun downloadStabilityLog() {
+        val app = applicationContext
+        val text = stabilityReport()
+        val name = com.oea.launcher.fault.OeaFaultExport.stabilityFileName()
+        Thread({
+            val where = com.oea.launcher.fault.OeaFaultExport.saveToDownloads(app, text, name)
+            main.post {
+                if (isDestroyed) return@post
+                toast(where?.let { "Saved to $it" } ?: "Android would not create the file. Try Share instead.")
+            }
+        }, "OeaStabilityExport").apply { isDaemon = true }.start()
+    }
+
+    /** The same report through FileProvider, so a mail or chat app receives a file. */
+    private fun shareStabilityLog() {
+        val text = stabilityReport()
+        val name = com.oea.launcher.fault.OeaFaultExport.stabilityFileName()
+        val uri = com.oea.launcher.fault.OeaFaultExport.shareableUri(this, text, name)
+        if (uri == null) {
+            toast("Could not prepare the file to share.")
+            return
+        }
+        runCatching {
+            startActivity(Intent.createChooser(
+                com.oea.launcher.fault.OeaFaultExport.shareIntent(uri, name), "Share stability log"
+            ))
+        }.onFailure { toast("No app is available to share with.") }
+    }
+
+    /** The report on screen, for reading or copying without saving. */
+    private fun viewStabilityLog() {
+        val text = stabilityReport()
+        kit.sheet("Stability report", "${OeaFaultLog.count()} recorded · ${text.length} characters") { panel, _ ->
+            panel.addView(kit.boundedScroll(kit.text(text, 12.5f, kit.palette.textSecondary), 0.6f))
+            panel.addView(kit.buttonRow(
+                kit.quietButton("Copy") { copyToClipboard(text, "Report copied") },
+                kit.primaryButton("Download") { downloadStabilityLog() }
+            ), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+        }
+    }
+
+    /** One incident, as its own file - the same text the sheet shows. */
+    private fun downloadFault(fault: com.oea.launcher.fault.OeaFaultRecord) {
+        val app = applicationContext
+        val stamp = java.text.SimpleDateFormat("yyyy-MM-dd-HHmm", java.util.Locale.US).format(java.util.Date(fault.at))
+        val name = "oea-incident-$stamp.txt"
+        Thread({
+            val where = com.oea.launcher.fault.OeaFaultExport.saveToDownloads(app, fault.body(), name)
+            main.post {
+                if (isDestroyed) return@post
+                toast(where?.let { "Saved to $it" } ?: "Android would not create the file. Try Share instead.")
+            }
+        }, "OeaFaultExport").apply { isDaemon = true }.start()
+    }
+
+    /** The report text, built identically wherever it is needed. */
+    private fun stabilityReport(): String = com.oea.launcher.fault.OeaFaultExport.renderStability(
+        this,
+        OeaFaultLog.history(),
+        OeaFaultShield.sessionCounts(),
+        runCatching { com.oea.engine.core.OeaGuard.faultCounts() }.getOrDefault(emptyMap()),
+        OeaFaultShield.safeMode,
+    )
 
     private fun stabilitySummary(): String {
         val count = OeaFaultLog.count()

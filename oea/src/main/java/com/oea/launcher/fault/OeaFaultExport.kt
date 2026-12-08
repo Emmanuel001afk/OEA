@@ -48,6 +48,10 @@ internal object OeaFaultExport {
     fun fileName(at: Long = System.currentTimeMillis()): String =
         "oea-diagnostics-" + SimpleDateFormat("yyyy-MM-dd-HHmm", Locale.US).format(Date(at)) + ".txt"
 
+    /** The same design for the Stability screen, named for what it is. */
+    fun stabilityFileName(at: Long = System.currentTimeMillis()): String =
+        "oea-stability-" + SimpleDateFormat("yyyy-MM-dd-HHmm", Locale.US).format(Date(at)) + ".txt"
+
     /**
      * The report as readable text.
      *
@@ -55,6 +59,51 @@ internal object OeaFaultExport {
      * built first and never drops a field it could not read: an unknown value is
      * written as "unknown" rather than omitted, so a gap is visible instead of silent.
      */
+    /**
+     * The stability report: the recorded problems plus the session context that is
+     * deliberately *not* saved to disk.
+     *
+     * [session] is how many faults each subsystem contained this session and
+     * [engine] is the engine guard's own counts; both are live values that vanish
+     * when the process dies, which is exactly why a report taken while the app is
+     * running is worth more than the persisted log alone.
+     */
+    fun renderStability(
+        context: Context,
+        records: List<OeaFaultRecord>,
+        session: Map<String, Int>,
+        engine: Map<String, Int>,
+        safeMode: Boolean,
+        at: Long = System.currentTimeMillis(),
+    ): String {
+        val out = StringBuilder(render(context, records, at))
+        // Inserted before the records rather than after: whoever reads this wants to
+        // know whether the phone was in safe mode before they read a single fault.
+        val context1 = StringBuilder()
+        context1.appendLine()
+        context1.appendLine("Session")
+        context1.appendLine("-------")
+        context1.appendLine("Safe mode  : " + if (safeMode) "on (optional subsystems are off)" else "off")
+        val merged = LinkedHashMap<String, Int>()
+        engine.forEach { (k, v) -> merged[k] = v }
+        session.forEach { (k, v) -> merged[k] = (merged[k] ?: 0) + v }
+        if (merged.isEmpty()) {
+            context1.appendLine("Contained  : nothing this session")
+        } else {
+            context1.appendLine("Contained this session, by subsystem:")
+            merged.entries.sortedByDescending { it.value }.forEach { (name, count) ->
+                context1.appendLine("  " + name + "  x" + count)
+            }
+        }
+        val marker = "Records    : "
+        val at2 = out.indexOf(marker)
+        if (at2 >= 0) {
+            val end = out.indexOf('\n', at2)
+            if (end >= 0) return out.substring(0, end + 1) + context1 + out.substring(end + 1)
+        }
+        return out.toString() + context1
+    }
+
     fun render(context: Context, records: List<OeaFaultRecord>, at: Long = System.currentTimeMillis()): String {
         val out = StringBuilder(4096)
         out.appendLine("OEA diagnostics")
