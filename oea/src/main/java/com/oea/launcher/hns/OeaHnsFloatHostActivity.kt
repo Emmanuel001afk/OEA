@@ -25,7 +25,10 @@ class OeaHnsFloatHostActivity : Activity() {
         super.onCreate(savedInstanceState)
         OeaFaultShield.guard("hns:float-host:create") {
             instance = this
-            pending?.also { pending = null }?.let { it(this) }
+            val waiting = pending
+            pending = null
+            pendingFailure = null
+            waiting?.invoke(this)
         }
     }
 
@@ -37,8 +40,9 @@ class OeaHnsFloatHostActivity : Activity() {
     companion object {
         @Volatile private var instance: OeaHnsFloatHostActivity? = null
 
-        /** The one caller waiting for the host to come up. */
+        /** The one caller waiting for the host to come up, and how to say it could not. */
         @Volatile private var pending: ((Activity) -> Unit)? = null
+        @Volatile private var pendingFailure: (() -> Unit)? = null
 
         /** True when a host Activity is alive and usable right now. */
         fun alive(): Boolean = instance?.let { !it.isFinishing && !it.isDestroyed } == true
@@ -59,7 +63,11 @@ class OeaHnsFloatHostActivity : Activity() {
          * the same callback. The second call sees [instance] already set and runs
          * immediately.
          */
-        fun obtain(context: android.content.Context, then: (Activity) -> Unit) {
+        fun obtain(
+            context: android.content.Context,
+            then: (Activity) -> Unit,
+            onUnavailable: () -> Unit = {}
+        ) {
             instance?.let { activity ->
                 if (!activity.isFinishing && !activity.isDestroyed) {
                     then(activity)
@@ -70,13 +78,19 @@ class OeaHnsFloatHostActivity : Activity() {
             if (pending != null) {
                 // Someone is already bringing a host up; wait for the same one.
                 val previous = pending
+                val previousFailure = pendingFailure
                 pending = { activity ->
                     previous?.invoke(activity)
                     then(activity)
                 }
+                pendingFailure = {
+                    previousFailure?.invoke()
+                    onUnavailable()
+                }
                 return
             }
             pending = then
+            pendingFailure = onUnavailable
             runCatching {
                 context.startActivity(
                     android.content.Intent(context.applicationContext, OeaHnsFloatHostActivity::class.java)
@@ -88,7 +102,9 @@ class OeaHnsFloatHostActivity : Activity() {
                 )
             }.onFailure {
                 pending = null
+                pendingFailure = null
                 OeaFaultShield.note("hns.float-host", it)
+                onUnavailable()
             }
         }
     }

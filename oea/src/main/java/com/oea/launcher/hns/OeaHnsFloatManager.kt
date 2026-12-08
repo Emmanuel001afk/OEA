@@ -145,7 +145,20 @@ object OeaHnsFloatManager {
         if (record.sourcePackage == context.applicationContext.packageName &&
             !OeaHnsFloatHostActivity.alive()
         ) {
-            OeaHnsFloatHostActivity.obtain(context) { host -> openFloatingIn(host, record) }
+            // Bring a host Activity up, then mount into it. If Android refuses to
+            // start one, say so — a floating window that reports success and draws
+            // nothing is worse than a clear failure.
+            var refused: String? = null
+            OeaHnsFloatHostActivity.obtain(
+                context,
+                then = { host -> openFloatingIn(host, record) },
+                onUnavailable = {
+                    refused = "${record.displayLabel} could not be opened in a floating window. " +
+                        "Android would not let OEA start the window host."
+                }
+            )
+            // The callback runs synchronously when the launch is refused outright.
+            refused?.let { return FloatOutcome(false, it) }
             return FloatOutcome(true, "Opening ${record.displayLabel} in a floating window.")
         }
         return openFloatingIn(context, record)
