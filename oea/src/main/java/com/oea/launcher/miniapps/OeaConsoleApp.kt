@@ -492,24 +492,70 @@ object OeaConsoleApp {
                     (host as? OeaMiniAppActivity)?.refresh()
                 }
             }
-            kit.row(actions, R.drawable.oic_text_fields, "Export all as text", "Copy or share full log") {
-                val text = faults.joinToString("\n\n") { it.body() }
-                kit.sheet("Export diagnostics", null) { p2, _ ->
-                    kit.note(p2, text.take(8000) + if (text.length > 8000) "\n\n... truncated, full log is ${text.length} chars" else "")
-                    p2.addView(kit.buttonRow(
-                        kit.quietButton("Copy") {
-                            val cb = host.getSystemService(android.content.ClipboardManager::class.java)
-                            cb?.setPrimaryClip(android.content.ClipData.newPlainText("OEA diagnostics", text))
-                            android.widget.Toast.makeText(host, "Copied", android.widget.Toast.LENGTH_SHORT).show()
-                        },
-                        kit.primaryButton("Share") {
-                            try {
-                                host.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), "Share diagnostics"))
-                            } catch (_: Throwable) {}
-                        }
-                    ))
-                }
+            kit.row(
+                actions, R.drawable.oic_file_download, "Download the log",
+                "Saves a text file to Download/OEA — readable on a PC, keeps forever"
+            ) { downloadLog(host, faults) }
+            kit.row(
+                actions, R.drawable.oic_share_filled, "Share the log",
+                "Send the same file to another app or a computer"
+            ) { shareLog(host, faults) }
+            kit.row(
+                actions, R.drawable.oic_text_fields, "View as text",
+                "Read it here, or copy it into a message"
+            ) { viewLog(host, kit, faults) }
+        }
+    }
+
+    /** Writes the report into the user's Downloads folder through MediaStore. */
+    private fun downloadLog(host: Activity, faults: List<OeaFaultRecord>) {
+        val text = com.oea.launcher.fault.OeaFaultExport.render(host, faults)
+        val name = com.oea.launcher.fault.OeaFaultExport.fileName()
+        // Writing a few kilobytes is fast, but the report for a bad session can be
+        // hundreds, and this is the one screen that must not stutter.
+        Thread({
+            val where = com.oea.launcher.fault.OeaFaultExport.saveToDownloads(host.applicationContext, text, name)
+            host.runOnUiThread {
+                if (host.isDestroyed) return@runOnUiThread
+                android.widget.Toast.makeText(
+                    host,
+                    where?.let { "Saved to $it" }
+                        ?: "Android would not create the file. Try Share instead.",
+                    android.widget.Toast.LENGTH_LONG
+                ).show()
             }
+        }, "oea-log-export").apply { isDaemon = true }.start()
+    }
+
+    /** Hands the same report out as a file, with the read grant the receiver needs. */
+    private fun shareLog(host: Activity, faults: List<OeaFaultRecord>) {
+        val text = com.oea.launcher.fault.OeaFaultExport.render(host, faults)
+        val name = com.oea.launcher.fault.OeaFaultExport.fileName()
+        val uri = com.oea.launcher.fault.OeaFaultExport.shareableUri(host, text, name)
+        if (uri == null) {
+            android.widget.Toast.makeText(host, "Could not prepare the file to share.", android.widget.Toast.LENGTH_LONG).show()
+            return
+        }
+        val intent = com.oea.launcher.fault.OeaFaultExport.shareIntent(uri, name)
+        runCatching { host.startActivity(Intent.createChooser(intent, "Share diagnostics")) }
+            .onFailure {
+                android.widget.Toast.makeText(host, "No app is available to share with.", android.widget.Toast.LENGTH_LONG).show()
+            }
+    }
+
+    /** The report on screen, for reading or copying. */
+    private fun viewLog(host: Activity, kit: OeaKit, faults: List<OeaFaultRecord>) {
+        val text = com.oea.launcher.fault.OeaFaultExport.render(host, faults)
+        kit.sheet("Diagnostics report", "${faults.size} incidents · ${text.length} characters") { p2, _ ->
+            kit.note(p2, text)
+            p2.addView(kit.buttonRow(
+                kit.quietButton("Copy") {
+                    val cb = host.getSystemService(android.content.ClipboardManager::class.java)
+                    cb?.setPrimaryClip(android.content.ClipData.newPlainText("OEA diagnostics", text))
+                    android.widget.Toast.makeText(host, "Copied", android.widget.Toast.LENGTH_SHORT).show()
+                },
+                kit.primaryButton("Download") { downloadLog(host, faults) }
+            ))
         }
     }
 

@@ -127,6 +127,146 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!--
+            OEA's changeable app icon.
+
+            Each identity below is an <activity-alias> pointing at Home, carrying
+            its own drawable, and all of them ship disabled. The default identity
+            is Home's own entry and its own mipmap, so a fresh install shows one
+            OEA icon and OEA has a working icon even if every alias is somehow
+            disabled. Choosing a different identity enables exactly one alias and
+            switches the others off - see OeaAppIconVariants.
+
+            The icon itself has to be a resource: Android caches home-screen
+            icons and will not re-read a bitmap written at runtime, but it does
+            refresh when a component's enabled state changes. That is the whole
+            mechanism - see OeaAppIconVariants.
+        -->
+        <activity-alias
+            android:name=".OeaIconAliasMidnight"
+            android:targetActivity=".OeaLauncherActivity"
+            android:exported="true"
+            android:enabled="false"
+            android:label="@string/oea_icon_variant_midnight"
+            android:icon="@mipmap/ic_oea_launcher_midnight"
+            android:roundIcon="@mipmap/ic_oea_launcher_midnight">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".OeaIconAliasCyan"
+            android:targetActivity=".OeaLauncherActivity"
+            android:exported="true"
+            android:enabled="false"
+            android:label="@string/oea_icon_variant_cyan"
+            android:icon="@mipmap/ic_oea_launcher_cyan"
+            android:roundIcon="@mipmap/ic_oea_launcher_cyan">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".OeaIconAliasSunset"
+            android:targetActivity=".OeaLauncherActivity"
+            android:exported="true"
+            android:enabled="false"
+            android:label="@string/oea_icon_variant_sunset"
+            android:icon="@mipmap/ic_oea_launcher_sunset"
+            android:roundIcon="@mipmap/ic_oea_launcher_sunset">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".OeaIconAliasSunsetDrop"
+            android:targetActivity=".OeaLauncherActivity"
+            android:exported="true"
+            android:enabled="false"
+            android:label="@string/oea_icon_variant_sunset_drop"
+            android:icon="@mipmap/ic_oea_launcher_sunset_drop"
+            android:roundIcon="@mipmap/ic_oea_launcher_sunset_drop">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".OeaIconAliasForest"
+            android:targetActivity=".OeaLauncherActivity"
+            android:exported="true"
+            android:enabled="false"
+            android:label="@string/oea_icon_variant_forest"
+            android:icon="@mipmap/ic_oea_launcher_forest"
+            android:roundIcon="@mipmap/ic_oea_launcher_forest">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".OeaIconAliasEmber"
+            android:targetActivity=".OeaLauncherActivity"
+            android:exported="true"
+            android:enabled="false"
+            android:label="@string/oea_icon_variant_ember"
+            android:icon="@mipmap/ic_oea_launcher_ember"
+            android:roundIcon="@mipmap/ic_oea_launcher_ember">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".OeaIconAliasViolet"
+            android:targetActivity=".OeaLauncherActivity"
+            android:exported="true"
+            android:enabled="false"
+            android:label="@string/oea_icon_variant_violet"
+            android:icon="@mipmap/ic_oea_launcher_violet"
+            android:roundIcon="@mipmap/ic_oea_launcher_violet">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".OeaIconAliasPaper"
+            android:targetActivity=".OeaLauncherActivity"
+            android:exported="true"
+            android:enabled="false"
+            android:label="@string/oea_icon_variant_paper"
+            android:icon="@mipmap/ic_oea_launcher_paper"
+            android:roundIcon="@mipmap/ic_oea_launcher_paper">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".OeaIconAliasInk"
+            android:targetActivity=".OeaLauncherActivity"
+            android:exported="true"
+            android:enabled="false"
+            android:label="@string/oea_icon_variant_ink"
+            android:icon="@mipmap/ic_oea_launcher_ink"
+            android:roundIcon="@mipmap/ic_oea_launcher_ink">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
         <!-- OEA Settings: its own task, reachable from Home and as an app. -->
         <!--
             android:allowEmbedded on OEA's own launchable apps (every app in
@@ -1205,7 +1345,7 @@
         -->
         <receiver
             android:name="com.oea.launcher.security.ScanScheduleRestoreReceiver"
-            android:enabled="true"
+            android:enabled="false"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />

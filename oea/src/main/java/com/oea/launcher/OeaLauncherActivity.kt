@@ -85,6 +85,10 @@ class OeaLauncherActivity : Activity() {
             // itself with the system-bar insets and picks the bar icon colour.
             OeaInsets.edgeToEdge(window, lightBars = false)
             OeaRuntime.initialize(application)
+            // An app update or a device restore can reset component state, which
+            // silently puts the user's old icon back. Cheap to check, and the
+            // only moment OEA is guaranteed to be running.
+            runCatching { com.oea.launcher.icons.OeaAppIconVariants.repair(this) }
             val controller = OeaHomeController(this)
             home = controller
             setContentView(controller.createHomeSurface())

@@ -49,6 +49,7 @@ import com.oea.launcher.gameboost.OeaGameBoostActivity
 import com.oea.launcher.gameboost.OeaGameBoostStore
 import com.oea.launcher.multitask.OeaFloatingWindows
 import com.oea.launcher.icons.OeaIconController
+import com.oea.launcher.icons.OeaAppIconVariants
 import com.oea.launcher.model.OeaAppInfo
 import com.oea.launcher.model.OeaAppModel
 import com.oea.launcher.multitask.OeaMultitaskLauncher
@@ -811,6 +812,13 @@ open class OeaSystemToolsActivity : Activity() {
             }
         }
         kit.row(group, R.drawable.oic_auto_awesome, "External icon pack", iconPackLabel()) { iconPackDialog() }
+        kit.sectionTitle(box, "OEA's own icon")
+        group = kit.group(box)
+        kit.row(group, R.drawable.oic_grid_view, "OEA app icon",
+            "Currently ${OeaAppIconVariants.resolve(dataStore.appIconVariant()).label.lowercase()} • ten identities, each a form and a colour") {
+            appIconDialog()
+        }
+        kit.note(box, "This is OEA's own icon on your home screen and in your app drawer, not the shape OEA gives other apps. Android updates it in place; if a launcher is slow to notice, it redraws on the next restart.")
         kit.sectionTitle(box, "Surfaces & motion")
         group = kit.group(box)
         choiceRow(group, R.drawable.oic_layers, "Glass style", listOf(OeaDataStore.GLASS_CLASSIC to "Classic", OeaDataStore.GLASS_LIQUID to "Liquid glass"), dataStore.glassStyle()) {
@@ -920,6 +928,31 @@ open class OeaSystemToolsActivity : Activity() {
             dataStore.setIconPackPackage(packs.getOrNull(which - 1)?.packageName)
             OeaIconController.shared(this).invalidate()
             rerender()
+        }
+    }
+
+    /**
+     * Picks OEA's own home-screen identity.
+     *
+     * Written as a choose-sheet rather than a sub-page on purpose: the whole
+     * point is that the choice feels immediate, and the sheet can say what each
+     * identity is without asking the user to visit a second screen.
+     */
+    private fun appIconDialog() {
+        val variants = OeaAppIconVariants.ALL
+        val current = OeaAppIconVariants.resolve(dataStore.appIconVariant())
+        val labels = variants.map { "${it.label} — ${it.form}" }
+        val selected = variants.indexOfFirst { it.id == current.id }.coerceAtLeast(0)
+        kit.choose("OEA app icon", "Pick the form and colour OEA takes on your home screen.", labels, selected) { which ->
+            val wanted = variants.getOrNull(which) ?: return@choose
+            val applied = OeaAppIconVariants.apply(this, wanted.id)
+            rerender()
+            toast(
+                if (applied.id == wanted.id) "OEA now appears as ${applied.label}."
+                // Saying so beats pretending: on a device whose launcher has pinned
+                // OEA's tile, the icon may only change after that launcher refreshes.
+                else "That icon could not be applied here. OEA kept ${applied.label}."
+            )
         }
     }
 
