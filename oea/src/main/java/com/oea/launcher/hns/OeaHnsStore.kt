@@ -29,6 +29,23 @@ object OeaHnsStore {
     /** Virtual class prefix recognised by OeaAppModel, OeaIconController and OeaWorkspace. */
     const val VIRTUAL_CLASS_PREFIX = "com.oea.launcher.hns.CloneEntry."
 
+    /** The two areas of H&S. See [CloneRecord.section]. */
+    enum class Section {
+        /** Created by multitasking, because the user floated or split the app. */
+        POCKET,
+        /** Created deliberately, for a second account or a separate identity. */
+        GENERAL;
+
+        val key: String get() = name.lowercase()
+
+        companion object {
+            fun from(raw: String?): Section = when (raw?.lowercase()) {
+                "pocket" -> POCKET
+                else -> GENERAL
+            }
+        }
+    }
+
     data class CloneRecord(
         val id: String,
         val sourcePackage: String,
@@ -51,6 +68,19 @@ object OeaHnsStore {
         val secret: Boolean = false,
         /** Optional local APK file copied into H&S storage (for uninstalled/standalone APKs). */
         val importedApkPath: String = "",
+        /**
+         * Which area of H&S this clone lives in.
+         *
+         * [Section.POCKET] holds the clones multitasking made on its own — the ones
+         * that appeared because the user floated or split an app, not because they
+         * set out to clone it. [Section.GENERAL] is the unlimited shelf for clones
+         * the user asked for by name, one per account.
+         *
+         * The point of separating them is that the pocket fills up silently. Without
+         * a line between the two, an app the user floated once looks exactly like a
+         * second WhatsApp they deliberately set up.
+         */
+        val section: Section = Section.GENERAL,
         val createdAt: Long = System.currentTimeMillis(),
         val lastOpenedAt: Long = 0L
     ) {
@@ -121,6 +151,7 @@ object OeaHnsStore {
                     showInLauncher = o.optBoolean("showInLauncher", false),
                     secret = o.optBoolean("secret", false),
                     importedApkPath = o.optString("apkPath", ""),
+                    section = Section.from(o.optString("section", "general")),
                     createdAt = o.optLong("createdAt", 0L),
                     lastOpenedAt = o.optLong("lastOpenedAt", 0L)
                 )
@@ -161,7 +192,8 @@ object OeaHnsStore {
         packageName: String,
         className: String,
         label: String,
-        showInLauncher: Boolean = false
+        showInLauncher: Boolean = false,
+        section: Section = Section.POCKET
     ): CloneRecord {
         findForApp(context, packageName, className)?.let { return it }
         return createClone(
@@ -169,7 +201,8 @@ object OeaHnsStore {
             packageName = packageName,
             className = className,
             label = label,
-            showInLauncher = showInLauncher
+            showInLauncher = showInLauncher,
+            section = section
         )
     }
 
@@ -183,7 +216,8 @@ object OeaHnsStore {
         customLabel: String = "",
         showInLauncher: Boolean = false,
         secret: Boolean = false,
-        importedApkPath: String = ""
+        importedApkPath: String = "",
+        section: Section = Section.GENERAL
     ): CloneRecord {
         val current = list(context).toMutableList()
         val existingCount = current.count { it.sourcePackage == packageName }
@@ -202,6 +236,7 @@ object OeaHnsStore {
             showInLauncher = if (secret) false else showInLauncher,
             secret = secret,
             importedApkPath = importedApkPath,
+            section = section,
             createdAt = System.currentTimeMillis()
         )
         cloneDataRoot(context, record.id)
@@ -261,6 +296,7 @@ object OeaHnsStore {
         val arr = JSONArray()
         records.forEach { r ->
             arr.put(JSONObject().apply {
+                put("section", r.section.key)
                 put("id", r.id)
                 put("pkg", r.sourcePackage)
                 put("cls", r.sourceClass)

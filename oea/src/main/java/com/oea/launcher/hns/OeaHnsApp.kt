@@ -319,15 +319,17 @@ object OeaHnsApp {
         onReload: () -> Unit
     ) {
         val visibleClones = OeaHnsStore.list(host).filterNot { it.secret }
+        val pocket = visibleClones.filter { it.section == OeaHnsStore.Section.POCKET }
+        val general = visibleClones.filter { it.section == OeaHnsStore.Section.GENERAL }
         val homeShown = visibleClones.count { it.showInLauncher }
 
         kit.banner(
             body,
             R.drawable.oic_layers,
             "Isolated Apps Inside OEA",
-            "Cloned apps run directly inside OEA's own runtime — so they can stay private inside H&S, " +
-                "show as a second dual-app on OEA Home, and open in OEA Floating Windows or OEA Split Screen " +
-                "even when your phone blocks Android multitasking.",
+            "Each clone is a real installed app with its own package, process and Linux identity. " +
+                "It can stay private inside H&S, appear as a second dual-app on OEA Home, and open in " +
+                "OEA Floating Windows or OEA Split Screen.",
             OeaKit.Tone.INFO
         )
 
@@ -345,36 +347,81 @@ object OeaHnsApp {
         )
         body.addView(btnRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = kit.dp(10) })
 
-        kit.sectionTitle(
-            body,
-            if (visibleClones.isEmpty()) "Your Cloned Apps"
-            else "Your Cloned Apps (${visibleClones.size} · $homeShown on Home)"
-        )
-
         if (visibleClones.isEmpty()) {
             kit.note(
                 body,
-                "No cloned apps yet. Tap \"+ Clone App\" to clone any installed phone app (including " +
-                    "WhatsApp Companion, Google / YouTube / Gmail multi-account, Instagram, Telegram, or " +
-                    "OEA tools), or import a standalone .apk file."
+                "No cloned apps yet. Tap \"+ Clone App\" to clone any installed phone app — WhatsApp " +
+                    "Companion, a second Google or Instagram account, Telegram, or an OEA tool — or " +
+                    "import a standalone .apk file."
+            )
+            return
+        }
+
+        // Two areas, and the difference is who asked for the clone.
+        if (pocket.isNotEmpty()) {
+            kit.sectionTitle(
+                body,
+                "Pocket (${pocket.size}) · made by multitasking"
+            )
+            kit.note(
+                body,
+                "These appeared because you floated or split the app. They stay until you remove them."
+            )
+            val pocketGroup = kit.group(body)
+            pocket.forEach { clone -> pocketGroup.addView(cloneRow(host, kit, clone, onToast, onReload)) }
+        }
+
+        kit.sectionTitle(
+            body,
+            if (general.isEmpty()) "Clones" else "Clones (${general.size} · $homeShown on Home)"
+        )
+        if (general.isEmpty()) {
+            kit.note(
+                body,
+                "Nothing here yet. This is the unlimited shelf: clone the same app again for a second " +
+                    "account, and it gets its own name and its own data."
             )
             return
         }
 
         val group = kit.group(body)
-        visibleClones.forEach { clone ->
+        general.forEach { clone ->
             val modeBadge = when {
                 clone.showInLauncher -> "Visible on OEA Home"
                 else -> "Hidden inside H&S"
             }
             val engineLabel = if (clone.installed) "Real installed app" else "Not installed yet"
-            val row = buildCloneRow(
-                host = host,
-                kit = kit,
-                clone = clone,
-                subtitle = "$modeBadge · $engineLabel",
-                onPrimaryTap = { OeaHnsHostActivity.open(host, clone.id) },
-                onFloatTap = {
+            group.addView(cloneRow(host, kit, clone, onToast, onReload))
+        }
+        val unusedWorker = worker
+        unusedWorker.hashCode()
+    }
+
+    /** One clone row: open it, float it, or change what it is. */
+    private fun cloneRow(
+        host: Activity,
+        kit: OeaAppKit,
+        clone: OeaHnsStore.CloneRecord,
+        onToast: (String) -> Unit,
+        onReload: () -> Unit
+    ): View {
+        val modeBadge = when {
+            clone.secret -> "Hidden in the Secret Vault"
+            clone.showInLauncher -> "Visible on OEA Home"
+            else -> "Hidden inside H&S"
+        }
+        val engineLabel = if (clone.installed) "Real installed app" else "Not installed yet"
+        return buildCloneRow(
+            host = host,
+            kit = kit,
+            clone = clone,
+            subtitle = "$modeBadge · $engineLabel",
+            onPrimaryTap = { OeaHnsHostActivity.open(host, clone.id) },
+            onFloatTap = {
+                if (!clone.installed) {
+                    OeaHnsCloneInstall.request(host, clone)
+                    onToast("${clone.displayLabel} is being cloned. Android will ask you to confirm.")
+                } else {
                     val out = OeaHnsFloatManager.openFloating(host, clone)
                     if (out.needsOverlayPermission) {
                         kit.confirm(
@@ -385,15 +432,12 @@ object OeaHnsApp {
                     } else {
                         onToast(out.message)
                     }
-                },
-                onMoreTap = {
-                    showCloneOptionsSheet(host, kit, clone, onToast, onReload)
                 }
-            )
-            group.addView(row)
-        }
-        val unusedWorker = worker
-        unusedWorker.hashCode()
+            },
+            onMoreTap = {
+                showCloneOptionsSheet(host, kit, clone, onToast, onReload)
+            }
+        )
     }
 
     // =========================================================================
@@ -784,15 +828,35 @@ object OeaHnsApp {
                 else onToast(res.message)
             }
             if (!clone.secret) {
-                kit.switchRow(
+                // Where the clone lives is the user's call, and both answers are
+                // legitimate: a Home icon behaves like any other app, while
+                // H&S-only keeps it out of the drawer entirely.
+                kit.row(
                     g,
                     R.drawable.oic_home,
-                    "Show dual-app icon on OEA Home",
-                    "Turn OFF to keep hidden inside H&S; turn ON to show in OEA Drawer & Home",
-                    clone.showInLauncher
-                ) { checked ->
-                    OeaHnsStore.update(host, clone.copy(showInLauncher = checked))
-                    onReload()
+                    "Where this clone appears",
+                    if (clone.showInLauncher) "On OEA Home, like any other app"
+                    else "Only inside H&S"
+                ) {
+                    dialog.dismiss()
+                    kit.choose(
+                        "Where should ${clone.displayLabel} appear?",
+                        "Both are fine. A Home icon behaves like any other app; H&S-only keeps it out of the drawer.",
+                        options = listOf("On OEA Home", "Only inside H&S"),
+                        selected = if (clone.showInLauncher) 0 else 1,
+                        descriptions = listOf(
+                            "An icon in the OEA drawer and on Home, like a second installation of the app.",
+                            "Reachable only from H&S. Nothing about it shows on Home."
+                        )
+                    ) { choice ->
+                        val onHome = choice == 0
+                        OeaHnsStore.update(host, clone.copy(showInLauncher = onHome))
+                        onToast(
+                            if (onHome) "${clone.displayLabel} now has an icon on OEA Home."
+                            else "${clone.displayLabel} is only reachable from H&S."
+                        )
+                        onReload()
+                    }
                 }
             }
             kit.switchRow(
@@ -1183,6 +1247,61 @@ object OeaHnsApp {
         }
     }
 
+    /** The app name Android would use for this file, or a plain description. */
+    private fun viewerName(host: Activity, item: OeaVault.Item): String {
+        val ext = item.name.substringAfterLast('.', "").lowercase(Locale.US)
+        if (ext == "pdf") return "your PDF viewer"
+        if (ext in setOf("doc", "docx", "odt", "rtf")) return "your document editor"
+        if (ext in setOf("xls", "xlsx", "csv")) return "your spreadsheet app"
+        if (ext in setOf("zip", "rar", "7z")) return "your archive app"
+        return "the app that handles ${item.mime.ifBlank { "this kind of file" }}"
+    }
+
+    /**
+     * Decrypts [item] into private cache and hands it to another app.
+     *
+     * The copy is registered with the caller's cleanup hook, so it is wiped when
+     * the vault screen goes away rather than staying decrypted on disk.
+     */
+    private fun openVaultItemExternally(
+        host: Activity,
+        worker: java.util.concurrent.ExecutorService,
+        item: OeaVault.Item,
+        pin: String,
+        onTempMediaCreated: (File?, MediaPlayer?) -> Unit,
+        onToast: (String) -> Unit
+    ) {
+        worker.execute {
+            val blob = File(File(host.applicationContext.filesDir, "vault"), item.blob)
+            val bytes = OeaVault.decryptBytes(host.applicationContext, blob, pin)
+            host.runOnUiThread {
+                if (host.isDestroyed) return@runOnUiThread
+                if (bytes == null) {
+                    onToast("Could not decrypt ${item.name} with the current PIN.")
+                    return@runOnUiThread
+                }
+                val ext = item.name.substringAfterLast('.', "bin")
+                val tmp = File(host.cacheDir, "hns_open_${System.currentTimeMillis()}.$ext")
+                runCatching { tmp.writeBytes(bytes) }.onFailure {
+                    onToast("Could not write a private copy of ${item.name}.")
+                    return@runOnUiThread
+                }
+                onTempMediaCreated(tmp, null)
+                val uri = androidx.core.content.FileProvider.getUriForFile(
+                    host, "${host.packageName}.fileprovider", tmp
+                )
+                val open = android.content.Intent(android.content.Intent.ACTION_VIEW)
+                    .setDataAndType(uri, item.mime.ifBlank { "application/octet-stream" })
+                    .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                val resolved = runCatching { host.startActivity(open) }
+                if (resolved.isFailure) {
+                    onToast("No app on this phone can open ${item.name}. Restore it to open it elsewhere.")
+                }
+            }
+        }
+    }
+
     private fun showVaultItemSheet(
         host: Activity,
         kit: OeaAppKit,
@@ -1199,6 +1318,19 @@ object OeaHnsApp {
             kit.row(g, R.drawable.oic_open_in_full, "Open / Preview inside H&S", "Decrypted in memory or private cache only") {
                 dialog.dismiss()
                 previewVaultItemInline(host, kit, body, worker, item, pin, onTempMediaCreated, onToast, onReload)
+            }
+            // A vault that can only hide things is a trap. This opens the item in
+            // whatever app the phone already uses for it — the real app, decrypted
+            // into private cache and handed over as a content URI, never a file://
+            // path another process could read.
+            kit.row(
+                g,
+                R.drawable.oic_open_in_new,
+                "Open with an app",
+                "Decrypts a private copy and opens it in ${viewerName(host, item)}"
+            ) {
+                dialog.dismiss()
+                openVaultItemExternally(host, worker, item, pin, onTempMediaCreated, onToast)
             }
             kit.row(g, R.drawable.oic_file_download, "Restore back to phone", "Decrypts to Pictures, Movies, Music, or Downloads") {
                 dialog.dismiss()
@@ -1307,8 +1439,58 @@ object OeaHnsApp {
                         )
                     }
                     else -> {
+                        val ext = item.name.substringAfterLast('.', "").lowercase(Locale.US)
+                        if (ext == "pdf") {
+                            // PDFs get their own reader rather than "restore it to
+                            // open it elsewhere": the text is extracted here, page by
+                            // page, and stays inside the vault.
+                            val doc = com.oea.launcher.miniapps.OeaPdf.readBytes(bytes)
+                            if (doc.isPdf && doc.pageCount > 0) {
+                                kit.banner(
+                                    body, R.drawable.oic_folder, item.name,
+                                    "${doc.pageCount} page${if (doc.pageCount == 1) "" else "s"} · read inside the vault",
+                                    OeaKit.Tone.INFO
+                                )
+                                val pages = LinearLayout(host).apply {
+                                    orientation = LinearLayout.VERTICAL
+                                }
+                                doc.pages.forEach { page ->
+                                    val card = LinearLayout(host).apply {
+                                        orientation = LinearLayout.VERTICAL
+                                        background = kit.rounded(kit.palette.card, 14, kit.palette.stroke, 1)
+                                        setPadding(kit.dp(14), kit.dp(12), kit.dp(14), kit.dp(14))
+                                    }
+                                    card.addView(
+                                        kit.text("Page ${page.number}", 11f, kit.palette.textSecondary).apply {
+                                            setPadding(0, 0, 0, kit.dp(6))
+                                        }
+                                    )
+                                    card.addView(
+                                        TextView(host).apply {
+                                            text = page.text.ifBlank { "(this page has no extractable text)" }
+                                            textSize = 12.5f
+                                            setTextColor(kit.palette.text)
+                                            setTextIsSelectable(true)
+                                            setLineSpacing(0f, 1.2f)
+                                        }
+                                    )
+                                    pages.addView(
+                                        card,
+                                        LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = kit.dp(10) }
+                                    )
+                                }
+                                body.addView(pages)
+                            } else {
+                                kit.banner(
+                                    body, R.drawable.oic_folder, item.name,
+                                    "This PDF's text could not be read here, but it is intact. Use \"Open with an app\" in the item menu.",
+                                    OeaKit.Tone.WARNING
+                                )
+                            }
+                            return@runOnUiThread
+                        }
                         val isReadableText = item.mime.startsWith("text/") ||
-                            item.name.substringAfterLast('.', "").lowercase(Locale.US) in setOf("txt", "md", "json", "csv", "xml", "log", "html")
+                            ext in setOf("txt", "md", "json", "csv", "xml", "log", "html")
                         if (isReadableText) {
                             val snippet = bytes.toString(Charsets.UTF_8).take(24_000)
                             val card = LinearLayout(host).apply {
