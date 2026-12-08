@@ -367,11 +367,7 @@ object OeaHnsApp {
                 clone.showInLauncher -> "Visible on OEA Home"
                 else -> "Hidden inside H&S"
             }
-            val engineLabel = when (clone.engineMode) {
-                OeaHnsStore.EngineMode.AUTO -> "Smart Engine"
-                OeaHnsStore.EngineMode.APK_SANDBOX -> "APK Sandbox"
-                OeaHnsStore.EngineMode.CLOUD_SESSION -> "Cloud / Companion"
-            }
+            val engineLabel = if (clone.installed) "Real installed app" else "Not installed yet"
             val row = buildCloneRow(
                 host = host,
                 kit = kit,
@@ -826,17 +822,15 @@ object OeaHnsApp {
                     null
                 }
             }
-            kit.row(g, R.drawable.oic_tune, "Runtime Engine (${clone.engineMode.name})", "Switch between Smart, APK Sandbox, and Cloud/Companion") {
-                dialog.dismiss()
-                val modes = OeaHnsStore.EngineMode.entries
-                kit.choose(
-                    "Runtime Engine",
-                    "AUTO uses Google-Sign-In / WhatsApp Companion engine for cloud apps and APK Sandbox for standalone APKs.",
-                    listOf("AUTO (Recommended)", "APK_SANDBOX (Direct DEX/APK)", "CLOUD_SESSION (OAuth & Companion)"),
-                    modes.indexOf(clone.engineMode)
-                ) { idx ->
-                    OeaHnsStore.update(host, clone.copy(engineMode = modes[idx]))
-                    onReload()
+            if (!clone.installed) {
+                kit.row(
+                    g,
+                    R.drawable.oic_check_circle_fill,
+                    "Install ${clone.displayLabel}",
+                    "Patch, sign and install the real clone so OEA can float and split it"
+                ) {
+                    dialog.dismiss()
+                    OeaHnsCloneInstall.request(host, clone)
                 }
             }
             kit.row(g, R.drawable.oic_add, "Create another clone of ${clone.label}", "Run a 2nd or 3rd separate account") {
@@ -930,8 +924,7 @@ object OeaHnsApp {
                         }
                         val grp = kit.group(listBox)
                         matches.forEach { app ->
-                            val preset = OeaHnsStore.presetFor(app.packageName, app.label)
-                            val sub = preset?.accountHint ?: app.packageName
+                            val sub = app.packageName
                             kit.row(grp, R.drawable.oic_apps, app.label, sub) {
                                 dialog.dismiss()
                                 val created = OeaHnsStore.createClone(
@@ -1023,7 +1016,6 @@ object OeaHnsApp {
                     packageName = pkg,
                     className = "",
                     label = label,
-                    engineMode = OeaHnsStore.EngineMode.AUTO,
                     secret = secret,
                     importedApkPath = dest.absolutePath
                 )

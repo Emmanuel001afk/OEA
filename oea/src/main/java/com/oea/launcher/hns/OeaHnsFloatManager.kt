@@ -164,10 +164,8 @@ object OeaHnsFloatManager {
             baseContext = overlayCtx,
             record = record,
             hostActivity = null,
-            fileChooserHook = null,
-            onTitleChanged = {
-                // Keep clean app label in title bar
-            }
+            hostActivity = null,
+            onInstallRequested = { clone -> OeaHnsCloneInstall.request(overlayCtx, clone) }
         )
 
         val windowRoot = object : FrameLayout(overlayCtx) {
@@ -250,23 +248,8 @@ object OeaHnsFloatManager {
             },
             LinearLayout.LayoutParams(dp(28), dp(28)).apply { marginEnd = dp(4) }
         )
-        // Reload / Desktop toggle on long-press
-        val refreshBtn = smallHeaderBtn(R.drawable.oic_refresh, "Reload (hold for Desktop/Companion mode)") {
-            controller.reload()
-        }.apply {
-            setOnLongClickListener {
-                val nowDesktop = controller.toggleDesktopMode()
-                if (nowDesktop != null) {
-                    android.widget.Toast.makeText(
-                        overlayCtx,
-                        if (nowDesktop) "Desktop / Companion mode ON" else "Mobile mode ON",
-                        android.widget.Toast.LENGTH_SHORT
-                    ).show()
-                }
-                true
-            }
-        }
-        titleBar.addView(refreshBtn, LinearLayout.LayoutParams(dp(28), dp(28)).apply { marginEnd = dp(4) })
+        // There is no reload button. A clone is a real app, not a page: reloading
+        // is a browser concept, and the button used to sit next to a URL bar.
 
         // Expand full-screen in H&S Host
         titleBar.addView(

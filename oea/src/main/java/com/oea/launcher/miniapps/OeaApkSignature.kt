@@ -66,12 +66,13 @@ internal object OeaApkSignature {
 
     /** Signature algorithm ids, which decide the hash and the key type. */
     private enum class Scheme(val id: Long, val hash: String, val keyAlgorithm: String, val pss: Boolean = false) {
-        RSA_SHA256(0x0101L, "SHA-256", "RSA"),
-        RSA_SHA512(0x0102L, "SHA-512", "RSA"),
-        EC_SHA256(0x0103L, "SHA-256", "EC"),
-        EC_SHA512(0x0104L, "SHA-512", "EC"),
-        DSA_SHA256(0x0201L, "SHA-256", "DSA"),
-        RSA_PSS_SHA256(0x0301L, "SHA-256", "RSA", pss = true);
+        RSA_PSS_SHA256(0x0101L, "SHA-256", "RSA", pss = true),
+        RSA_PSS_SHA512(0x0102L, "SHA-512", "RSA", pss = true),
+        RSA_SHA256(0x0103L, "SHA-256", "RSA"),
+        RSA_SHA512(0x0104L, "SHA-512", "RSA"),
+        EC_SHA256(0x0201L, "SHA-256", "EC"),
+        EC_SHA512(0x0202L, "SHA-512", "EC"),
+        DSA_SHA256(0x0301L, "SHA-256", "DSA");
 
         companion object {
             fun of(id: Long): Scheme? = entries.firstOrNull { it.id == id }
@@ -243,9 +244,14 @@ internal object OeaApkSignature {
         eocd: Int,
         algorithm: String
     ): ByteArray? = runCatching {
-        val digest = MessageDigest.getInstance(algorithm)
-        digest.update(bytes, 0, blockStart)
-        digest.update(bytes, cdOffset, eocd - cdOffset)
+        // Each section is hashed in 1 MiB chunks, each chunk prefixed with 0xa5,
+        // and the chunk digests are then hashed behind a 0x5a prefix and a count.
+        // Hashing the sections whole is simpler and wrong: the digest would not
+        // match the one Android computes, so a correctly signed APK would be
+        // reported as tampered with.
+        val out = java.io.ByteArrayOutputStream()
+        out.write(sectionDigest(bytes, 0, blockStart, algorithm))
+        out.write(sectionDigest(bytes, cdOffset, eocd, algorithm))
         // The end record, with the patched offset. It is copied because the file's
         // own bytes must not be modified.
         val tail = bytes.copyOfRange(eocd, bytes.size)
@@ -256,9 +262,34 @@ internal object OeaApkSignature {
             tail[18] = ((patched shr 16) and 0xFF).toByte()
             tail[19] = ((patched shr 24) and 0xFF).toByte()
         }
-        digest.update(tail)
-        digest.digest()
+        out.write(sectionDigest(tail, 0, tail.size, algorithm))
+        out.toByteArray()
     }.getOrNull()
+
+    private const val CHUNK_SIZE = 1024 * 1024
+    private const val CHUNK_PREFIX = 0xA5
+    private const val DIGEST_PREFIX = 0x5A
+
+    private fun sectionDigest(bytes: ByteArray, from: Int, to: Int, algorithm: String): ByteArray {
+        val chunks = ArrayList<ByteArray>()
+        var at = from
+        while (at < to) {
+            val end = minOf(at + CHUNK_SIZE, to)
+            val md = MessageDigest.getInstance(algorithm)
+            md.update(CHUNK_PREFIX.toByte())
+            md.update(bytes, at, end - at)
+            chunks += md.digest()
+            at = end
+        }
+        val md = MessageDigest.getInstance(algorithm)
+        md.update(DIGEST_PREFIX.toByte())
+        md.update((chunks.size and 0xFF).toByte())
+        md.update(((chunks.size shr 8) and 0xFF).toByte())
+        md.update(((chunks.size shr 16) and 0xFF).toByte())
+        md.update(((chunks.size shr 24) and 0xFF).toByte())
+        for (chunk in chunks) md.update(chunk)
+        return md.digest()
+    }
 
     /** SHA-256 of the certificate itself, which is how two builds are compared. */
     private fun fingerprint(certificate: ByteArray): String = runCatching {

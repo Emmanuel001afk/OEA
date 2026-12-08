@@ -743,6 +743,18 @@
             android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
             android:allowEmbedded="true" />
+        <!-- Clones a real APK and installs it. A transparent progress screen: the
+             work is patching and signing, then Android's own install prompt. -->
+        <activity
+            android:name="com.oea.launcher.hns.OeaHnsCloneInstallActivity"
+            android:exported="false"
+            android:label="Install H&amp;S Clone"
+            android:icon="@drawable/ic_oea_hns"
+            android:roundIcon="@drawable/ic_oea_hns"
+            android:taskAffinity="com.oea.launcher.hns.install"
+            android:theme="@style/OeaPanelTheme"
+            android:windowSoftInputMode="adjustResize"
+            android:allowEmbedded="true" />
         <activity
             android:name="com.oea.launcher.hns.OeaHnsSplitActivity"
             android:exported="false"

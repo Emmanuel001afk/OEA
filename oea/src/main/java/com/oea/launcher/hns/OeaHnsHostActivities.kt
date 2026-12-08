@@ -35,7 +35,6 @@ import com.oea.launcher.ui.OeaTheme
 class OeaHnsHostActivity : Activity() {
 
     private var controller: OeaHnsRuntime.SessionController? = null
-    private var pendingFileCallback: ((Array<Uri>?) -> Unit)? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -85,14 +84,7 @@ class OeaHnsHostActivity : Activity() {
             baseContext = this,
             record = record,
             hostActivity = this,
-            fileChooserHook = { chooserIntent, cb ->
-                pendingFileCallback?.invoke(null)
-                pendingFileCallback = cb
-                runCatching {
-                    startActivityForResult(chooserIntent, REQ_FILE_CHOOSER)
-                    true
-                }.getOrDefault(false)
-            }
+            onInstallRequested = { clone -> OeaHnsCloneInstall.request(this, clone) }
         )
         controller = mounted
 
@@ -128,14 +120,6 @@ class OeaHnsHostActivity : Activity() {
             LinearLayout.LayoutParams(0, -2, 1f)
         )
 
-        // Reload
-        bar.addView(
-            kit.circleIconButton(R.drawable.oic_refresh, "Reload", palette.cardHigh, palette.text) {
-                mounted.reload()
-            },
-            LinearLayout.LayoutParams(kit.dp(36), kit.dp(36)).apply { marginEnd = kit.dp(6) }
-        )
-
         // Pop out into OEA Floating Window
         bar.addView(
             kit.circleIconButton(R.drawable.oic_select_window, "Float over other apps", palette.cardHigh, palette.text) {
@@ -155,32 +139,21 @@ class OeaHnsHostActivity : Activity() {
             LinearLayout.LayoutParams(kit.dp(36), kit.dp(36)).apply { marginEnd = kit.dp(6) }
         )
 
-        // More options (Desktop/Companion toggle, Engine switch, Close)
+        // More options (install clone, close)
         bar.addView(
             kit.circleIconButton(R.drawable.oic_more_vert, "Clone options", palette.cardHigh, palette.text) {
-                kit.sheet(record.displayLabel, "H&S Workspace Instance") { panel, dialog ->
+                kit.sheet(record.displayLabel, "H&S Clone") { panel, dialog ->
                     val g = kit.group(panel)
                     val latest = OeaHnsStore.byId(this, record.id) ?: record
-                    kit.switchRow(
-                        g,
-                        R.drawable.oic_phone_android,
-                        "Desktop / Companion mode",
-                        "Required for WhatsApp Link-a-Device and desktop layouts",
-                        latest.desktopMode
-                    ) {
-                        mounted.toggleDesktopMode()
-                        dialog.dismiss()
-                    }
-                    kit.row(g, R.drawable.oic_tune, "Switch runtime engine", "Current: ${latest.engineMode.name}") {
-                        dialog.dismiss()
-                        val modes = OeaHnsStore.EngineMode.entries
-                        kit.choose(
-                            "Runtime Engine",
-                            "AUTO uses Cloud/Companion for Google Sign-In & WhatsApp, and APK Sandbox for standalone APKs.",
-                            modes.map { it.name },
-                            modes.indexOf(latest.engineMode)
-                        ) { idx ->
-                            mounted.switchEngine(modes[idx])
+                    if (!latest.installed) {
+                        kit.row(
+                            g,
+                            R.drawable.oic_check_circle_fill,
+                            "Install ${latest.displayLabel}",
+                            "Patches, signs and installs the real clone so OEA can float it"
+                        ) {
+                            dialog.dismiss()
+                            OeaHnsCloneInstall.request(this, latest)
                         }
                     }
                     kit.row(g, R.drawable.oic_close, "Close ${record.displayLabel}", "Exit back to Home") {
@@ -208,17 +181,6 @@ class OeaHnsHostActivity : Activity() {
         super.onBackPressed()
     }
 
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        if (requestCode == REQ_FILE_CHOOSER) {
-            val cb = pendingFileCallback
-            pendingFileCallback = null
-            val uris = WebChromeClientFileResult.extract(resultCode, data)
-            cb?.invoke(uris)
-            return
-        }
-        super.onActivityResult(requestCode, resultCode, data)
-    }
-
     override fun onDestroy() {
         controller?.destroy()
         controller = null
@@ -227,7 +189,6 @@ class OeaHnsHostActivity : Activity() {
 
     companion object {
         const val EXTRA_CLONE_ID = "clone_id"
-        private const val REQ_FILE_CHOOSER = 0x4851
 
         fun intent(context: Context, cloneId: String): Intent =
             Intent(context, OeaHnsHostActivity::class.java)
@@ -253,7 +214,6 @@ class OeaHnsSplitActivity : Activity() {
 
     private var topController: OeaHnsRuntime.SessionController? = null
     private var bottomController: OeaHnsRuntime.SessionController? = null
-    private var pendingFileCallback: ((Array<Uri>?) -> Unit)? = null
     private var splitRatio: Float = 0.50f
     private var topId: String = ""
     private var bottomId: String = ""
@@ -311,13 +271,13 @@ class OeaHnsSplitActivity : Activity() {
             baseContext = this,
             record = topRec,
             hostActivity = this,
-            fileChooserHook = ::launchFileChooser
+            onInstallRequested = { clone -> OeaHnsCloneInstall.request(this, clone) }
         )
         val c2 = OeaHnsRuntime.mount(
             baseContext = this,
             record = botRec,
             hostActivity = this,
-            fileChooserHook = ::launchFileChooser
+            onInstallRequested = { clone -> OeaHnsCloneInstall.request(this, clone) }
         )
         topController = c1
         bottomController = c2
@@ -448,12 +408,6 @@ class OeaHnsSplitActivity : Activity() {
             LinearLayout.LayoutParams(kit.dp(28), kit.dp(28)).apply { marginEnd = kit.dp(4) }
         )
         strip.addView(
-            kit.circleIconButton(R.drawable.oic_refresh, "Reload ${record.displayLabel}", palette.cardHigh, palette.text) {
-                ctrl.reload()
-            },
-            LinearLayout.LayoutParams(kit.dp(28), kit.dp(28)).apply { marginEnd = kit.dp(4) }
-        )
-        strip.addView(
             kit.circleIconButton(R.drawable.oic_select_window, "Pop ${record.displayLabel} into floating window", palette.cardHigh, palette.text) {
                 val out = OeaHnsFloatManager.openFloating(this, record)
                 if (out.needsOverlayPermission) {
@@ -476,24 +430,6 @@ class OeaHnsSplitActivity : Activity() {
         return box
     }
 
-    private fun launchFileChooser(intent: Intent, cb: (Array<Uri>?) -> Unit): Boolean {
-        pendingFileCallback?.invoke(null)
-        pendingFileCallback = cb
-        return runCatching {
-            startActivityForResult(intent, REQ_SPLIT_FILE)
-            true
-        }.getOrDefault(false)
-    }
-
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        if (requestCode == REQ_SPLIT_FILE) {
-            val cb = pendingFileCallback
-            pendingFileCallback = null
-            cb?.invoke(WebChromeClientFileResult.extract(resultCode, data))
-            return
-        }
-        super.onActivityResult(requestCode, resultCode, data)
-    }
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putString(STATE_TOP, topId)
@@ -524,7 +460,6 @@ class OeaHnsSplitActivity : Activity() {
         private const val STATE_TOP = "state_top"
         private const val STATE_BOTTOM = "state_bottom"
         private const val STATE_RATIO = "state_ratio"
-        private const val REQ_SPLIT_FILE = 0x4852
 
         fun open(context: Context, firstCloneId: String, secondCloneId: String) {
             val intent = Intent(context, OeaHnsSplitActivity::class.java)
@@ -533,14 +468,5 @@ class OeaHnsSplitActivity : Activity() {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             runCatching { context.startActivity(intent) }
         }
-    }
-}
-
-private object WebChromeClientFileResult {
-    fun extract(resultCode: Int, data: Intent?): Array<Uri>? {
-        if (resultCode != Activity.RESULT_OK || data == null) return null
-        data.data?.let { return arrayOf(it) }
-        val clip = data.clipData ?: return null
-        return Array(clip.itemCount) { idx -> clip.getItemAt(idx).uri }
     }
 }
