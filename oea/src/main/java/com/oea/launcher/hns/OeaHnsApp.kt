@@ -390,7 +390,13 @@ object OeaHnsApp {
                 clone.showInLauncher -> "Visible on OEA Home"
                 else -> "Hidden inside H&S"
             }
-            val engineLabel = if (clone.installed) "Real installed app" else "Not installed yet"
+            val engineLabel = when {
+            // OEA's own apps are drawable the moment OEA is; there is nothing to
+            // install, and saying otherwise sent people to install what was there.
+            clone.ownApp -> "OEA app"
+            clone.installed -> "Real installed app"
+            else -> "Not installed yet"
+        }
             group.addView(cloneRow(host, kit, clone, onToast, onReload))
         }
         val unusedWorker = worker
@@ -410,7 +416,13 @@ object OeaHnsApp {
             clone.showInLauncher -> "Visible on OEA Home"
             else -> "Hidden inside H&S"
         }
-        val engineLabel = if (clone.installed) "Real installed app" else "Not installed yet"
+        val engineLabel = when {
+            // OEA's own apps are drawable the moment OEA is; there is nothing to
+            // install, and saying otherwise sent people to install what was there.
+            clone.ownApp -> "OEA app"
+            clone.installed -> "Real installed app"
+            else -> "Not installed yet"
+        }
         return buildCloneRow(
             host = host,
             kit = kit,

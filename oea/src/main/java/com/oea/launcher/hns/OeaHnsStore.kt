@@ -81,6 +81,15 @@ object OeaHnsStore {
          * second WhatsApp they deliberately set up.
          */
         val section: Section = Section.GENERAL,
+        /**
+         * True for OEA's own mini-apps.
+         *
+         * They need no install: their Views are OEA's, so they are drawable the
+         * moment OEA is. Without this flag they were listed in H&S as "not installed
+         * yet" — true of the record, meaningless of the app, and it sent the user to
+         * install something that was already there.
+         */
+        val ownApp: Boolean = false,
         val createdAt: Long = System.currentTimeMillis(),
         val lastOpenedAt: Long = 0L
     ) {
@@ -152,6 +161,7 @@ object OeaHnsStore {
                     secret = o.optBoolean("secret", false),
                     importedApkPath = o.optString("apkPath", ""),
                     section = Section.from(o.optString("section", "general")),
+                    ownApp = o.optBoolean("ownApp", false),
                     createdAt = o.optLong("createdAt", 0L),
                     lastOpenedAt = o.optLong("lastOpenedAt", 0L)
                 )
@@ -230,6 +240,7 @@ object OeaHnsStore {
         val record = CloneRecord(
             id = cleanId,
             sourcePackage = packageName,
+            ownApp = packageName == context.packageName,
             sourceClass = className,
             label = label.ifBlank { packageName },
             customLabel = effectiveCustom,
@@ -297,6 +308,7 @@ object OeaHnsStore {
         records.forEach { r ->
             arr.put(JSONObject().apply {
                 put("section", r.section.key)
+                put("ownApp", r.ownApp)
                 put("id", r.id)
                 put("pkg", r.sourcePackage)
                 put("cls", r.sourceClass)

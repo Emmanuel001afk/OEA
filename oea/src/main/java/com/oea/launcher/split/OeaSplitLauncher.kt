@@ -103,6 +103,7 @@ object OeaSplitLauncher {
         if (app.packageName == context.packageName) {
             return OeaCloneSplitActivity.Target(app.packageName, app.label, app.className)
         }
+
         val clone = OeaFloatingWindows.resolveOeaClone(context, app) ?: return null
         if (!clone.installed) return null
         return OeaCloneSplitActivity.Target(clone.installedPackage, clone.displayLabel)

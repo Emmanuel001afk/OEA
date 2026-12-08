@@ -114,7 +114,7 @@ object OeaHnsFloatManager {
         // views, so it is shown on a private display instead — the same way any other
         // real app is floated. The in-process window below is only for clones that
         // are not installed yet, where the only honest content is the install button.
-        if (record.installed) {
+        if (record.installed && !record.ownApp) {
             val service = OeaFloatingWindowService.instance()
                 ?: return FloatOutcome(
                     false,
