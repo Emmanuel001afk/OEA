@@ -30,7 +30,8 @@ import java.util.zip.ZipOutputStream
  *
  * What is deliberately dropped
  * ----------------------------
- * `META-INF/*.SF`, `*.RSA`, `*.DSA`, `*.EC` and `MANIFEST.MF` — the original v1
+ * The `META-INF` signature entries ending in `.SF`, `.RSA`, `.DSA` or `.EC`, plus
+ * `MANIFEST.MF` — the original v1
  * signature. Those files describe the *original* bytes, so leaving them in place
  * would leave a signature that no longer matches anything. The clone is signed with
  * v2 instead, which is what every Android release from 7.0 verifies first.

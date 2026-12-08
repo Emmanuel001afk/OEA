@@ -41,5 +41,8 @@ class OeaCameraActivity : OeaMiniAppActivity() { override val appId get() = "cam
 /** Console — the central utility: diagnostics, device, security, command system. */
 class OeaConsoleActivity : OeaMiniAppActivity() { override val appId get() = "console" }
 
-/** Voice — the launcher's own speech recognizer. */
+/** Voice — the launcher's own speech recognizer and speaker. */
 class OeaVoiceActivity : OeaMiniAppActivity() { override val appId get() = "voice" }
+
+/** H&S — the clone manager, multitask workspace and encrypted secret vault. */
+class OeaHnsActivity : OeaMiniAppActivity() { override val appId get() = "hns" }

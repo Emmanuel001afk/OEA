@@ -719,10 +719,29 @@
         <activity
             android:name="com.oea.launcher.miniapps.OeaVoiceActivity"
             android:exported="true"
+            android:label="Voice"
+            android:icon="@drawable/ic_oea_voice"
+            android:roundIcon="@drawable/ic_oea_voice"
+            android:taskAffinity="com.oea.launcher.app.voice"
+            android:launchMode="singleTask"
+            android:theme="@style/OeaBrandedPanelTheme"
+            android:windowSoftInputMode="adjustResize"
+            android:allowEmbedded="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <!-- H&S is its own app, with its own icon and its own task. It used to be
+             mounted on the Voice slot, so the app list could only offer one of the
+             two. -->
+        <activity
+            android:name="com.oea.launcher.miniapps.OeaHnsActivity"
+            android:exported="true"
             android:label="H&amp;S"
             android:icon="@drawable/ic_oea_hns"
             android:roundIcon="@drawable/ic_oea_hns"
-            android:taskAffinity="com.oea.launcher.app.voice"
+            android:taskAffinity="com.oea.launcher.app.hns"
             android:launchMode="singleTask"
             android:theme="@style/OeaBrandedPanelTheme"
             android:windowSoftInputMode="adjustResize"
