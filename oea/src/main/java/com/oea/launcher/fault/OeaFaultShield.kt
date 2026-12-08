@@ -74,6 +74,16 @@ object OeaFaultShield {
     private val repeats = HashMap<String, MutableList<Long>>()
     private val listeners = CopyOnWriteArraySet<(OeaFaultRecord) -> Unit>()
     private val stallRecords = AtomicInteger()
+    /**
+     * A freeze that lasts long enough to need a reboot.
+     *
+     * The difference between "the launcher was busy" and "the launcher was gone" is
+     * duration, and it is the one number nobody could report after the fact. A
+     * [OeaStallPolicy.FROZEN_MS] stall is treated differently from a short one: it is
+     * recorded regardless of the cooldown, because losing it means losing the only
+     * evidence of what froze, and it escalates to a rebuild rather than sitting in
+     * slow mode until the user gives up and reboots.
+     */
     private val pendingToken = AtomicLong()
     @Volatile private var servedToken = 0L
     @Volatile private var lastStallAt = 0L
@@ -445,9 +455,14 @@ object OeaFaultShield {
                 runCatching { main.post { servedToken = token } }
                 Thread.sleep(TICK_MS)
                 val unserved = pendingToken.get() - servedToken
-                if (unserved >= STALL_TICKS) {
+                val verdict = OeaStallPolicy.verdict(unserved)
+                if (verdict != OeaStallPolicy.Verdict.FINE) {
+                    // Start a fresh measurement window. `unserved` already holds the
+                    // duration of this incident, so nothing is lost by moving on — and
+                    // a thread that is still blocked simply accumulates again and is
+                    // reported again when it clears the threshold.
                     servedToken = pendingToken.get()
-                    recordStall(unserved)
+                    recordStall(unserved, verdict)
                 }
             }
         }, "oea-watchdog").apply {
@@ -457,37 +472,55 @@ object OeaFaultShield {
         }
     }
 
-    private fun recordStall(unserved: Long) {
+    private fun recordStall(unserved: Long, verdict: OeaStallPolicy.Verdict) {
         // A game in front legitimately keeps the shared main thread busy with
         // nothing to do about it, and a paused Home can be idle by design.
         if (frontIsRecoverableScreen) return
-        // Use monotonic elapsed time for the cooldown; wall-clock changes must
-        // not disable or flood the Home stall watchdog.
+        // Monotonic elapsed time for the cooldown; wall-clock changes must not
+        // disable or flood the Home stall watchdog.
         val elapsedNow = android.os.SystemClock.elapsedRealtime()
-        if (elapsedNow - lastStallAt < 30_000L) return
+        val frozen = verdict == OeaStallPolicy.Verdict.FROZEN
+        if (!OeaStallPolicy.shouldRecord(verdict, elapsedNow - lastStallAt)) return
         lastStallAt = elapsedNow
         val now = System.currentTimeMillis()
         val frames = runCatching {
             mainThread.stackTrace.take(5).map { "${it.methodName}(${it.lineNumber})" }
         }.getOrDefault(emptyList())
         stallRecords.incrementAndGet()
-        val blockedMs = unserved * TICK_MS
+        val blockedMs = OeaStallPolicy.blockedMs(unserved)
         val record = OeaFaultRecord(
             at = now,
             process = processName(),
             thread = "main",
             kind = ThreadKind.MAIN_HOME,
-            subsystem = "home:stall",
-            errorClass = "UiThreadBlocked",
+            // A freeze gets its own subsystem so the diagnostics list can separate
+            // "the launcher stuttered" from "the launcher stopped", which are
+            // different problems with different causes.
+            subsystem = if (frozen) "home:freeze" else "home:stall",
+            errorClass = if (frozen) "UiThreadFrozen" else "UiThreadBlocked",
             message = "Home's UI thread did not respond for about ${blockedMs}ms",
             frames = frames,
-            action = if (stallRecords.get() >= 3) FaultAction.SAFE_MODE else FaultAction.CONTAIN,
-            reason = if (stallRecords.get() >= 3) "repeated stalls; optional subsystems will be skipped" else "recorded for diagnosis",
+            // A single freeze is worth acting on immediately: the user's alternative is
+            // to reboot the phone. Rebuilding Home from the saved layout is safe, and if
+            // that fails the existing escalation takes over.
+            action = when {
+                frozen -> FaultAction.REBUILD_HOME
+                stallRecords.get() >= 3 -> FaultAction.SAFE_MODE
+                else -> FaultAction.CONTAIN
+            },
+            reason = when {
+                frozen -> "the launcher stopped responding; rebuilding Home from its saved layout"
+                stallRecords.get() >= 3 -> "repeated stalls; optional subsystems will be skipped"
+                else -> "recorded for diagnosis"
+            },
             repeats = stallRecords.get()
 )
         OeaFaultLog.record(record)
         publish(record)
-        if (stallRecords.get() >= 3) act(FaultAction.SAFE_MODE)
+        when {
+            frozen -> act(FaultAction.REBUILD_HOME)
+            stallRecords.get() >= 3 -> act(FaultAction.SAFE_MODE)
+        }
     }
 
     /** Application context, set by [install]; used for preference writes and restarts. */
@@ -544,6 +577,6 @@ object OeaFaultShield {
         isGameActivity(activity) ||
             OeaFaultPolicy.isRecoverableOeaScreenName(activity.javaClass.name)
 
-    private const val TICK_MS = 1_000L
-    private const val STALL_TICKS = 6L
+    // Sampling constants live in [OeaStallPolicy], where they are unit-tested.
+    private const val TICK_MS = OeaStallPolicy.TICK_MS
 }
