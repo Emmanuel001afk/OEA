@@ -371,9 +371,12 @@ test "$(grep -c 'android:targetActivity=".OeaLauncherActivity"' "$AMF")" -eq 9
 # The default identity is the launcher icon that already ships.
 test -f oea/src/main/res/mipmap-anydpi-v26/ic_oea_launcher.xml
 for V in midnight cyan sunset sunset_drop forest ember violet paper ink; do
-  test -f "oea/src/main/res/mipmap-anydpi-v26/ic_oea_launcher_$V.xml"
-  test -f "oea/src/main/res/drawable/ic_oea_icon_$V.xml"
-  grep -Fq "@mipmap/ic_oea_launcher_$V" "$AMF" || { echo "no manifest icon for $V"; exit 1; }
+  test -f "oea/src/main/res/mipmap-anydpi-v26/ic_oea_ident_$V.xml"
+  test -f "oea/src/main/res/drawable/ic_oea_ident_$V.xml"
+  grep -Fq "@mipmap/ic_oea_ident_$V" "$AMF" || { echo "no manifest icon for $V"; exit 1; }
+  # Every identity must point at a resource that resolves, or the build
+  # fails at resource linking rather than anywhere readable.
+  grep -Fq "@drawable/ic_oea_ident_$V" "oea/src/main/res/mipmap-anydpi-v26/ic_oea_ident_$V.xml" || { echo "identity background missing for $V"; exit 1; }
 done
 grep -Fq '"Everything else"' "$BRW"
 ! grep -Fq 'Kind.FONT -> FONT' "$CAT"

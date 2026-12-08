@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- OEA icon "ember" (ember in a teardrop form). Ember orange. -->
+<!-- OEA icon "ember": ember in a teardrop form. Ember orange. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
@@ -7,24 +7,18 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
     <path android:fillColor="#FF05070C" android:pathData="M0,0h108v108h-108z" />
-    <group android:clipPathData="M54,4 C54,32 76,54 104,54 C104,82 82,104 54,104 C26,104 4,82 4,54 C4,26 26,4 54,4 Z">
-        <path android:pathData="M0,0h108v108h-108z">
-            <aapt:attr name="android:fillColor">
+    <path android:pathData="M54,4 C54,32 76,54 104,54 C104,82 82,104 54,104 C26,104 4,82 4,54 C4,26 26,4 54,4 Z"><aapt:attr name="android:fillColor">
             <gradient android:type="linear" android:startX="0" android:startY="0" android:endX="108" android:endY="108">
                 <item android:offset="0" android:color="FF421206" />
                 <item android:offset="1" android:color="FF0C0302" />
             </gradient>
-        </aapt:attr>
-        </path>
-        <path android:pathData="M54,6a48,48 0,1 1,0 96a48,48 0,1 1,0 -96z">
-            <aapt:attr name="android:fillColor">
+        </aapt:attr></path>
+    <path android:pathData="M54,20a34,34 0,1 1,0 68a34,34 0,1 1,0 -68z"><aapt:attr name="android:fillColor">
             <gradient android:type="radial" android:centerX="52" android:centerY="46" android:gradientRadius="46">
                 <item android:offset="0" android:color="3AFF6A2A" />
                 <item android:offset="1" android:color="#00000000" />
             </gradient>
-        </aapt:attr>
-        </path>
-    </group>
+        </aapt:attr></path>
     <path android:fillColor="FFFFF4EC" android:pathData="M36.90,30.50 H45.10 A6.40,6.40 0 0 1 51.50,36.90 V45.10 A6.40,6.40 0 0 1 45.10,51.50 H36.90 A6.40,6.40 0 0 1 30.50,45.10 V36.90 A6.40,6.40 0 0 1 36.90,30.50 Z" />
     <path android:pathData="M64.30,27.50 H73.10 A7.40,7.40 0 0 1 80.50,34.90 V43.70 A7.40,7.40 0 0 1 73.10,51.10 H64.30 A7.40,7.40 0 0 1 56.90,43.70 V34.90 A7.40,7.40 0 0 1 64.30,27.50 Z"><aapt:attr name="android:fillColor">
             <gradient android:type="linear" android:startX="0" android:startY="0" android:endX="108" android:endY="108">

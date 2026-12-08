@@ -148,8 +148,8 @@
             android:exported="true"
             android:enabled="false"
             android:label="@string/oea_icon_variant_midnight"
-            android:icon="@mipmap/ic_oea_launcher_midnight"
-            android:roundIcon="@mipmap/ic_oea_launcher_midnight">
+            android:icon="@mipmap/ic_oea_ident_midnight"
+            android:roundIcon="@mipmap/ic_oea_ident_midnight">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -162,8 +162,8 @@
             android:exported="true"
             android:enabled="false"
             android:label="@string/oea_icon_variant_cyan"
-            android:icon="@mipmap/ic_oea_launcher_cyan"
-            android:roundIcon="@mipmap/ic_oea_launcher_cyan">
+            android:icon="@mipmap/ic_oea_ident_cyan"
+            android:roundIcon="@mipmap/ic_oea_ident_cyan">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -176,8 +176,8 @@
             android:exported="true"
             android:enabled="false"
             android:label="@string/oea_icon_variant_sunset"
-            android:icon="@mipmap/ic_oea_launcher_sunset"
-            android:roundIcon="@mipmap/ic_oea_launcher_sunset">
+            android:icon="@mipmap/ic_oea_ident_sunset"
+            android:roundIcon="@mipmap/ic_oea_ident_sunset">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -190,8 +190,8 @@
             android:exported="true"
             android:enabled="false"
             android:label="@string/oea_icon_variant_sunset_drop"
-            android:icon="@mipmap/ic_oea_launcher_sunset_drop"
-            android:roundIcon="@mipmap/ic_oea_launcher_sunset_drop">
+            android:icon="@mipmap/ic_oea_ident_sunset_drop"
+            android:roundIcon="@mipmap/ic_oea_ident_sunset_drop">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -204,8 +204,8 @@
             android:exported="true"
             android:enabled="false"
             android:label="@string/oea_icon_variant_forest"
-            android:icon="@mipmap/ic_oea_launcher_forest"
-            android:roundIcon="@mipmap/ic_oea_launcher_forest">
+            android:icon="@mipmap/ic_oea_ident_forest"
+            android:roundIcon="@mipmap/ic_oea_ident_forest">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -218,8 +218,8 @@
             android:exported="true"
             android:enabled="false"
             android:label="@string/oea_icon_variant_ember"
-            android:icon="@mipmap/ic_oea_launcher_ember"
-            android:roundIcon="@mipmap/ic_oea_launcher_ember">
+            android:icon="@mipmap/ic_oea_ident_ember"
+            android:roundIcon="@mipmap/ic_oea_ident_ember">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -232,8 +232,8 @@
             android:exported="true"
             android:enabled="false"
             android:label="@string/oea_icon_variant_violet"
-            android:icon="@mipmap/ic_oea_launcher_violet"
-            android:roundIcon="@mipmap/ic_oea_launcher_violet">
+            android:icon="@mipmap/ic_oea_ident_violet"
+            android:roundIcon="@mipmap/ic_oea_ident_violet">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -246,8 +246,8 @@
             android:exported="true"
             android:enabled="false"
             android:label="@string/oea_icon_variant_paper"
-            android:icon="@mipmap/ic_oea_launcher_paper"
-            android:roundIcon="@mipmap/ic_oea_launcher_paper">
+            android:icon="@mipmap/ic_oea_ident_paper"
+            android:roundIcon="@mipmap/ic_oea_ident_paper">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -260,8 +260,8 @@
             android:exported="true"
             android:enabled="false"
             android:label="@string/oea_icon_variant_ink"
-            android:icon="@mipmap/ic_oea_launcher_ink"
-            android:roundIcon="@mipmap/ic_oea_launcher_ink">
+            android:icon="@mipmap/ic_oea_ident_ink"
+            android:roundIcon="@mipmap/ic_oea_ident_ink">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
