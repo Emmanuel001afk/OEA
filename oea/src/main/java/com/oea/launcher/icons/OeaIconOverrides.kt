@@ -43,6 +43,61 @@ object OeaIconOverrides {
     fun spec(context: Context, packageName: String, className: String?): String? =
         prefs(context).getString(key(packageName, className), null)
 
+    /**
+     * The form and colour chosen for one component, or the default look.
+     *
+     * Kept beside [spec] rather than in a store of its own because the two answer
+     * one question — "how does this app look on Home" — and separating them would
+     * let a reset clear one and leave the other applied. The value is a short
+     * string ("circle|sunset"), so it is readable and survives a version change;
+     * an older build ignores a key it does not know, which is the right failure.
+     */
+    fun look(context: Context, packageName: String, className: String?): OeaIconStyles.Look =
+        OeaIconStyles.decode(prefs(context).getString(styleKey(packageName, className), null))
+
+    /** Records (or, with a default look, clears) the form and colour for one component. */
+    fun setLook(context: Context, packageName: String, className: String?, look: OeaIconStyles.Look) {
+        val encoded = look.encode()
+        prefs(context).edit().apply {
+            if (encoded == null) remove(styleKey(packageName, className))
+            else putString(styleKey(packageName, className), encoded)
+        }.apply()
+        changes++
+    }
+
+    private fun styleKey(packageName: String, className: String?) = "look:${key(packageName, className)}"
+
+    /** How many components carry a look of their own. */
+    fun lookCount(context: Context): Int =
+        prefs(context).all.keys.count { it.startsWith("look:") }
+
+    /**
+     * Applies [look] to every component in [components] that has not chosen a look.
+     *
+     * Returns how many were actually changed. Components with a look already are
+     * skipped in one pass rather than read-then-written per app, so a bulk action
+     * cannot half-apply and cannot undo a per-app choice.
+     */
+    fun applyToAll(context: Context, look: OeaIconStyles.Look, components: List<Pair<String, String?>>): Int {
+        val encoded = look.encode() ?: return 0
+        val prefs = prefs(context)
+        val editor = prefs.edit()
+        var changed = 0
+        val seen = HashSet<String>()
+        components.forEach { (packageName, className) ->
+            val k = styleKey(packageName, className)
+            if (!seen.add(k)) return@forEach
+            if (prefs.contains(k)) return@forEach
+            editor.putString(k, encoded)
+            changed++
+        }
+        if (changed > 0) {
+            editor.apply()
+            changes++
+        }
+        return changed
+    }
+
     /** Records (or with null clears) the override for one component. */
     fun setSpec(context: Context, packageName: String, className: String?, value: String?) {
         val k = key(packageName, className)

@@ -1326,6 +1326,39 @@ jobs:
           awk '/^[[:space:]]*<activity-alias>[[:space:]]*$/{f=1;next} /<\/activity-alias>/{f=0} f&&/android:enabled="true"/{print}' "$AMF" | grep -q . && { echo "an icon alias ships enabled"; exit 1; }
           # Every alias must point at Home, or the launcher entry opens nothing.
           test "$(grep -c 'android:targetActivity=".OeaLauncherActivity"' "$AMF")" -eq 9
+          # Per-app icons: the request is that ANY app - third-party or OEA's own -
+          # can carry its own form and colour, so the storage, the lookup and the
+          # cache key all have to know about it. A cache that ignored the look would
+          # hand one app's palette to every app that shares its shape.
+          IST=oea/src/main/java/com/oea/launcher/icons/OeaIconStyles.kt
+          IOV=oea/src/main/java/com/oea/launcher/icons/OeaIconOverrides.kt
+          ICT=oea/src/main/java/com/oea/launcher/icons/OeaIconController.kt
+          IPK=oea/src/main/java/com/oea/launcher/icons/OeaIconPickerActivity.kt
+          STG=oea/src/main/java/com/oea/launcher/OeaSystemToolsActivity.kt
+          grep -Fq 'object OeaIconStyles' "$IST"
+          grep -Fq 'fun decode(raw: String?): Look' "$IST"
+          grep -Fq 'fun shapeFor(look: Look, globalShape: String): String' "$IST"
+          grep -Fq 'fun look(context: Context, packageName: String, className: String?)' "$IOV"
+          grep -Fq 'fun setLook(context: Context, packageName: String, className: String?, look: OeaIconStyles.Look)' "$IOV"
+          grep -Fq 'fun applyToAll(' "$IOV"
+          # The look must be part of the cached style, or colours leak between apps.
+          grep -Fq 'private fun styleFor(packageName: String, className: String?)' "$ICT"
+          grep -Fq 'look:${palette?.id ?: ""}' "$ICT"
+          grep -Fq 'fun previewLook(' "$ICT"
+          grep -Fq '"hexagon" -> Path()' "$ICT"
+          # Per-app, in the picker, in front of the user.
+          grep -Fq 'kit.sectionTitle(box, "Form and colour")' "$IPK"
+          grep -Fq 'private fun renderLook()' "$IPK"
+          grep -Fq 'private fun applyLook()' "$IPK"
+          grep -Fq 'OeaIconOverrides.setLook(this, packageName, className, look)' "$IPK"
+          # Reachable for OEA's own apps too, from Appearance and from every app's
+          # own settings row - the two places a user looks for an icon setting.
+          grep -Fq 'private fun pickAppForIcon()' "$STG"
+          grep -Fq 'private fun applyLookToAll()' "$STG"
+          grep -Fq 'pickAppForIcon() }' "$STG"
+          # The palette list is shared: OEA's own identities draw from it, so a
+          # colour cannot be right in one place and wrong in the other.
+          grep -Fq 'fun paletteOf(variant: Variant): OeaIconStyles.Colour?' "$AIM"
           # The default identity is the launcher icon that already ships.
           test -f oea/src/main/res/mipmap-anydpi-v26/ic_oea_launcher.xml
           for V in midnight cyan sunset sunset_drop forest ember violet paper ink; do
@@ -1651,6 +1684,7 @@ jobs:
             --tests 'com.oea.launcher.fault.OeaStallPolicyTest' \
             --tests 'com.oea.launcher.miniapps.OeaFractalSurfaceTest' \
             --tests 'com.oea.launcher.icons.OeaAppIconVariantsTest' \
+            --tests 'com.oea.launcher.icons.OeaIconStylesTest' \
             --tests 'com.oea.launcher.miniapps.OeaStorageNameTest' \
             --tests 'com.oea.launcher.miniapps.OeaFileCategoryTest' \
             --tests 'com.oea.launcher.miniapps.OeaFileIndexTest' \

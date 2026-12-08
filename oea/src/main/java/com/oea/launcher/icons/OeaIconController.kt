@@ -12,6 +12,8 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffColorFilter
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.drawable.AdaptiveIconDrawable
@@ -112,7 +114,7 @@ class OeaIconController(private val context: Context) {
      * Pair it with [request] to fill the gap.
      */
     fun peek(packageName: String, className: String? = null): Drawable? {
-        val key = cacheKey(currentStyle(), packageName, className)
+        val key = cacheKey(styleFor(packageName, className), packageName, className)
         val bitmap = rendered.get(key) ?: return null
         return BitmapDrawable(context.resources, bitmap)
     }
@@ -134,7 +136,7 @@ class OeaIconController(private val context: Context) {
      * a tile must never be left with a hole because one resolve lost a race.
      */
     fun request(packageName: String, className: String? = null, onReady: (Drawable) -> Unit) {
-        val style = currentStyle()
+        val style = styleFor(packageName, className)
         val key = cacheKey(style, packageName, className)
         rendered.get(key)?.let { cached ->
             onReady(BitmapDrawable(context.resources, cached))
@@ -229,7 +231,7 @@ class OeaIconController(private val context: Context) {
     }
 
     fun iconBitmap(packageName: String, className: String? = null): Bitmap? {
-        val style = currentStyle()
+        val style = styleFor(packageName, className)
         val key = cacheKey(style, packageName, className)
         rendered.get(key)?.let { return it }
         return load(key, packageName, className, style)
@@ -284,14 +286,40 @@ class OeaIconController(private val context: Context) {
         return bitmap
     }
 
+    /**
+     * Renders one drawable under a candidate look, for the picker's preview.
+     *
+     * It deliberately runs the same [render] the launcher uses, with a style built
+     * from [look] instead of the stored one, so the preview cannot drift from what
+     * Home will draw. Nothing is cached: a preview is one icon, once, and caching
+     * half-typed choices would poison the cache every app shares.
+     */
+    fun previewLook(drawable: Drawable, look: OeaIconStyles.Look, sizePx: Int): Bitmap? = runCatching {
+        val base = currentStyle()
+        val palette = look.colourOrNull()
+        val shape = OeaIconStyles.shapeFor(look, base.shape)
+        val style = Style(
+            key = "preview|$shape|${palette?.id ?: ""}|$sizePx",
+            shape = shape,
+            themed = base.themed || palette != null,
+            pack = null,
+            sizePx = sizePx.coerceAtLeast(48),
+            themedBg = palette?.bg ?: base.themedBg,
+            themedFg = palette?.fg ?: base.themedFg,
+            tintBg = palette?.bg ?: 0,
+            tintFg = palette?.fg ?: 0,
+        )
+        val copy = drawable.constantState?.newDrawable(context.resources) ?: drawable
+        render(copy, false, style)
+    }.getOrNull()
+
     /** Warms the cache for [apps]; call from a background thread. */
     fun preload(apps: List<Pair<String, String>>) {
-        val style = currentStyle()
         apps.forEach { (pkg, cls) ->
             // Skip icons already warm or already being resolved for a tile:
             // rendering them a second time here only steals CPU from the
             // loads Home is actually waiting for.
-            val key = cacheKey(style, pkg, cls)
+            val key = cacheKey(styleFor(pkg, cls), pkg, cls)
             if (rendered.get(key) != null || pending.containsKey(key)) return@forEach
             runCatching { iconBitmap(pkg, cls) }
         }
@@ -388,7 +416,25 @@ class OeaIconController(private val context: Context) {
 
     // ------------------------------------------------------------------ style
 
-    private data class Style(val key: String, val shape: String, val themed: Boolean, val pack: String?, val sizePx: Int, val themedBg: Int, val themedFg: Int)
+    /**
+     * Everything a rendered icon depends on.
+     *
+     * [tintBg]/[tintFg] are here because a per-app colour changes the pixels but
+     * not the shape: without them in [key], the first app painted sunset would be
+     * served to every later app that shares its shape. The look is already folded
+     * into [shape] by the caller, so the key names it once.
+     */
+    private data class Style(
+        val key: String,
+        val shape: String,
+        val themed: Boolean,
+        val pack: String?,
+        val sizePx: Int,
+        val themedBg: Int,
+        val themedFg: Int,
+        val tintBg: Int = 0,
+        val tintFg: Int = 0,
+    )
 
     private fun currentStyle(): Style {
         val shape = store.iconShape()
@@ -403,6 +449,41 @@ class OeaIconController(private val context: Context) {
             fg = if (palette.dark) OeaTheme.blend(Color.WHITE, palette.accent, 0.35f) else palette.onAccentSoft
         }
         return Style("$shape|$themed|$pack|$sizePx|$bg|$fg", shape, themed, pack, sizePx, bg, fg)
+    }
+
+    /**
+     * The global style with one component's chosen form and colour folded in.
+     *
+     * Per-app settings are stored against the component, not the package, because
+     * a package can expose several launcher entries (OEA's own apps do). Only the
+     * parts that affect pixels reach the cache key: colour changes the key even
+     * where the shape does not, which is the whole point of a per-app palette.
+     */
+    private fun styleFor(packageName: String, className: String?): Style {
+        val look = OeaIconOverrides.look(context, packageName, className)
+        val base = currentStyle()
+        if (look.isDefault) return base
+        val shape = OeaIconStyles.shapeFor(look, base.shape)
+        val palette = look.colourOrNull()
+        val tintBg = palette?.bg ?: 0
+        val tintFg = palette?.fg ?: 0
+        // Themed tinting already means "flat field plus silhouette"; a per-app
+        // colour is the same operation with this app's palette instead of the
+        // theme's, so it is expressed the same way rather than as a second path.
+        val themed = base.themed || palette != null
+        val bg = if (palette != null) tintBg else base.themedBg
+        val fg = if (palette != null) tintFg else base.themedFg
+        return Style(
+            key = "$shape|$themed|${base.pack}|${base.sizePx}|$bg|$fg|look:${palette?.id ?: ""}",
+            shape = shape,
+            themed = themed,
+            pack = base.pack,
+            sizePx = base.sizePx,
+            themedBg = bg,
+            themedFg = fg,
+            tintBg = tintBg,
+            tintFg = tintFg,
+        )
     }
 
     private class Raw(val drawable: Drawable, val fromPack: Boolean)
@@ -550,7 +631,10 @@ class OeaIconController(private val context: Context) {
         val out = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
         val adaptive = drawable as? AdaptiveIconDrawable
-        if (fromPack) {
+        if (fromPack && style.tintBg == 0) {
+            // A pack icon is already the picture the user chose, so it is drawn as
+            // is - unless they also gave this app a colour, in which case the
+            // colour is the newer, more specific instruction and wins below.
             drawFitted(canvas, drawable, s)
             return out
         }
@@ -590,6 +674,29 @@ class OeaIconController(private val context: Context) {
             val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
                 shader = BitmapShader(layers, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
             }
+            if (style.tintBg != 0 && mono == null) {
+                // Per-app colour on an adaptive icon. With a monochrome layer
+                // (Android 13+) the flattened palette above already is the icon.
+                // Without one the app's own artwork is the only glyph available, so
+                // the field is painted first and the artwork laid over it as a
+                // single-colour silhouette - the same treatment legacy icons get,
+                // so one app's palette looks the same whichever era its icon is.
+                canvas.drawPath(mask, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = style.tintBg })
+                canvas.save()
+                canvas.clipPath(mask)
+                canvas.drawBitmap(
+                    layers,
+                    0f,
+                    0f,
+                    Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                        alpha = TINT_ALPHA
+                        colorFilter = PorterDuffColorFilter(style.tintFg, PorterDuff.Mode.SRC_IN)
+                    }
+                )
+                canvas.restore()
+                layers.recycle()
+                return out
+            }
             canvas.drawPath(mask, paint)
             layers.recycle()
             return out
@@ -615,19 +722,30 @@ class OeaIconController(private val context: Context) {
             probe.getPixel(inset, s - 1 - inset), probe.getPixel(s - 1 - inset, s - 1 - inset)
 ).all { Color.alpha(it) > 230 }
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-        if (fullBleed) {
+        if (fullBleed && style.tintBg == 0) {
             paint.shader = BitmapShader(probe, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
             canvas.drawPath(shape, paint)
         } else {
             // Wrap the legacy icon in the shape so every icon on Home matches.
-            paint.color = if (style.themed) style.themedBg else Color.WHITE
+            paint.color = when {
+                style.tintBg != 0 -> style.tintBg
+                style.themed -> style.themedBg
+                else -> Color.WHITE
+            }
             canvas.drawPath(shape, paint)
-            val scaled = (s * 0.72f).toInt()
+            val scaled = if (style.tintBg != 0) s else (s * 0.72f).toInt()
             val offset = (s - scaled) / 2
             canvas.save()
             canvas.translate(offset.toFloat(), offset.toFloat())
             canvas.scale(scaled / s.toFloat(), scaled / s.toFloat())
-            canvas.drawBitmap(probe, 0f, 0f, Paint(Paint.FILTER_BITMAP_FLAG))
+            val glyph = Paint(Paint.FILTER_BITMAP_FLAG)
+            if (style.tintBg != 0) {
+                // Flat palette: the app's own artwork is reduced to a silhouette and
+                // drawn in the palette's foreground colour, which is the only way a
+                // multi-coloured icon reads as "the sunset version" of itself.
+                glyph.colorFilter = PorterDuffColorFilter(style.tintFg, PorterDuff.Mode.SRC_IN)
+            }
+            canvas.drawBitmap(probe, 0f, 0f, glyph)
             canvas.restore()
         }
         probe.recycle()
@@ -772,6 +890,9 @@ class OeaIconController(private val context: Context) {
     }
 
     companion object {
+        /** How much of an app's own artwork survives a per-app palette. */
+        private const val TINT_ALPHA = 150
+
         @Volatile private var sharedInstance: OeaIconController? = null
 
         fun shared(context: Context): OeaIconController = sharedInstance ?: synchronized(this) {
@@ -886,6 +1007,20 @@ class OeaIconController(private val context: Context) {
                     addRoundRect(RectF(0f, 0f, s, s * 0.6f), r * 0.5f, r * 0.5f, Path.Direction.CW)
                     lineTo(s.toFloat(), s.toFloat())
                     lineTo(0f, s.toFloat())
+                    close()
+                }
+                "hexagon" -> Path().apply {
+                    // Six flat-topped-ish sides inset by 4% so the corners are not
+                    // clipped by an icon's own bounds. Per-app forms offer this, so
+                    // it lives here with the other outlines rather than in the picker.
+                    val c = s / 2f
+                    val r = s * 0.48f
+                    for (i in 0 until 6) {
+                        val a = Math.PI / 3.0 * i - Math.PI / 2.0
+                        val x = c + r * cos(a).toFloat()
+                        val y = c + r * sin(a).toFloat()
+                        if (i == 0) moveTo(x, y) else lineTo(x, y)
+                    }
                     close()
                 }
                 "leaf" -> Path().apply {

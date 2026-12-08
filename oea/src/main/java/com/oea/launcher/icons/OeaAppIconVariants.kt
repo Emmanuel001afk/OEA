@@ -67,6 +67,16 @@ object OeaAppIconVariants {
 
     private val BY_ID = ALL.associateBy { it.id }
 
+    /**
+     * The palette behind one variant, from the same list the per-app picker uses.
+     *
+     * OEA's own icon and every app's icon are painted from one definition of a
+     * palette, so "Sunset" means the same two colours wherever it appears and a
+     * palette can never be corrected in one place and left wrong in the other.
+     */
+    fun paletteOf(variant: Variant): OeaIconStyles.Colour? =
+        OeaIconStyles.COLOURS.firstOrNull { it.id == variant.colour }
+
     /** The identity for [id], or the default when the id is unknown or absent. */
     fun resolve(id: String?): Variant = BY_ID[id] ?: BY_ID.getValue(DEFAULT)
 

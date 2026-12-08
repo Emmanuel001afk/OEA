@@ -38,6 +38,17 @@ class OeaIconPickerActivity : Activity() {
     /** A freshly stored picture that has not been applied yet (cleaned up on back-out). */
     private var pendingImage: String? = null
 
+    /** The form and colour currently chosen for this app, edited live as chips are tapped. */
+    private var look: OeaIconStyles.Look = OeaIconStyles.Look.DEFAULT
+
+    private var shapeRow: LinearLayout? = null
+    private var colourRow: LinearLayout? = null
+    private var currentImage: ImageView? = null
+    private var saveButton: View? = null
+
+    /** The app's untouched icon, so the preview can re-render it under a new look. */
+    private var baseIcon: android.graphics.drawable.Drawable? = null
+
     private var shownNames = 0
     private var allNames: List<String> = emptyList()
     private var gridBox: LinearLayout? = null
@@ -71,8 +82,10 @@ class OeaIconPickerActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(kit.dp(16), kit.dp(14), kit.dp(16), kit.dp(14))
         }
+        look = OeaIconOverrides.look(this, packageName, className)
         currentRow.addView(
             ImageView(this).apply {
+                currentImage = this
                 // Async: a cold resolve here blocked the picker's first paint.
                 val cached = controller.peek(packageName, className)
                 setImageDrawable(cached ?: controller.placeholder())
@@ -90,7 +103,7 @@ class OeaIconPickerActivity : Activity() {
                     override.startsWith("pack:") -> "A hand-picked icon from your icon pack"
                     override.startsWith("image:") -> "A picture you chose"
                     else -> "Default look"
-                },
+                } + if (look.isDefault) "" else " · ${look.summary()}",
                 14.5f,
                 kit.palette.textSecondary
             ),
@@ -109,6 +122,34 @@ class OeaIconPickerActivity : Activity() {
                 applyOverride(OeaIconOverrides.SYSTEM)
             }
         }
+
+        kit.sectionTitle(box, "Form and colour")
+        kit.note(box, "Give $label its own shape and colours. This is per app — changing it here leaves every other app alone.")
+        val lookGroup = kit.group(box)
+        shapeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        colourRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        lookGroup.addView(kit.text("Shape", 13f, kit.palette.textSecondary))
+        lookGroup.addView(
+            kit.hscroll(shapeRow),
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = kit.dp(6) }
+        )
+        lookGroup.addView(
+            kit.text("Colour", 13f, kit.palette.textSecondary),
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = kit.dp(14) }
+        )
+        lookGroup.addView(
+            kit.hscroll(colourRow),
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = kit.dp(6) }
+        )
+        // The preview is the current row's own image: what the user is choosing is
+        // exactly what that small tile shows, so there is one place to look.
+        renderLook()
+        saveButton = kit.primaryButton("Apply to $label") { applyLook() }
+        lookGroup.addView(
+            saveButton,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = kit.dp(14) }
+        )
+        if (look.isDefault) saveButton?.visibility = View.GONE
 
         val pack = OeaDataStore.get(this).iconPackPackage()
         kit.sectionTitle(box, "From your icon pack")
@@ -153,6 +194,104 @@ class OeaIconPickerActivity : Activity() {
         kit.note(box, "Pictures are stored inside OEA's private storage. OEA never reads anything else from your gallery.")
 
         setContentView(page.root)
+    }
+
+    /**
+     * Draws the two chip rows and the live preview from [look].
+     *
+     * Everything the section shows comes from this one function, so a tap and a
+     * re-open can never disagree about what is selected.
+     */
+    private fun renderLook() {
+        val pad = kit.dp(7)
+        // Save appears the moment there is something to save, and disappears when
+        // the user chips their way back to the default look.
+        saveButton?.visibility = if (look.isDefault) View.GONE else View.VISIBLE
+        shapeRow?.let { row ->
+            row.removeAllViews()
+            OeaIconStyles.FORMS.forEach { form ->
+                row.addView(
+                    kit.chip(form.label, look.formOrNull() == form.id) {
+                        look = look.copy(form = form.id)
+                        renderLook()
+                        previewLook()
+                    },
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, kit.dp(36)).apply { rightMargin = pad }
+                )
+            }
+        }
+        colourRow?.let { row ->
+            row.removeAllViews()
+            OeaIconStyles.COLOURS.forEach { colour ->
+                row.addView(
+                    colourChip(colour),
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, kit.dp(36)).apply { rightMargin = pad }
+                )
+            }
+        }
+    }
+
+    /**
+     * A palette chip: a dot of the palette next to its name.
+     *
+     * The dot is drawn with the same two colours the renderer uses, so the choice
+     * is made by looking at the colours rather than by reading their names.
+     */
+    private fun colourChip(colour: OeaIconStyles.Colour): View {
+        val selected = look.colourOrNull()?.id == colour.id
+        val chip = kit.chip(colour.label, selected) { setColour(colour) }
+        if (colour.isDefault) return chip
+        val dot = View(this).apply {
+            background = kit.rounded(colour.bg, 6, colour.fg, 2)
+        }
+        val wrap = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(chip)
+            addView(dot, LinearLayout.LayoutParams(kit.dp(16), kit.dp(16)).apply { marginStart = kit.dp(6) })
+            isClickable = false
+        }
+        // The dot is decoration; the chip keeps the touch target and the label.
+        wrap.setOnClickListener { setColour(colour) }
+        return wrap
+    }
+
+    private fun setColour(colour: OeaIconStyles.Colour) {
+        look = look.copy(colour = colour.id)
+        renderLook()
+        previewLook()
+    }
+
+    /**
+     * Renders the current look into the small preview tile.
+     *
+     * Uses the controller's own renderer rather than a preview of its own, so what
+     * the tile shows is what Home will show — including the cases an independent
+     * preview would get wrong (no monochrome layer, a pack-pinned icon, a photo).
+     */
+    private fun previewLook() {
+        val target = currentImage ?: return
+        val base = baseIcon
+        if (base == null) {
+            // First preview: the drawable Home already rendered, without the look.
+            target.drawable?.let {
+                baseIcon = it.constantState?.newDrawable(resources) ?: it
+                previewLook()
+            }
+            return
+        }
+        val bitmap = runCatching {
+            OeaIconController.shared(this).previewLook(base, look, kit.dp(52))
+        }.getOrNull()
+        if (bitmap != null) target.setImageBitmap(bitmap)
+    }
+
+    /** Saves the chosen look and asks Home to redraw this one icon. */
+    private fun applyLook() {
+        OeaIconOverrides.setLook(this, packageName, className, look)
+        OeaIconController.shared(this).invalidateComponent(packageName, className)
+        Toast.makeText(this, "${label}'s look updated", Toast.LENGTH_SHORT).show()
+        setResult(RESULT_OK)
     }
 
     /** Adds the next batch of pack icons; keeps the first paint quick on low-RAM phones. */
