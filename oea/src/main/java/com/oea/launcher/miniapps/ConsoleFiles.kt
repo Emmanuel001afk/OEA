@@ -300,7 +300,6 @@ internal class ConsoleFiles(
             kit = kit,
             content = content,
             onOpenItem = { item -> openIndexed(item) },
-            onOpenPath = { _, _ -> showRoots() },
             // Hand off to the Console's own folder browser, which is the only one with
             // sort, search, rename, copy, move, delete and new-folder in it.
             onOpenRoot = { chosen ->
