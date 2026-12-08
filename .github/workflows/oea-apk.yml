@@ -1320,7 +1320,9 @@ jobs:
           # its own launcher filter and two entries for OEA is a visible bug.
           test "$(grep -c 'android:name=".OeaIconAlias' "$AMF")" -eq 9
           ! grep -Fq 'OeaIconAliasOcean' "$AMF"
-          test "$(grep -Fc '<category android:name="android.intent.category.LAUNCHER" />' "$AMF")" -eq 32
+          # 33 launcher entries: OEA Home, the ten mini-apps, H&S (its own entry
+          # since it stopped squatting on the Voice slot), and the icon aliases.
+          test "$(grep -Fc '<category android:name="android.intent.category.LAUNCHER" />' "$AMF")" -eq 33
           # Every alias ships disabled: a fresh install shows exactly one OEA icon,
           # and Home's own filter is the one that shows it.
           awk '/^[[:space:]]*<activity-alias>[[:space:]]*$/{f=1;next} /<\/activity-alias>/{f=0} f&&/android:enabled="true"/{print}' "$AMF" | grep -q . && { echo "an icon alias ships enabled"; exit 1; }
