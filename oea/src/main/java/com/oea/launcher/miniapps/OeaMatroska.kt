@@ -69,10 +69,17 @@ object OeaMatroska {
     private const val ID_BLOCK = 0xA1L
     private const val ID_BLOCK_DURATION = 0x9BL
     private const val ID_TIMESTAMP_SCALE = 0x2AD7B1L
+    private const val ID_CUES = 0x1C53BB6BL
+    private const val ID_CUE_POINT = 0xBBL
+    private const val ID_CUE_TRACK_POSITIONS = 0xB7L
+    private const val ID_CUE_TRACK = 0xF7L
+    private const val ID_CUE_CLUSTER_POSITION = 0xF1L
 
     private const val TRACK_TYPE_SUBTITLE = 0x11L
     private const val MAX_ELEMENTS = 4_000_000
     private const val MAX_BLOCK_BYTES = 2_000_000
+    /** A ceiling on indexed clusters read, so a corrupt index cannot become a hang. */
+    private const val MAX_INDEXED_CLUSTERS = 200_000
     private const val MAX_TEXT_FIELD = 512
 
     /** True when [file] starts with the Matroska/WebM signature. */
@@ -102,7 +109,9 @@ object OeaMatroska {
                 val size = length(raf) ?: break
                 val end = endOf(raf, size, raf.length())
                 when (id) {
-                    ID_SEGMENT -> scale = segment(raf, end, entries, cues, scale)
+                    // The Segment's data start is the origin CueClusterPosition is
+                    // measured from, so it is captured before anything inside it moves.
+                    ID_SEGMENT -> scale = segment(raf, raf.filePointer, end, entries, cues, scale)
                     else -> Unit
                 }
                 raf.seek(end)
@@ -115,6 +124,7 @@ object OeaMatroska {
 
     private fun segment(
         raf: RandomAccessFile,
+        dataStart: Long,
         end: Long,
         entries: MutableMap<Long, Entry>,
         cues: MutableMap<Long, MutableList<Raw>>,
@@ -122,6 +132,15 @@ object OeaMatroska {
     ): Long {
         var current = scale
         var guard = 0
+        var firstCluster = -1L
+        // Where the walk has already read a cluster's body. A file whose Cues sits at
+        // the end has been fully walked by the time the index is known, and reading
+        // those clusters a second time would double every line on screen.
+        val walked = HashSet<Long>()
+        // Where the index says each subtitle track's clusters begin. Collected as the
+        // walk passes Cues, which muxers write near the front of the file.
+        val index = LinkedHashMap<Long, MutableList<Long>>()
+        var indexed = false
         while (raf.filePointer < end && guard++ < MAX_ELEMENTS) {
             val id = ident(raf) ?: break
             val size = length(raf) ?: break
@@ -129,12 +148,165 @@ object OeaMatroska {
             when (id) {
                 ID_TIMESTAMP_SCALE -> current = unsigned(raf, size).coerceAtLeast(1L)
                 ID_TRACKS -> tracks(raf, dataEnd, entries)
-                ID_CLUSTER -> cluster(raf, dataEnd, entries, cues)
+                ID_CLUSTER -> {
+                    // Kept only as a fallback origin for files that measure their
+                    // index from the first cluster instead of the Segment's data.
+                    if (firstCluster < 0L) firstCluster = raf.filePointer
+                    // Read only while the walk is still before Cues. Muxers write the
+                    // index near the front, but an older ffmpeg writes it at the end,
+                    // so by the time a cluster is reached the answer is normally known
+                    // - and when it is not, walking is the safe thing to do.
+                    if (!indexed) {
+                        walked.add(raf.filePointer)
+                        cluster(raf, dataEnd, entries, cues)
+                    } else {
+                        // The index is in hand, so stepping over the rest of the film
+                        // one element at a time is pure cost: it is exactly the walk
+                        // this index exists to avoid. Leaving the loop here is why a
+                        // film opens in the time it takes to read its index instead of
+                        // the time it takes to read the film.
+                        break
+                    }
+                }
+                ID_CUES -> {
+                    cues(raf, dataEnd, index)
+                    indexed = index.isNotEmpty()
+                }
                 else -> Unit
             }
             raf.seek(dataEnd)
         }
+        // Whatever the walk did not reach is named by the index, so the clusters it
+        // points at are read directly - a few thousand seeks instead of one per video
+        // frame in the file.
+        if (indexed) {
+            indexedClusters(raf, dataStart, end, firstCluster, walked, entries, cues, index)
+        }
         return current
+    }
+
+    /**
+     * The subtitle cues of a file *without* walking the whole thing.
+     *
+     * Walking every cluster of a film to find the few hundred subtitle frames means
+     * seeking past every video frame in it: on a 4 GB film that is over a hundred
+     * million seeks and minutes of a spinner for something the viewer asked to see
+     * now. Matroska already carries the answer in `Cues`, an index that names the
+     * cluster holding every subtitle frame, so the same work becomes a few thousand
+     * seeks. [index] is that table, read from the file itself rather than assumed.
+     */
+    private fun indexedClusters(
+        raf: RandomAccessFile,
+        dataStart: Long,
+        segmentEnd: Long,
+        firstCluster: Long,
+        walked: MutableSet<Long>,
+        entries: Map<Long, Entry>,
+        cues: MutableMap<Long, MutableList<Raw>>,
+        index: Map<Long, List<Long>>
+    ) {
+        // A cluster can appear in the index once per track; reading it twice would
+        // double every cue in it, so each position is visited once.
+        val positions = LinkedHashSet<Long>()
+        entries.keys.forEach { track -> index[track]?.let { positions.addAll(it) } }
+        val ordered = positions.sorted().take(MAX_INDEXED_CLUSTERS)
+        if (ordered.isEmpty()) return
+        // The specification measures CueClusterPosition from the first byte of the
+        // Segment's data; a minority of older muxers measure it from the first
+        // cluster instead. Rather than believe either, the first entry is tried both
+        // ways and the one that lands on an actual cluster is used for all of them.
+        val origin = when {
+            lands(raf, dataStart + ordered.first(), segmentEnd) -> dataStart
+            firstCluster >= 0L && lands(raf, firstCluster + ordered.first(), segmentEnd) -> firstCluster
+            else -> return
+        }
+        ordered.forEach { relative ->
+            val at = origin + relative
+            if (at < dataStart || at >= segmentEnd) return@forEach
+            runCatching {
+                raf.seek(at)
+                val id = ident(raf) ?: return@runCatching
+                if (id != ID_CLUSTER) return@runCatching
+                val size = length(raf) ?: return@runCatching
+                // Already read while walking past it; reading it again would repeat
+                // every cue it holds.
+                if (!walked.add(raf.filePointer)) return@runCatching
+                cluster(raf, endOf(raf, size, segmentEnd), entries, cues)
+            }
+        }
+    }
+
+    /** Whether a cluster element starts at [at], without disturbing the read cursor. */
+    private fun lands(raf: RandomAccessFile, at: Long, segmentEnd: Long): Boolean {
+        if (at < 0L || at >= segmentEnd) return false
+        val back = raf.filePointer
+        return runCatching {
+            raf.seek(at)
+            ident(raf) == ID_CLUSTER
+        }.getOrDefault(false).also { raf.seek(back) }
+    }
+
+    /**
+     * Reads the `Cues` index: for every subtitle track, the cluster positions that
+     * hold its frames.
+     *
+     * Only the fields needed for that are kept. Cue times are deliberately ignored —
+     * the frames themselves carry the authoritative timing once their cluster is
+     * read, and trusting an index time over the frame would reintroduce the drift
+     * this reader exists to avoid.
+     */
+    private fun cues(raf: RandomAccessFile, end: Long, out: MutableMap<Long, MutableList<Long>>) {
+        while (raf.filePointer < end) {
+            val id = ident(raf) ?: return
+            val size = length(raf) ?: return
+            val dataEnd = endOf(raf, size, end)
+            if (id == ID_CUE_POINT) cuePoint(raf, dataEnd, out) else raf.seek(dataEnd)
+        }
+    }
+
+    private fun cuePoint(raf: RandomAccessFile, end: Long, out: MutableMap<Long, MutableList<Long>>) {
+        var track = -1L
+        var position = -1L
+        while (raf.filePointer < end) {
+            val id = ident(raf) ?: return
+            val size = length(raf) ?: return
+            val dataEnd = endOf(raf, size, end)
+            when (id) {
+                ID_CUE_TRACK_POSITIONS -> {
+                    // Reset per entry: two tracks can share a cluster, and carrying
+                    // the previous entry's values forward would file one track's
+                    // cluster under the other.
+                    track = -1L
+                    position = -1L
+                    cueTrackPositions(raf, dataEnd) { t, p -> track = t; position = p }
+                    if (track > 0L && position >= 0L) {
+                        out.getOrPut(track) { ArrayList() }.add(position)
+                    }
+                }
+                // An old-style top-level cluster position, still emitted by some
+                // muxers alongside the per-track entries.
+                ID_CUE_CLUSTER_POSITION -> position = unsigned(raf, size)
+                else -> Unit
+            }
+            raf.seek(dataEnd)
+        }
+    }
+
+    private fun cueTrackPositions(raf: RandomAccessFile, end: Long, onDone: (Long, Long) -> Unit) {
+        var track = -1L
+        var position = -1L
+        while (raf.filePointer < end) {
+            val id = ident(raf) ?: return
+            val size = length(raf) ?: return
+            val dataEnd = endOf(raf, size, end)
+            when (id) {
+                ID_CUE_TRACK -> track = unsigned(raf, size)
+                ID_CUE_CLUSTER_POSITION -> position = unsigned(raf, size)
+                else -> Unit
+            }
+            raf.seek(dataEnd)
+        }
+        onDone(track, position)
     }
 
     private fun tracks(raf: RandomAccessFile, end: Long, out: MutableMap<Long, Entry>) {
