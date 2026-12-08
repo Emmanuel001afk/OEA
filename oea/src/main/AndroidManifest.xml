@@ -751,6 +751,19 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- Transparent host for OEA's floating windows. OEA's own apps are Views and
+             need an Activity to be built in; this is that Activity, and it is never
+             seen or navigated to. -->
+        <activity
+            android:name="com.oea.launcher.hns.OeaHnsFloatHostActivity"
+            android:exported="false"
+            android:label="OEA Floating Window"
+            android:theme="@style/OeaTranslucentTheme"
+            android:taskAffinity="com.oea.launcher.hns.float_host"
+            android:excludeFromRecents="true"
+            android:noHistory="false"
+            android:windowSoftInputMode="adjustResize"
+            android:allowEmbedded="true" />
         <activity
             android:name="com.oea.launcher.hns.OeaHnsHostActivity"
             android:exported="false"

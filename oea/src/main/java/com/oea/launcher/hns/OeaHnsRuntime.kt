@@ -134,8 +134,15 @@ object OeaHnsRuntime {
                 it.activity.name == record.sourceClass || it.label.equals(record.label, ignoreCase = true)
             }
             if (mini != null) {
-                if (hostActivity != null) {
-                    val view = OeaMiniApps.build(hostActivity, mini.id, OeaKit(hostActivity, palette))
+                // A floating window has no Activity of its own, so the float manager
+                // supplies one: a transparent host that exists only to build Views in.
+                val host = hostActivity ?: OeaHnsFloatHostActivity.companionActivity()
+                if (host != null) {
+                    // The real app, built by its own builder — not a stand-in. A
+                    // floating Calculator that is a different, smaller calculator is
+                    // the same lie as a browser standing in for WhatsApp: it looks
+                    // like the app and is not the app.
+                    val view = OeaMiniApps.build(host, mini.id, OeaKit(host, palette))
                     return object : InnerMount {
                         override val view: View = view
                     }
@@ -202,12 +209,6 @@ object OeaHnsRuntime {
         palette: OeaPalette
     ): InnerMount {
         val kit = OeaKit(themedCtx, palette)
-        if (miniId == "calculator") {
-            return buildOverlayCalculator(themedCtx, kit, palette)
-        }
-        if (miniId == "notes") {
-            return buildOverlayQuickNote(themedCtx, appCtx, kit, palette)
-        }
         val box = LinearLayout(themedCtx).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -232,120 +233,6 @@ object OeaHnsRuntime {
         }
     }
 
-    private fun buildOverlayCalculator(ctx: Context, kit: OeaKit, palette: OeaPalette): InnerMount {
-        val root = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            val p = kit.dp(10)
-            setPadding(p, p, p, p)
-            setBackgroundColor(palette.background)
-        }
-        var expr = ""
-        val display = TextView(ctx).apply {
-            text = "0"
-            textSize = 24f
-            typeface = OeaType.medium
-            gravity = Gravity.END or Gravity.CENTER_VERTICAL
-            setTextColor(palette.text)
-            background = kit.rounded(palette.card, 14, palette.stroke, 1)
-            val p = kit.dp(12)
-            setPadding(p, p, p, p)
-        }
-        root.addView(display, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = kit.dp(8) })
-        val rows = listOf(
-            listOf("C", "(", ")", "÷"),
-            listOf("7", "8", "9", "×"),
-            listOf("4", "5", "6", "-"),
-            listOf("1", "2", "3", "+"),
-            listOf("0", ".", "⌫", "=")
-        )
-        rows.forEach { r ->
-            val line = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
-            r.forEachIndexed { idx, key ->
-                val isAccent = key == "="
-                val btn = TextView(ctx).apply {
-                    text = key
-                    textSize = 16f
-                    typeface = OeaType.medium
-                    gravity = Gravity.CENTER
-                    setTextColor(if (isAccent) palette.onAccent else palette.text)
-                    background = kit.ripple(kit.rounded(if (isAccent) palette.accent else palette.card, 12), 12)
-                    setOnClickListener {
-                        when (key) {
-                            "C" -> { expr = ""; display.text = "0" }
-                            "⌫" -> {
-                                expr = expr.dropLast(1)
-                                display.text = expr.ifEmpty { "0" }
-                            }
-                            "=" -> {
-                                val ans = evalQuickMath(expr)
-                                if (ans != null) {
-                                    expr = ans
-                                    display.text = ans
-                                }
-                            }
-                            else -> {
-                                expr += key
-                                display.text = expr
-                            }
-                        }
-                    }
-                }
-                line.addView(btn, LinearLayout.LayoutParams(0, kit.dp(42), 1f).apply {
-                    if (idx > 0) leftMargin = kit.dp(5)
-                })
-            }
-            root.addView(line, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = kit.dp(5) })
-        }
-        return object : InnerMount {
-            override val view: View = root
-        }
-    }
-
-    private fun buildOverlayQuickNote(ctx: Context, appCtx: Context, kit: OeaKit, palette: OeaPalette): InnerMount {
-        val root = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            val p = kit.dp(10)
-            setPadding(p, p, p, p)
-            setBackgroundColor(palette.background)
-        }
-        val prefs = appCtx.getSharedPreferences("oea_hns_quick_scratch", Context.MODE_PRIVATE)
-        val input = android.widget.EditText(ctx).apply {
-            hint = "Write a floating note…"
-            setText(prefs.getString("scratch", ""))
-            setTextColor(palette.text)
-            setHintTextColor(palette.textTertiary)
-            gravity = Gravity.TOP or Gravity.START
-            textSize = 14.5f
-            background = kit.rounded(palette.card, 14, palette.stroke, 1)
-            val p = kit.dp(12)
-            setPadding(p, p, p, p)
-        }
-        root.addView(input, LinearLayout.LayoutParams(-1, 0, 1f).apply { bottomMargin = kit.dp(8) })
-        root.addView(
-            kit.primaryButton("Save to Notes") {
-                val text = input.text?.toString()?.trim().orEmpty()
-                prefs.edit().putString("scratch", text).apply()
-                if (text.isNotBlank()) {
-                    val np = appCtx.getSharedPreferences("oea_notes_v2", Context.MODE_PRIVATE)
-                    val existing = np.getString("notes", "").orEmpty()
-                    val id = System.currentTimeMillis()
-                    val encoded = if (existing.isBlank()) "" else existing + "\u001E"
-                    val newRow = listOf(id.toString(), text.replace("\u001F", " ").replace("\u001E", " "), "0", "general", id.toString(), "0").joinToString("\u001F")
-                    np.edit().putString("notes", encoded + newRow).apply()
-                    android.widget.Toast.makeText(appCtx, "Saved to OEA Notes", android.widget.Toast.LENGTH_SHORT).show()
-                }
-            },
-            LinearLayout.LayoutParams(-1, kit.dp(42))
-        )
-        return object : InnerMount {
-            override val view: View = root
-            override fun destroy() {
-                prefs.edit().putString("scratch", input.text?.toString().orEmpty()).apply()
-            }
-        }
-    }
-
-    /** Self-contained 4-function + parens evaluator for floating Calculator overlay. */
     private fun evalQuickMath(raw: String): String? = runCatching {
         val src = raw.replace('×', '*').replace('÷', '/').replace('−', '-').replace(" ", "")
         if (src.isEmpty()) return null

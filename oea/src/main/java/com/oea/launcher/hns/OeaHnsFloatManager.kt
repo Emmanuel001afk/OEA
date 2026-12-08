@@ -139,6 +139,33 @@ object OeaHnsFloatManager {
             }
         }
 
+        // OEA's own apps are Views and need an Activity to be built in. Without one
+        // the only thing that could be drawn is a stand-in, and a stand-in is not the
+        // app — so bring a host up first and mount into it when it is ready.
+        if (record.sourcePackage == context.applicationContext.packageName &&
+            !OeaHnsFloatHostActivity.alive()
+        ) {
+            OeaHnsFloatHostActivity.obtain(context) { host -> openFloatingIn(host, record) }
+            return FloatOutcome(true, "Opening ${record.displayLabel} in a floating window.")
+        }
+        return openFloatingIn(context, record)
+    }
+
+    private fun openFloatingIn(context: Context, record: OeaHnsStore.CloneRecord): FloatOutcome {
+        synchronized(sessions) {
+            val existing = sessions.firstOrNull { it.clone.id == record.id }
+            if (existing != null) {
+                if (existing.minimised) restoreSession(existing)
+                return FloatOutcome(true, "${record.displayLabel} is open in OEA floating window.")
+            }
+            if (sessions.size >= MAX_WINDOWS) {
+                return FloatOutcome(
+                    false,
+                    "All $MAX_WINDOWS OEA floating window slots are open. Close one first."
+                )
+            }
+        }
+
         val hostPair = resolveOverlayHost(context)
             ?: return FloatOutcome(
                 success = false,
@@ -179,7 +206,7 @@ object OeaHnsFloatManager {
         val controller = OeaHnsRuntime.mount(
             baseContext = overlayCtx,
             record = record,
-            hostActivity = null,
+            hostActivity = OeaHnsFloatHostActivity.companionActivity(),
             onInstallRequested = { clone -> OeaHnsCloneInstall.request(overlayCtx, clone) }
         )
 
