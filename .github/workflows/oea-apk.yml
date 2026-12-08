@@ -63,6 +63,13 @@ jobs:
         run: |
           set -o pipefail
           if ! ./gradlew :oea:compileDebugKotlin --stacktrace 2>&1 | tee "$RUNNER_TEMP/compile.log"; then
+            # A resource-linking failure has no `e:` line: aapt2 reports through
+            # "Suppressed:"/NoSuchElementException and the real cause is the first
+            # line that names a file. Print those too, or this step reports a
+            # failure nobody can act on.
+            { grep -nE 'Caused by|Suppressed|Unable to get|Android resource|aapt|processDebugResources|\* What went wrong|^> Task' "$RUNNER_TEMP/compile.log" || true; } | head -40 | while IFS= read -r line; do
+              printf '::error::%s\n' "${line//%/%25}"
+            done
             { grep -E '^e: ' "$RUNNER_TEMP/compile.log" || true; } | head -80 | while IFS= read -r line; do
               printf '::error::%s\n' "${line//%/%25}"
             done
