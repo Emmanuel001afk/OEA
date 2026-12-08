@@ -512,6 +512,7 @@ jobs:
               --tests 'com.oea.launcher.miniapps.OeaSpeechRegionsTest' \
               --tests 'com.oea.launcher.miniapps.OeaCaptionsTest' \
               --tests 'com.oea.launcher.miniapps.OeaMatroskaTest' \
+              --tests 'com.oea.launcher.miniapps.OeaMatroskaCuesTest' \
               --tests 'com.oea.launcher.miniapps.OeaMp4Test' \
               --tests 'com.oea.launcher.miniapps.OeaTranslateTest' \
               --tests 'com.oea.launcher.miniapps.OeaVipFramesTest' \
