@@ -122,7 +122,7 @@ object OeaHnsFloatManager {
                         "It is off right now — OEA needs it to reach into an app it does not own."
                 )
             val message = OeaLiveWindowManager.start(service, record.installedPackage, record.displayLabel)
-            return FloatOutcome(OeaLiveWindowManager.find(record.installedPackage) != null, message)
+            return FloatOutcome(OeaLiveWindowManager.find(record.installedPackage, null) != null, message)
         }
 
         synchronized(sessions) {

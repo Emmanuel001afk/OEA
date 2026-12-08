@@ -114,7 +114,7 @@ object OeaSpeechEngine {
     fun onDeviceAvailable(context: Context): Boolean {
         if (Build.VERSION.SDK_INT < 31) return false
         return runCatching {
-            SpeechRecognizer.isOnDeviceSpeechRecognizerAvailable(context)
+            SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
         }.getOrDefault(false)
     }
 

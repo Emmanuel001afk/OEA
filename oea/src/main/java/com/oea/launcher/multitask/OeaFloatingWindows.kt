@@ -158,7 +158,7 @@ object OeaFloatingWindows {
                     "It is off right now — OEA needs it to reach into an app it does not own."
             )
         val message = OeaLiveWindowManager.start(service, clone.installedPackage, clone.displayLabel)
-        val started = OeaLiveWindowManager.find(clone.installedPackage) != null
+        val started = OeaLiveWindowManager.find(clone.installedPackage, null) != null
         return OeaMultitaskLauncher.Result(started, message)
     }
 
