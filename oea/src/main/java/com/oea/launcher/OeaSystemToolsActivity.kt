@@ -54,6 +54,8 @@ import com.oea.launcher.multitask.OeaFloatingWindows
 import com.oea.launcher.icons.OeaIconController
 import com.oea.launcher.icons.OeaAppIconVariants
 import com.oea.launcher.model.OeaAppInfo
+import com.oea.launcher.icons.OeaIconOverrides
+import com.oea.launcher.icons.OeaIconStyles
 import com.oea.launcher.model.OeaAppModel
 import com.oea.launcher.multitask.OeaMultitaskLauncher
 import com.oea.launcher.phone.OeaPhoneActivity
@@ -832,6 +834,10 @@ open class OeaSystemToolsActivity : Activity() {
             }
         }
         kit.row(group, R.drawable.oic_auto_awesome, "External icon pack", iconPackLabel()) { iconPackDialog() }
+        kit.row(group, R.drawable.oic_palette, "Change an app's icon",
+            "Any app gets its own shape and colours — long-press it on Home for the same screen") { pickAppForIcon() }
+        kit.row(group, R.drawable.oic_apps, "Apply a look to every app",
+            "${perAppLookCount()} apps have their own look") { applyLookToAll() }
         kit.sectionTitle(box, "OEA's own icon")
         group = kit.group(box)
         kit.row(group, R.drawable.oic_grid_view, "OEA app icon",
@@ -975,6 +981,65 @@ open class OeaSystemToolsActivity : Activity() {
             )
         }
     }
+
+    /**
+     * Opens the per-app icon picker for one app, chosen from a list.
+     *
+     * A second door to the same screen as Home's long-press "Change icon", for the
+     * two cases the long-press cannot serve: an app that is not currently on Home,
+     * and a user who goes looking for icons in Settings first.
+     */
+    private fun pickAppForIcon() {
+        // apps() serves from the engine's warm list and falls back to a background
+        // query; querying the PackageManager here would freeze Settings on a phone
+        // with a couple of hundred apps.
+        val apps = apps().sortedBy { it.label.lowercase() }
+        if (apps.isEmpty()) {
+            toast("No apps to change")
+            return
+        }
+        val labels = apps.map { "${it.label} — ${OeaIconOverrides.look(this, it.packageName, it.className.takeIf { c -> c.isNotBlank() }).let { l -> if (l.isDefault) "default" else l.summary() }}" }
+        kit.choose("Change an app's icon", "Each app keeps its own shape and colours.", labels, 0) { which ->
+            apps.getOrNull(which)?.let { app ->
+                startActivity(
+                    com.oea.launcher.icons.OeaIconPickerActivity.intent(
+                        this, app.packageName, app.className.takeIf { it.isNotBlank() }, app.label
+                    )
+                )
+            }
+        }
+    }
+
+    /**
+     * Applies one look to every app that has not chosen its own.
+     *
+     * "Every app" is the part that cannot be done one app at a time on a phone with
+     * two hundred of them, so it is here as a deliberate, confirmable action. Apps
+     * that already have their own look are left alone: a bulk action must not quietly
+     * undo a choice someone made by hand.
+     */
+    private fun applyLookToAll() {
+        val forms = OeaIconStyles.FORMS
+        val labels = forms.map { it.label }
+        kit.choose("Apply to every app", "Apps you have already styled by hand keep their own look.", labels, 0) { which ->
+            val form = forms.getOrNull(which) ?: return@choose
+            kit.choose("Colour for every app", "This sets the same palette on all of them.", OeaIconStyles.COLOURS.map { it.label }, 0) { colourWhich ->
+                val colour = OeaIconStyles.COLOURS.getOrNull(colourWhich) ?: return@choose
+                val look = OeaIconStyles.Look(form.id, colour.id)
+                val applied = OeaIconOverrides.applyToAll(
+                    this,
+                    look,
+                    apps().map { it.packageName to it.className.takeIf { c -> c.isNotBlank() } },
+                )
+                OeaIconController.shared(this).invalidate()
+                toast("$applied apps now use ${look.summary()}")
+                rerender()
+            }
+        }
+    }
+
+    /** How many apps carry a look of their own. */
+    private fun perAppLookCount(): Int = runCatching { OeaIconOverrides.lookCount(this) }.getOrDefault(0)
 
     // ================================================================== modes
 

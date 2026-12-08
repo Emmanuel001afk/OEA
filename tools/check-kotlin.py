@@ -104,6 +104,20 @@ def lex(src: str):
             ctx.append(("str", False))
             i += 1
             continue
+        if c == "`":
+            # A backtick identifier (the Kotlin style used for test names). It may
+            # contain apostrophes - `a form alone keeps the app's own colours` - so
+            # it has to be consumed here. Left to the single-quote branch below, an
+            # apostrophe opened a char literal that swallowed newlines and the rest
+            # of the file, and the checker then reported balance errors on valid
+            # code, with the wrong line number.
+            j = src.find("`", i + 1)
+            if j < 0:
+                i += 1
+                continue
+            line += src.count("\n", i, j)
+            i = j + 1
+            continue
         if c == "'":
             j = i + 1
             while j < n and src[j] != "'":

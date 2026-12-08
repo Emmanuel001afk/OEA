@@ -278,6 +278,9 @@ internal class OeaWorkspaceMenus(private val w: OeaWorkspace) {
             }
             actions += Action(R.drawable.oic_splitscreen, "Split") { splitWith(app) }
             actions += Action(R.drawable.oic_select_window, "Float") { floating(app) }
+            // Offered for every app, OEA's own bundled ones included. They used to
+            // be skipped by a check further up that treated "built-in" as "fixed",
+            // which is the one place the user most expects to be able to restyle.
             actions += Action(R.drawable.oic_palette, "Change icon") { w.openIconPicker(app) }
             if (virtualCloneId != null) {
                 actions += Action(R.drawable.oic_layers, "Manage H&S") { OeaMiniApps.open(context, "voice") }
