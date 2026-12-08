@@ -972,6 +972,18 @@ object OeaCalculatorApp {
         override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
             super.onSizeChanged(w, h, oldw, oldh)
             if (w <= 0 || h <= 0) return
+            // Cancel whatever is in flight *before* the buffers below are replaced.
+            //
+            // This is the cause of the ArrayIndexOutOfBoundsException this view used to
+            // report: a render started at one size keeps running after a rotation or a
+            // layout change, and its row flush writes into the new, smaller `pixels`
+            // array using the old width and row numbers. The write lands far past the
+            // end — 116,000 elements past it in the case that produced the log — and the
+            // exception escapes on the render worker.
+            //
+            // Bumping the generation makes `cancelled` true for that render, and every
+            // `post` it has queued is dropped by the token check.
+            generation++
             // A new size means a new bitmap, and the old picture is the wrong shape.
             codes = null
             pixels = null
@@ -1034,12 +1046,22 @@ object OeaCalculatorApp {
             val cap = maxIterations
             val chosen = palette
             val token = ++generation
-            val current = drawnWidth
-            val height = drawnHeight
+            // The two arrays must agree before either is written. `codes` is replaced on
+            // a resize and `pixels` with it, but a resize between the reads above and
+            // the writes below would make `source.indices` run past `target` — the same
+            // class of fault, one call site over.
+            val width = bitmap?.width ?: return
+            val height = bitmap?.height ?: return
+            val count = OeaFractalSurface.recolourCount(source.size, target.size, width, height)
+            if (count <= 0) return
             progressRows = height
             worker.execute(orderly {
-                for (index in source.indices) target[index] = OeaFractalEngine.colour(source[index], chosen, cap)
-                post(token) { bitmap?.setPixels(target, 0, current, 0, 0, current, height); invalidate() }
+                for (index in 0 until count) target[index] = OeaFractalEngine.colour(source[index], chosen, cap)
+                post(token) {
+                    if (token != generation) return@post
+                    bitmap?.setPixels(target, 0, width, 0, 0, width, height)
+                    invalidate()
+                }
             })
         }
 
@@ -1113,18 +1135,44 @@ object OeaCalculatorApp {
             })
         }
 
-        /** Colours rows [from]..[to] of [source] into the bitmap, in one blit. */
+        /**
+         * Colours rows [from]..[to] of [source] into the bitmap, in one blit.
+         *
+         * The bounds here are not belt-and-braces: [source] was allocated for the size
+         * the render started at, and [pixels] may already belong to a newer size. The
+         * caller cancels stale renders, but a cancellation races the loop that is
+         * already running, so this must be correct on its own rather than trusting the
+         * token to have won. It previously was not, which is what put an
+         * ArrayIndexOutOfBoundsException in the diagnostics log.
+         *
+         * Every index is derived from the target's own geometry once [width] is known to
+         * divide into it, so a mismatch rows * width against the real buffer is caught
+         * by the range check rather than by an exception on a worker thread.
+         */
         private fun flush(source: LongArray, from: Int, to: Int, width: Int, cap: Int) {
             val target = pixels ?: return
-            if (to < from) return
+            val picture = bitmap ?: return
+            // The target's real shape, not the caller's idea of it. This used to be
+            // worked out here with a handful of manual comparisons, which was one
+            // forgotten term away from the crash it was meant to prevent; it is now
+            // OeaFractalSurface, where the arithmetic is unit-tested.
+            val plan = OeaFractalSurface.plan(
+                sourceWidth = width,
+                sourceRows = if (width > 0) source.size / width else 0,
+                targetWidth = picture.width,
+                targetRows = picture.height,
+                from = from,
+                to = to
+            ) ?: return
+            if (!OeaFractalSurface.indicesInRange(plan, source.size, target.size)) return
             val chosen = paletteChoice
-            for (row in from..to) {
-                val offset = row * width
-                for (x in 0 until width) {
+            for (row in plan.firstRow..plan.lastRow) {
+                val offset = row * plan.width
+                for (x in 0 until plan.width) {
                     target[offset + x] = OeaFractalEngine.colour(source[offset + x], chosen, cap)
                 }
             }
-            bitmap?.setPixels(target, from * width, width, 0, from, width, to - from + 1)
+            picture.setPixels(target, plan.firstRow * plan.width, plan.width, 0, plan.firstRow, plan.width, plan.rows)
             invalidate()
         }
 
