@@ -50,7 +50,6 @@ internal class OeaFilesBrowse(
     private val kit: OeaKit,
     private val content: LinearLayout,
     private val onOpenItem: (OeaFileIndex.Item) -> Unit,
-    private val onOpenPath: (OeaStorage.Root, String?) -> Unit,
     /**
      * Opens a granted root in the Console's own folder browser.
      *
