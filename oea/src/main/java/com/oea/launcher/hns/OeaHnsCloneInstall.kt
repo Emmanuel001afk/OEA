@@ -43,9 +43,14 @@ internal object OeaHnsCloneInstall {
      * Opens the install flow for [record]. Safe to call from anywhere: the work
      * itself happens in [OeaHnsCloneInstallActivity], off the main thread.
      */
-    fun request(context: Context, record: OeaHnsStore.CloneRecord) {
+    fun request(
+        context: Context,
+        record: OeaHnsStore.CloneRecord,
+        thenFloat: Boolean = false
+    ) {
         val intent = Intent(context.applicationContext, OeaHnsCloneInstallActivity::class.java)
             .putExtra(OeaHnsCloneInstallActivity.EXTRA_CLONE_ID, record.id)
+            .putExtra(OeaHnsCloneInstallActivity.EXTRA_THEN_FLOAT, thenFloat)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         runCatching { context.startActivity(intent) }
             .onFailure { android.util.Log.w("OeaHns", "Clone install could not start", it) }
@@ -127,11 +132,20 @@ internal object OeaHnsCloneInstall {
     }
 
     /** The PendingIntent Android delivers the install result to. */
-    fun resultIntent(context: Context, cloneId: String, clonePackage: String): PendingIntent {
+    fun resultIntent(
+        context: Context,
+        cloneId: String,
+        clonePackage: String,
+        thenFloat: Boolean = false
+    ): PendingIntent {
         val intent = Intent(context.applicationContext, OeaHnsCloneInstallActivity::class.java)
             .setAction(OeaHnsCloneInstallActivity.ACTION_INSTALL_RESULT)
             .putExtra(OeaHnsCloneInstallActivity.EXTRA_CLONE_ID, cloneId)
             .putExtra(OeaHnsCloneInstallActivity.EXTRA_CLONE_PACKAGE, clonePackage)
+            // The result intent is a different Intent object from the one that
+            // started this screen, so the "float it afterwards" instruction has to
+            // travel with it or the success handler will not know to.
+            .putExtra(OeaHnsCloneInstallActivity.EXTRA_THEN_FLOAT, thenFloat)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         // FLAG_MUTABLE only exists from API 31; below that a PendingIntent is
         // mutable by default, which is what the install status needs it to be.

@@ -1,46 +1,18 @@
 package com.oea.launcher.hns
 
-import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
-import android.content.ContextWrapper
-import android.content.Intent
-import android.content.SharedPreferences
-import android.content.pm.PackageManager
-import android.content.res.AssetManager
-import android.content.res.Configuration
-import android.content.res.Resources
-import android.database.DatabaseErrorHandler
-import android.database.sqlite.SQLiteDatabase
-import android.graphics.Color
-import android.os.Build
-import android.os.Bundle
 import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.View
-import android.view.ViewGroup
-import android.webkit.CookieManager
-import android.webkit.DownloadListener
-import android.webkit.PermissionRequest
-import android.webkit.ValueCallback
-import android.webkit.WebChromeClient
-import android.webkit.WebResourceRequest
-import android.webkit.WebSettings
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.ProgressBar
-import android.widget.ScrollView
-import android.widget.TextView
 import com.oea.launcher.R
 import com.oea.launcher.miniapps.OeaMiniApps
-import com.oea.launcher.multitask.OeaMultitaskIntents
 import com.oea.launcher.ui.OeaKit
 import com.oea.launcher.ui.OeaPalette
 import com.oea.launcher.ui.OeaTheme
 import com.oea.launcher.ui.OeaType
-import java.io.File
-import java.lang.reflect.Method
-import java.util.Locale
 
 /**
  * OEA's in-process Clone & Workspace Host Engine.

@@ -109,7 +109,10 @@ class OeaHnsCloneInstallActivity : Activity() {
                     detail.text = "Android will ask you to confirm. That prompt is the system's, " +
                         "and OEA cannot skip it."
                 }
-                val pending = OeaHnsCloneInstall.resultIntent(this, cloneId, prepared.report.clonePackage)
+                val pending = OeaHnsCloneInstall.resultIntent(
+                    this, cloneId, prepared.report.clonePackage,
+                    thenFloat = intent.getBooleanExtra(EXTRA_THEN_FLOAT, false)
+                )
                 OeaHnsCloneInstall.install(this, prepared, pending)
                 runOnUiThread {
                     progress.visibility = android.view.View.GONE
@@ -148,9 +151,15 @@ class OeaHnsCloneInstallActivity : Activity() {
                 }
                 Toast.makeText(
                     this,
-                    "${record?.displayLabel ?: "The clone"} is installed. Float and Split will use it now.",
-                    Toast.LENGTH_LONG
+                    "${record?.displayLabel ?: "The clone"} is installed.",
+                    Toast.LENGTH_SHORT
                 ).show()
+                // The user asked to float this app, not to install it. Finishing
+                // here and telling them to try again is one step more than they
+                // asked for, and the step they are most likely to give up on.
+                if (intent.getBooleanExtra(EXTRA_THEN_FLOAT, false) && record != null) {
+                    OeaHnsFloatManager.openFloating(this, record)
+                }
                 finish()
                 return true
             }
@@ -174,6 +183,7 @@ class OeaHnsCloneInstallActivity : Activity() {
     companion object {
         const val EXTRA_CLONE_ID = "com.oea.launcher.hns.CLONE_ID"
         const val EXTRA_CLONE_PACKAGE = "com.oea.launcher.hns.CLONE_PACKAGE"
+        const val EXTRA_THEN_FLOAT = "com.oea.launcher.hns.THEN_FLOAT"
         const val ACTION_INSTALL_RESULT = "com.oea.launcher.hns.INSTALL_RESULT"
     }
 }
