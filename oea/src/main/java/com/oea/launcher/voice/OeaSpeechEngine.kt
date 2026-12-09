@@ -3,6 +3,7 @@ package com.oea.launcher.voice
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
 import android.media.AudioManager
 import android.os.Bundle
 import android.speech.RecognitionListener
@@ -89,6 +90,42 @@ object OeaSpeechEngine {
         return SpeechRecognizer.isRecognitionAvailable(context)
     }
 
+    /**
+     * What to tell the user when there is no recogniser to listen with.
+     *
+     * A phone with no Google app and no OEM voice service has nothing that can turn
+     * speech into text, and pretending otherwise just leaves a mic button that does
+     * nothing. This says which case it is and where to look.
+     */
+    fun recognizerAdvice(context: Context): String {
+        if (isAvailable(context)) return "Speech recognition is available on this phone."
+        return "This phone has no speech recognition service, so Voice cannot listen. " +
+            "Install a voice input service (for example the Google app), or use the " +
+            "on-device recogniser if your phone offers one in Settings › Languages & input."
+    }
+
+    /**
+     * Tries the on-device recogniser first when the phone has one.
+     *
+     * `createOnDeviceSpeechRecognizer` only exists from API 31, and a phone without
+     * a supported model returns errors from it. So this asks for it, and the caller
+     * falls back to the normal path if it never becomes ready.
+     */
+    fun onDeviceAvailable(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < 31) return false
+        return runCatching {
+            SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+        }.getOrDefault(false)
+    }
+
+    /** A recogniser bound to this phone's own model, when it has one. */
+    fun createOnDeviceRecognizer(context: Context): SpeechRecognizer? {
+        if (!onDeviceAvailable(context)) return null
+        return runCatching {
+            SpeechRecognizer.createOnDeviceSpeechRecognizer(context.applicationContext)
+        }.getOrNull()
+    }
+
     fun hasPermission(context: Context): Boolean {
         return context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
     }
@@ -130,7 +167,10 @@ object OeaSpeechEngine {
         }
         try {
             speechRecognizer?.destroy()
-            speechRecognizer = SpeechRecognizer.createSpeechRecognizer(context.applicationContext).apply {
+            // Prefer the phone's own on-device recogniser: it works with no network
+            // and keeps the audio on the phone. Falls back to the default service.
+            speechRecognizer = (createOnDeviceRecognizer(context)
+                ?: SpeechRecognizer.createSpeechRecognizer(context.applicationContext)).apply {
                 setRecognitionListener(object : RecognitionListener {
                     override fun onReadyForSpeech(params: Bundle?) {
                         listener.onReady()

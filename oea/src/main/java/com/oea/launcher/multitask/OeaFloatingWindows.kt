@@ -7,8 +7,10 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.provider.Settings
 import com.oea.launcher.hns.OeaHnsFloatManager
+import com.oea.launcher.hns.OeaHnsCloneInstall
 import com.oea.launcher.hns.OeaHnsStore
 import com.oea.launcher.model.OeaAppInfo
+import com.oea.launcher.multitask.projection.OeaLiveWindowManager
 
 /**
  * Entry point for OEA's Floating Multitasking Window.
@@ -61,6 +63,30 @@ object OeaFloatingWindows {
      * returns the linked clone or seamlessly auto-provisions one if [OeaHnsStore.autoCloneOnMultitask]
      * is enabled (default true).
      */
+    /**
+     * The clone that stands for a package, named by package rather than by app entry.
+     *
+     * Settings and the split launcher only know a package name, so they cannot use
+     * [resolveOeaClone]. This resolves the same way — an existing clone of that
+     * package, else a new one when auto-clone is on — and returns null when there is
+     * nothing and OEA is not allowed to create it.
+     */
+    fun resolveOeaCloneByPackage(
+        context: Context,
+        packageName: String,
+        label: String
+    ): OeaHnsStore.CloneRecord? {
+        OeaHnsStore.findForApp(context, packageName, null)?.let { return it }
+        if (!OeaHnsStore.autoCloneOnMultitask(context)) return null
+        return OeaHnsStore.ensureClone(
+            context = context,
+            packageName = packageName,
+            className = "",
+            label = label,
+            showInLauncher = false
+        )
+    }
+
     fun resolveOeaClone(context: Context, app: OeaAppInfo): OeaHnsStore.CloneRecord? {
         OeaHnsStore.cloneIdFromClass(app.className)?.let { cid ->
             OeaHnsStore.byId(context, cid)?.let { return it }
@@ -81,21 +107,59 @@ object OeaFloatingWindows {
         if (defaultMode(context) == MODE_NATIVE) {
             return OeaMultitaskLauncher.launchFloating(context, app)
         }
-        // MODE_OEA: Use OEA's own Display-over-other-apps floating window manager directly!
-        // Never chain or fall back to Android Freeform, and never require Accessibility.
-        if (!OeaHnsFloatManager.canDrawFloating(context)) {
-            return OeaMultitaskLauncher.Result(
-                false,
-                "Allow \"Display over other apps\" once in OEA Settings › Multitasking so OEA can draw floating windows."
-            )
+        // MODE_OEA. OEA's own mini-apps float natively: their Views are OEA's, so
+        // they go straight into an OEA overlay window with no projection at all.
+        if (app.packageName == context.packageName) {
+            if (!OeaHnsFloatManager.canDrawFloating(context)) {
+                return OeaMultitaskLauncher.Result(
+                    false,
+                    "Allow \"Display over other apps\" once in OEA Settings › Multitasking so OEA can draw floating windows."
+                )
+            }
+            val clone = resolveOeaClone(context, app)
+                ?: return OeaMultitaskLauncher.Result(
+                    false,
+                    "${app.label} has no H&S workspace instance yet. Clone it in H&S or enable Auto-prepare in H&S Settings."
+                )
+            val out = OeaHnsFloatManager.openFloating(context, clone)
+            return OeaMultitaskLauncher.Result(out.success, out.message)
         }
+
+        // Everything else is a real app, and OEA cannot host a real app's views.
+        // It can only host a clone of it, on a display OEA owns.
         val clone = resolveOeaClone(context, app)
             ?: return OeaMultitaskLauncher.Result(
                 false,
-                "${app.label} has no H&S workspace instance yet. Clone it in H&S or enable Auto-prepare in H&S Settings."
+                "${app.label} has no H&S clone yet. Clone it in H&S, or turn on Auto-prepare in H&S Settings."
             )
-        val out = OeaHnsFloatManager.openFloating(context, clone)
-        return OeaMultitaskLauncher.Result(out.success, out.message)
+        return launchClone(context, clone)
+    }
+
+    /**
+     * Floats [clone] as a real app on a private display, or starts cloning it if it
+     * has not been installed yet.
+     *
+     * There is no third branch. A clone that is not installed cannot be drawn, and
+     * the one thing this must never do is draw a browser in its place.
+     */
+    private fun launchClone(context: Context, clone: OeaHnsStore.CloneRecord): OeaMultitaskLauncher.Result {
+        if (!clone.installed) {
+            OeaHnsCloneInstall.request(context, clone)
+            return OeaMultitaskLauncher.Result(
+                true,
+                "${clone.displayLabel} is being cloned now. Android will ask you to confirm the install; " +
+                    "float it again afterwards and it will open as a real app."
+            )
+        }
+        val service = OeaFloatingWindowService.instance()
+            ?: return OeaMultitaskLauncher.Result(
+                false,
+                "Turn on OEA Assistant so OEA can show ${clone.displayLabel} in a window. " +
+                    "It is off right now — OEA needs it to reach into an app it does not own."
+            )
+        val message = OeaLiveWindowManager.start(service, clone.installedPackage, clone.displayLabel)
+        val started = OeaLiveWindowManager.find(clone.installedPackage, null) != null
+        return OeaMultitaskLauncher.Result(started, message)
     }
 
     /** Opens [app] on the legacy accessibility floating workspace when explicitly requested. */

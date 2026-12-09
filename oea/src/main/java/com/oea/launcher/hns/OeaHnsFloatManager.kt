@@ -22,6 +22,7 @@ import android.widget.TextView
 import com.oea.launcher.R
 import com.oea.launcher.icons.OeaIconController
 import com.oea.launcher.multitask.OeaFloatingWindowService
+import com.oea.launcher.multitask.projection.OeaLiveWindowManager
 import kotlin.math.abs
 
 /**
@@ -109,6 +110,61 @@ object OeaHnsFloatManager {
      * If that clone is already floating, restores and brings it to front.
      */
     fun openFloating(context: Context, record: OeaHnsStore.CloneRecord): FloatOutcome {
+        // An installed clone is a real app in its own process. OEA cannot mount its
+        // views, so it is shown on a private display instead — the same way any other
+        // real app is floated. The in-process window below is only for clones that
+        // are not installed yet, where the only honest content is the install button.
+        if (record.installed && !record.ownApp) {
+            val service = OeaFloatingWindowService.instance()
+                ?: return FloatOutcome(
+                    false,
+                    "Turn on OEA Assistant so OEA can show ${record.displayLabel} in a window. " +
+                        "It is off right now — OEA needs it to reach into an app it does not own."
+                )
+            val message = OeaLiveWindowManager.start(service, record.installedPackage, record.displayLabel)
+            return FloatOutcome(OeaLiveWindowManager.find(record.installedPackage, null) != null, message)
+        }
+
+        synchronized(sessions) {
+            val existing = sessions.firstOrNull { it.clone.id == record.id }
+            if (existing != null) {
+                if (existing.minimised) restoreSession(existing)
+                return FloatOutcome(true, "${record.displayLabel} is open in OEA floating window.")
+            }
+            if (sessions.size >= MAX_WINDOWS) {
+                return FloatOutcome(
+                    false,
+                    "All $MAX_WINDOWS OEA floating window slots are open. Close one first."
+                )
+            }
+        }
+
+        // OEA's own apps are Views and need an Activity to be built in. Without one
+        // the only thing that could be drawn is a stand-in, and a stand-in is not the
+        // app — so bring a host up first and mount into it when it is ready.
+        if (record.sourcePackage == context.applicationContext.packageName &&
+            !OeaHnsFloatHostActivity.alive()
+        ) {
+            // Bring a host Activity up, then mount into it. If Android refuses to
+            // start one, say so — a floating window that reports success and draws
+            // nothing is worse than a clear failure.
+            var refused: String? = null
+            OeaHnsFloatHostActivity.obtain(
+                context,
+                then = { host -> openFloatingIn(host, record) },
+                onUnavailable = {
+                    refused = "${record.displayLabel} could not be opened in a floating window. " +
+                        "Android would not let OEA start the window host."
+                }
+            )
+            // The callback runs synchronously when the launch is refused outright.
+            refused?.let { return FloatOutcome(false, it) }
+            return FloatOutcome(true, "Opening ${record.displayLabel} in a floating window.")
+        }
+        return openFloatingIn(context, record)
+    }
+
+    private fun openFloatingIn(context: Context, record: OeaHnsStore.CloneRecord): FloatOutcome {
         synchronized(sessions) {
             val existing = sessions.firstOrNull { it.clone.id == record.id }
             if (existing != null) {
@@ -163,11 +219,8 @@ object OeaHnsFloatManager {
         val controller = OeaHnsRuntime.mount(
             baseContext = overlayCtx,
             record = record,
-            hostActivity = null,
-            fileChooserHook = null,
-            onTitleChanged = {
-                // Keep clean app label in title bar
-            }
+            hostActivity = OeaHnsFloatHostActivity.companionActivity(),
+            onInstallRequested = { clone -> OeaHnsCloneInstall.request(overlayCtx, clone) }
         )
 
         val windowRoot = object : FrameLayout(overlayCtx) {
@@ -250,23 +303,8 @@ object OeaHnsFloatManager {
             },
             LinearLayout.LayoutParams(dp(28), dp(28)).apply { marginEnd = dp(4) }
         )
-        // Reload / Desktop toggle on long-press
-        val refreshBtn = smallHeaderBtn(R.drawable.oic_refresh, "Reload (hold for Desktop/Companion mode)") {
-            controller.reload()
-        }.apply {
-            setOnLongClickListener {
-                val nowDesktop = controller.toggleDesktopMode()
-                if (nowDesktop != null) {
-                    android.widget.Toast.makeText(
-                        overlayCtx,
-                        if (nowDesktop) "Desktop / Companion mode ON" else "Mobile mode ON",
-                        android.widget.Toast.LENGTH_SHORT
-                    ).show()
-                }
-                true
-            }
-        }
-        titleBar.addView(refreshBtn, LinearLayout.LayoutParams(dp(28), dp(28)).apply { marginEnd = dp(4) })
+        // There is no reload button. A clone is a real app, not a page: reloading
+        // is a browser concept, and the button used to sit next to a URL bar.
 
         // Expand full-screen in H&S Host
         titleBar.addView(
@@ -430,6 +468,9 @@ object OeaHnsFloatManager {
         runCatching { session.wm.removeView(session.bubbleView) }
         runCatching { session.controller.destroy() }
         OeaHnsKeepAliveService.sync(context.applicationContext)
+        // The host exists only for the windows; with the last one gone it would
+        // otherwise sit in its own task for as long as OEA runs.
+        if (synchronized(sessions) { sessions.isEmpty() }) OeaHnsFloatHostActivity.release()
     }
 
     fun closeAll(context: Context) {
@@ -444,6 +485,7 @@ object OeaHnsFloatManager {
             runCatching { s.controller.destroy() }
         }
         OeaHnsKeepAliveService.sync(context.applicationContext)
+        OeaHnsFloatHostActivity.release()
     }
 
     private fun installDragTouch(ctx: Context, handle: View, session: FloatingSession) {

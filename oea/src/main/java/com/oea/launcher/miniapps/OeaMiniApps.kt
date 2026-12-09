@@ -96,8 +96,13 @@ object OeaMiniApps {
             "console", "Console", "Central utility: diagnostics, device info, security, command system", R.drawable.ic_oea_console, OeaConsoleActivity::class.java, Style.FullBleed
         ) { host, palette -> OeaConsoleApp.build(host, palette) },
         App(
-            "voice", "H&S", "Clone apps, OEA floating & split workspace, PIN-encrypted secret vault", R.drawable.ic_oea_hns, OeaVoiceActivity::class.java, Style.FullBleed
-        ) { host, palette -> OeaVoiceApp.build(host, palette) }
+            "voice", "Voice", "Talk to your phone — speech recognition, commands and spoken replies",
+            R.drawable.ic_oea_voice, OeaVoiceActivity::class.java, Style.FullBleed
+        ) { host, palette -> OeaVoiceApp.build(host, palette) },
+        App(
+            "hns", "H&S", "Clone apps, OEA floating & split workspace, PIN-encrypted secret vault",
+            R.drawable.ic_oea_hns, OeaHnsActivity::class.java, Style.FullBleed
+        ) { host, palette -> OeaHnsEntry.build(host, palette) }
     )
 
     fun byId(id: String?): App? = all.firstOrNull { it.id == id }
