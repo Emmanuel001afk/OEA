@@ -40,7 +40,19 @@ jobs:
 
   build-and-publish-main-apk:
     needs: merge-tested-pr
-    if: needs.merge-tested-pr.outputs.merged == 'true'
+    # Publish whenever main actually changed, however it changed.
+    #
+    # This used to run only when *this* workflow performed the merge, so a PR
+    # merged by hand published nothing at all: merge-tested-pr found no open PR
+    # for the tested commit, reported merged=false, and the build was skipped.
+    # A push to main is the same event — main moved — so it publishes too.
+    # always() is required because a skipped needs-job otherwise skips this one
+    # regardless of the condition.
+    if: |
+      always() &&
+      github.event.workflow_run.conclusion == 'success' &&
+      (needs.merge-tested-pr.outputs.merged == 'true' ||
+       (github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main'))
     runs-on: ubuntu-latest
     concurrency:
       group: oea-apk-release
