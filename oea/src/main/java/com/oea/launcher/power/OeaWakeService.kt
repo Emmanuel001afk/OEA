@@ -186,6 +186,10 @@ class OeaWakeService : Service() {
             }
         }
         if (!promoted) {
+            // Nothing was promoted, so nothing may keep running. stopSelf() is right
+            // here: onCreate is only reached from a start, and Android's requirement is
+            // satisfied by the attempt having been made - it is the *absence* of the
+            // call, not its refusal, that raises the exception.
             running = false
             instance = null
             stopSelf()
@@ -242,7 +246,20 @@ class OeaWakeService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        return START_STICKY
+        // START_STICKY is what restarted this service with a null intent after Android
+        // had killed it. A restarted service is still expected to have promoted itself
+        // to the foreground within the start timeout, and if the sensors have all been
+        // unregistered by then there is nothing left for it to do - it stops in
+        // [reloadSettings] without ever calling startForeground, and Android kills the
+        // process with "Context.startForegroundService() did not then call
+        // Service.startForeground()". That is records #28 and #30 in the diagnostics
+        // log, twice in one session, each one restarting the launcher.
+        //
+        // NOT_STICKY is the honest answer: this service exists only to hold live sensor
+        // listeners, and only while a gesture is enabled. Whatever stopped it will find
+        // it again from the settings path that starts it in the first place, and a
+        // service that cannot describe why it is running should not be restarted.
+        return START_NOT_STICKY
     }
 
     override fun onDestroy() {

@@ -955,7 +955,14 @@ jobs:
       - name: Calculator engine tests
         run: |
           set -o pipefail
-          if ! ./gradlew :oea:testDebugUnitTest --tests 'com.oea.launcher.miniapps.OeaCalcEngineTest' --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle-calculator.log"; then
+          # OeaFractalProgramTest is the calculator's fractal formula path. It covers the
+          # stack-accounting fault that the diagnostics log reported as
+          # "miniapp:calculator, length=4; index=-1": an opcode running on an empty value
+          # stack threw out of a render thread and restarted the launcher.
+          if ! ./gradlew :oea:testDebugUnitTest \
+              --tests 'com.oea.launcher.miniapps.OeaCalcEngineTest' \
+              --tests 'com.oea.launcher.miniapps.OeaFractalProgramTest' \
+              --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle-calculator.log"; then
             { grep -E '^e: |FAILED|AssertionError|Exception:|What went wrong' "$RUNNER_TEMP/gradle-calculator.log" || true; } | head -60 | while IFS= read -r line; do
               printf '::error::%s\n' "${line//%/%25}"
             done
@@ -1571,7 +1578,15 @@ jobs:
       - name: EMAGE detail tests
         run: |
           set -o pipefail
-          if ! ./gradlew :oea:testDebugUnitTest --tests 'com.oea.launcher.miniapps.OeaEmageFactsTest' --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle-emage.log"; then
+          # OeaSpanLookupTest holds the gallery's span lookup to the column count of the
+          # grid it is laying out. The lookup kept the count it was built with, so
+          # tapping the columns chip threw "Item at position 0 requires 3 spans but
+          # GridLayoutManager has only 2 spans" on the UI thread - the miniapp:image
+          # records in the diagnostics log.
+          if ! ./gradlew :oea:testDebugUnitTest \
+              --tests 'com.oea.launcher.miniapps.OeaEmageFactsTest' \
+              --tests 'com.oea.launcher.ui.OeaSpanLookupTest' \
+              --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle-emage.log"; then
             { grep -E '^e: |FAILED|AssertionError|Exception:|What went wrong' "$RUNNER_TEMP/gradle-emage.log" || true; } | head -60 | while IFS= read -r line; do
               printf '::error::%s\n' "${line//%/%25}"
             done

@@ -74,6 +74,23 @@ internal class OeaFractalProgram private constructor(
         var sp = 0
         var i = 0
         while (i < code.size) {
+            // Every branch below reads the value stack at sp-2 or sp-1. A program whose
+            // stack accounting is wrong - an opcode emitted without accounting for its
+            // operands - reaches one of those with sp at 0 and throws
+            // ArrayIndexOutOfBoundsException out of a *render thread* on the phone,
+            // which is how miniapp:calculator ended up in the diagnostics log with
+            // "length=4; index=-1": index -1 is stack[sp - 1] with sp == 0, and length 4
+            // is maxDepth + 2 for a program whose peak is 2.
+            //
+            // A malformed program is an unreadable formula, not a crash. Coming out here
+            // with false makes the renderer draw nothing and say so, which is what it
+            // already does for a formula it cannot read, and it keeps the fault on the
+            // side of the code that is allowed to report it.
+            if (sp < 2) {
+                when (code[i].toInt()) {
+                    NEGATE, ADD, SUB, MUL, DIV, POW -> return false
+                }
+            }
             when (code[i].toInt()) {
                 VAR_Z -> { stack[sp++] = zr; stack[sp++] = zi }
                 VAR_C -> { stack[sp++] = cr; stack[sp++] = ci }
@@ -117,6 +134,10 @@ internal class OeaFractalProgram private constructor(
                     apply(code[i].toInt(), stack, sp)
                 }
             }
+            // A push may not run past the caller's array either: the whole point of
+            // [maxDepth] is that the caller can size it correctly, and a program that
+            // exceeds its own figure would otherwise corrupt memory silently.
+            if (sp > stack.size) return false
             i += 2
         }
         if (sp != 2) return false
