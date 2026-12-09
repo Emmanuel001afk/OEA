@@ -144,11 +144,13 @@ object OeaFloatingWindows {
      */
     private fun launchClone(context: Context, clone: OeaHnsStore.CloneRecord): OeaMultitaskLauncher.Result {
         if (!clone.installed) {
-            OeaHnsCloneInstall.request(context, clone)
+            // thenFloat: the user asked to float this app. Installing it is the
+            // means, so the window opens itself the moment Android finishes.
+            OeaHnsCloneInstall.request(context, clone, thenFloat = true)
             return OeaMultitaskLauncher.Result(
                 true,
-                "${clone.displayLabel} is being cloned now. Android will ask you to confirm the install; " +
-                    "float it again afterwards and it will open as a real app."
+                "${clone.displayLabel} is being cloned now. Android will ask you to confirm the install, " +
+                    "and the window opens as soon as it finishes."
             )
         }
         val service = OeaFloatingWindowService.instance()
