@@ -26,6 +26,9 @@ import java.io.File
  */
 internal object OeaHnsCloneInstall {
 
+    /** Delivered to nobody; see [uninstall]. */
+    private const val ACTION_UNINSTALL_RESULT = "com.oea.launcher.hns.UNINSTALL_RESULT"
+
     /** Everything [install] needs, produced off the main thread by [gather]. */
     class Prepared(
         val record: OeaHnsStore.CloneRecord,
@@ -286,7 +289,17 @@ internal object OeaHnsCloneInstall {
     fun uninstall(context: Context, packageName: String, result: PendingIntent? = null) {
         if (!packageName.startsWith(OeaAxmlPatcher.CLONE_PACKAGE_ROOT)) return
         val installer = runCatching { context.packageManager.packageInstaller }.getOrNull() ?: return
-        runCatching { installer.uninstall(packageName, result?.intentSender) }
+        // PackageInstaller.uninstall() refuses a null receiver, and a caller that does
+        // not care about the outcome still has to hand it one. A broadcast scoped to
+        // OEA's own package, with no receiver registered for it, is delivered to
+        // nobody and costs nothing.
+        val receiver = result ?: PendingIntent.getBroadcast(
+            context.applicationContext,
+            packageName.hashCode(),
+            Intent(ACTION_UNINSTALL_RESULT).setPackage(context.packageName),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        runCatching { installer.uninstall(packageName, receiver.intentSender) }
             .onFailure {
                 android.util.Log.w("OeaHns", "Could not remove $packageName", it)
             }
