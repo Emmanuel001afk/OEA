@@ -138,7 +138,14 @@ internal object OeaFileIndex {
                 continue
             }
             walked++
-            walk(context, tree, start, root.label, 0, items, seen, cancelled) {
+            walk(
+                context, tree, start, root.label, 0,
+                // The granted folder's real path, which is the only thing that can answer
+                // "is this a download folder". The label cannot: it is whatever the
+                // user's file provider calls its root.
+                rootPath = OeaStorage.documentIdOf(start) ?: root.label,
+                into = items, seen = seen, cancelled = cancelled
+            ) {
                 if (items.size >= MAX_ENTRIES) truncated = true
                 if (unreadable < 0) unreadable = 0
                 onProgress(Snapshot(System.currentTimeMillis(), items.toList(), truncated, unreadable, walked))
@@ -157,6 +164,7 @@ internal object OeaFileIndex {
         folder: Uri,
         label: String,
         depth: Int,
+        rootPath: String?,
         into: MutableList<Item>,
         seen: MutableSet<String>,
         cancelled: () -> Boolean,
@@ -167,10 +175,24 @@ internal object OeaFileIndex {
         if (!seen.add(id)) return
         val children = OeaStorage.list(context, tree, folder) ?: return
         val folderName = OeaStorage.documentName(context, folder) ?: label
+        // The *path* of the folder, which the category needs and the display name does
+        // not give. This is what made the Downloads tile read "Empty": the classifier was
+        // handed `label` - the tree's root label, e.g. "Internal storage" - so
+        // looksLikeDownloadFolder() was asked whether a file inside /storage/emulated/0/
+        // Download was "in a download folder" and was told the folder was called
+        // "Internal storage". Every plain download without a known file type fell into
+        // Other, and the tile counted nothing.
+        val folderPath = rootPath ?: OeaStorage.documentIdOf(folder) ?: folderName
         for (child in children) {
             if (into.size >= MAX_ENTRIES) return
             if (child.isDirectory) {
-                walk(context, tree, child.uri, label, depth + 1, into, seen, cancelled, progress)
+                // The child's own path, so its files are classified by where they are and
+                // not by the folder the walk happened to start in.
+                walk(
+                    context, tree, child.uri, label, depth + 1,
+                    rootPath = childPath(folderPath, child.name),
+                    into = into, seen = seen, cancelled = cancelled, progress = progress
+                )
             } else {
                 into.add(
                     Item(
@@ -178,7 +200,7 @@ internal object OeaFileIndex {
                         uri = child.uri.toString(),
                         size = child.size,
                         modified = child.lastModified,
-                        category = OeaFileCategory.of(child.name, child.mime, folderName),
+                        category = OeaFileCategory.of(child.name, child.mime, folderPath),
                         folder = folderName
                     )
                 )
@@ -186,6 +208,10 @@ internal object OeaFileIndex {
             }
         }
     }
+
+    /** [parent] + "/" + [name], without doubling a separator the provider already used. */
+    private fun childPath(parent: String, name: String): String =
+        if (parent.endsWith("/") || parent.endsWith("\\")) parent + name else "$parent/$name"
 
     // ------------------------------------------------------------------- storage
 

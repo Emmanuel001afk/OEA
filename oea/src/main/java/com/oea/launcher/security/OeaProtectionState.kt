@@ -35,6 +35,7 @@ internal object OeaProtectionState {
     private const val KEY_REVIEW = "review"
     private const val KEY_LOW = "low"
     private const val KEY_TRIGGER = "trigger"
+    private const val KEY_FINDINGS = "findings"
 
     /** The last check, or null when the rules have never run on this phone. */
     data class Snapshot(
@@ -50,9 +51,30 @@ internal object OeaProtectionState {
          * for should say so rather than appearing to be one they remember running.
          */
         val trigger: String,
+        /**
+         * The apps the check actually flagged, in the order it found them.
+         *
+         * Counts alone were the whole problem with this screen: it could say "1 app is
+         * worth checking" and had no way to name the app, so the finding could not be
+         * opened, checked or acted on - and a person reading it could not tell whether
+         * the scan had done anything at all. This is what "Check again" produced, kept
+         * so it survives the sheet being dismissed.
+         */
+        val findings: List<Flagged> = emptyList(),
     ) {
         val flagged: Int get() = high + review + low
         val clean: Boolean get() = flagged == 0
+
+        /**
+         * How many apps the card is actually offering to show.
+         *
+         * The headline names one severity at a time, so on a report of 1 high and 15 to
+         * review it said "1 app needs attention" beside a subheading that said "15 to
+         * review" - two different numbers for one check, with nothing on screen to
+         * account for the gap. Once the findings are stored the list is the collection
+         * of apps the card is pointing at, so the count comes from the list itself.
+         */
+        val named: Int get() = if (findings.isNotEmpty()) findings.size else flagged
 
         /** The headline the home card prints. Never "your phone is safe". */
         fun headline(): String = when {
@@ -63,6 +85,26 @@ internal object OeaProtectionState {
             verdict == OeaThreatEngine.Verdict.LOW ->
                 "$low ${if (low == 1) "app is" else "apps are"} worth a look"
             else -> "Nothing stood out"
+        }
+
+        /**
+         * The headline when the list of flagged apps is available, so the sentence and
+         * the rows below it are counting the same thing.
+         *
+         * "1 app needs attention" over a list of sixteen is technically true and useless:
+         * the person reading it wants to know how many apps they are being shown. The
+         * severity is still named, so the sentence keeps saying the worst of it.
+         */
+        fun summary(): String {
+            val shown = named
+            if (shown == 0) return headline()
+            val apps = if (shown == 1) "app" else "apps"
+            return when (verdict) {
+                OeaThreatEngine.Verdict.HIGH -> "$shown $apps to look at, starting with the urgent ones"
+                OeaThreatEngine.Verdict.REVIEW -> "$shown $apps are worth checking"
+                OeaThreatEngine.Verdict.LOW -> "$shown $apps worth a look"
+                else -> headline()
+            }
         }
     }
 
@@ -79,6 +121,7 @@ internal object OeaProtectionState {
             review = p.getInt(KEY_REVIEW, 0),
             low = p.getInt(KEY_LOW, 0),
             trigger = p.getString(KEY_TRIGGER, "manual") ?: "manual",
+            findings = readFindings(p.getString(KEY_FINDINGS, null)),
         )
     }
 
@@ -92,7 +135,51 @@ internal object OeaProtectionState {
             .putInt(KEY_REVIEW, report.review)
             .putInt(KEY_LOW, report.low)
             .putString(KEY_TRIGGER, trigger)
+            .putString(KEY_FINDINGS, writeFindings(report))
             .apply()
+    }
+
+    /** One flagged app, as much as the Security screen needs to show and open it. */
+    data class Flagged(
+        val packageName: String,
+        val label: String,
+        /** `HIGH`, `MEDIUM` or `LOW` — the worst finding against this app. */
+        val severity: String,
+        /** The first finding's title, so the row says *why* without opening it. */
+        val reason: String,
+        val findings: Int,
+    )
+
+    /*
+     * Stored as one line per app, tab separated, for the same reason the fault log is
+     * text: a single malformed line loses that app and no more, and the record stays
+     * readable with any editor if it ever has to be inspected by hand.
+     */
+    private fun writeFindings(report: OeaThreatEngine.Report): String =
+        report.assessments.joinToString("\n") { assessment ->
+            val worst = assessment.highest ?: OeaThreatEngine.Severity.LOW
+            listOf(
+                assessment.facts.packageName,
+                assessment.facts.label,
+                worst.name,
+                assessment.findings.firstOrNull()?.title.orEmpty(),
+                assessment.findings.size.toString(),
+            ).joinToString("\t") { it.replace('\t', ' ').replace('\n', ' ') }
+        }
+
+    private fun readFindings(raw: String?): List<Flagged> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return raw.split('\n').mapNotNull { line ->
+            val parts = line.split('\t')
+            if (parts.size < 5 || parts[0].isBlank()) return@mapNotNull null
+            Flagged(
+                packageName = parts[0],
+                label = parts[1].ifBlank { parts[0] },
+                severity = parts[2].ifBlank { "LOW" },
+                reason = parts[3],
+                findings = parts[4].toIntOrNull() ?: 1,
+            )
+        }
     }
 
     /**
