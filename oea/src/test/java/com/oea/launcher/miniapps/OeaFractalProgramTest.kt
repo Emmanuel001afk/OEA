@@ -233,7 +233,8 @@ class OeaFractalProgramTest {
         // the crash must not be the symptom.
         val program = OeaFractalProgram.compile("z^2 + c")!!
         val out = DoubleArray(2)
-        // Deliberately the smallest stack any program can need; "z^2 + c" needs 4.
+        // No room at all is the extreme case: the first value written would land at
+        // index 0 of a zero-length array, so the guard has to answer before that write.
         val tiny = DoubleArray(0)
         assertTrue("an empty stack must be refused", !program.step(tiny, 0.3, -0.4, -0.75, 0.11, 0.0, 0.0, out))
         val oneValue = DoubleArray(2)
@@ -268,10 +269,16 @@ class OeaFractalProgramTest {
                 runCatching {
                     program.step(scratch, point[0], point[1], -0.75, 0.11, -0.7, 0.27, out)
                 }.onFailure { fault ->
-                    throw AssertionError(
-                        "$formula threw at z=(${point[0]}, ${point[1]}): $fault",
-                        fault
-                    )
+                    // A pole is not a fault: it means the orbit left through a division
+                    // by zero, which the renderer draws as an escape. Newton's preset
+                    // divides by sqr(z)*3 and so poles at z = 0 by design. Anything else
+                    // - an index out of bounds above all - is what this sweep is for.
+                    if (fault !is OeaFractalProgram.Pole) {
+                        throw AssertionError(
+                            "$formula threw at z=(${point[0]}, ${point[1]}): $fault",
+                            fault
+                        )
+                    }
                 }
             }
         }

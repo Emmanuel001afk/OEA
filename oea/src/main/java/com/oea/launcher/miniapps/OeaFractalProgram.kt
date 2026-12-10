@@ -103,6 +103,10 @@ internal class OeaFractalProgram private constructor(
                     NEGATE, ADD, SUB, MUL, DIV, POW -> return false
                 }
             }
+            // Refuse before writing rather than after: a caller that passes no room at
+            // all must get "unreadable", not ArrayIndexOutOfBoundsException. The check
+            // after the write only catches a push that overflowed part-way.
+            if (sp + 2 > stack.size) return false
             when (code[i].toInt()) {
                 VAR_Z -> { stack[sp++] = zr; stack[sp++] = zi }
                 VAR_C -> { stack[sp++] = cr; stack[sp++] = ci }
