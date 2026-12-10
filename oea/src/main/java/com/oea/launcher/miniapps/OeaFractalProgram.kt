@@ -108,7 +108,14 @@ internal class OeaFractalProgram private constructor(
                 VAR_C -> { stack[sp++] = cr; stack[sp++] = ci }
                 VAR_P -> { stack[sp++] = pr; stack[sp++] = pi }
                 VAR_I -> { stack[sp++] = 0.0; stack[sp++] = 1.0 }
-                PUSH_RE -> stack[sp++] = code[i + 1]
+                // A value is *two* doubles, real then imaginary - every opcode below
+                // depends on that. PUSH_RE used to write the real part alone, which
+                // left the stack one double out of step per bare constant: `z*2`
+                // compiled to VAR_Z, PUSH_RE, MUL, and MUL's `sp -= 2` then read
+                // stack[-1] - the diagnostics log's "length=4; index=-1" for
+                // miniapp:calculator. PUSH_IM already wrote a whole value, which is
+                // what made the bug look asymmetric.
+                PUSH_RE -> { stack[sp++] = code[i + 1]; stack[sp++] = 0.0 }
                 PUSH_IM -> { stack[sp++] = 0.0; stack[sp++] = code[i + 1] }
                 NEGATE -> {
                     stack[sp - 2] = -stack[sp - 2]
@@ -518,6 +525,9 @@ internal class OeaFractalProgram private constructor(
                 c == 'c' -> { at++; emit(VAR_C); push() }
                 c == 'p' -> { at++; emit(VAR_P); push() }
                 c == 'i' -> { at++; emit(VAR_I); push() }
+                // A constant is a real value, so it is emitted as PUSH_RE and counts
+                // on the stack exactly like `z` does. The two used to disagree: the
+                // opcode pushed one double while `push()` counted a whole value.
                 c == 'e' -> { at++; emitValue(PUSH_RE, kotlin.math.E); push() }
                 c == 'π' -> { at++; emitValue(PUSH_RE, PI); push() }
                 c.isDigit() || c == '.' -> {

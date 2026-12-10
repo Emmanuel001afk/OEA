@@ -189,6 +189,43 @@ class OeaFractalProgramTest {
      * A formula that compiles into such a program is a formula that cannot be read.
      * The requirement is that it comes back as "nothing to draw", never as a throw.
      */
+    /**
+     * A bare constant pushes a whole value, not half of one.
+     *
+     * `PUSH_RE` wrote the real part alone while every other opcode wrote a `(real,
+     * imaginary)` pair, so the value stack drifted one double out of step per constant.
+     * `z*2` is the smallest formula that shows it: VAR_Z, PUSH_RE, MUL, and MUL's
+     * `sp -= 2` then reads `stack[-1]` - the diagnostics log's
+     * `miniapp:calculator, length=4; index=-1`, on an array of maxDepth + 2 = 4.
+     *
+     * These are the formulas a person types, and all of them crashed the launcher.
+     */
+    @Test
+    fun aBareConstantPushesAWholeValue() {
+        listOf(
+            "z*2", "2*z", "z+1", "1+z", "z-3", "z/2", "z^2", "3", "0.5", "e", "π",
+            "z*2+c", "2*z^2+c", "z+1+1", "4*z", "z-1", "z*e", "z*π", "0.25*z"
+        ).forEach { formula ->
+            val program = OeaFractalProgram.compile(formula)
+            assertNotNull("$formula must compile", program)
+            // Exactly the array the engine allocates, and exactly the point the test
+            // point is: a mismatch between the two is the whole fault.
+            val scratch = DoubleArray(program!!.maxDepth.coerceAtLeast(2) + 2)
+            val out = DoubleArray(2)
+            val ran = try {
+                program.step(scratch, 0.3, -0.4, -0.4, -0.4, 0.0, 0.0, out)
+            } catch (fault: ArrayIndexOutOfBoundsException) {
+                throw AssertionError(
+                    "$formula indexed outside its stack (maxDepth=${program.maxDepth}, " +
+                        "array=${scratch.size}): ${fault.message}",
+                    fault
+                )
+            }
+            assertTrue("$formula did not produce a value", ran)
+            assertTrue("$formula produced ${out[0]}, ${out[1]}", out[0].isFinite())
+        }
+    }
+
     @Test
     fun anOpcodeOnAnEmptyStackIsUnreadableRatherThanACrash() {
         // A caller that hands step() too small an array must not be able to make it
