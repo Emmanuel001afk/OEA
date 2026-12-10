@@ -402,6 +402,36 @@ jobs:
           grep -Fq 'textureView.setTransform' "$CAMERA"
           grep -Fq 'fun rotationDegrees(' "$OPTICS"
           grep -Fq 'fun coverScale(' "$OPTICS"
+          # The preview turn is decided by the buffer that arrived, not by a
+          # constant. It used to return a hard 0 whenever the activity was locked
+          # to portrait - "the window never rotates" - which is an assumption about
+          # how frames are delivered, and a phone that delivers them already turned
+          # was rotated a second time. The screenshot report was a scene running up
+          # the screen with the bottom edge moved to the left.
+          grep -Fq 'fun previewRotation(' "$OPTICS"
+          grep -Fq 'OeaCameraOptics.previewRotation(' "$CAMERA"
+          ! grep -Fq 'Treat the device as always in portrait' "$CAMERA"
+          # The matrix is the inverse of placing the buffer, so the view's centre
+          # reads the buffer's centre. Listed the other way round it shifted the
+          # picture by 1/8 of the width and showed a corner of the frame.
+          grep -Fq 'fun previewMatrix(' "$OPTICS"
+          grep -Fq 'private fun invert(' "$OPTICS"
+          grep -Fq 'must map to the buffer' \
+            oea/src/test/java/com/oea/launcher/camera/OeaCameraOpticsTest.kt
+          # How much of the frame the cover-fit hides is stated, not silent.
+          grep -Fq 'fun visibleFraction(' "$OPTICS"
+          grep -Fq 'fun coverageNote(' "$OPTICS"
+          grep -Fq 'onCoverageChanged' "$CAMERA"
+          # The container is the upright shape of the buffer, not of the chip.
+          grep -Fq 'fun previewContainerAspect(' "$OPTICS"
+          grep -Fq 'previewBufferAspect' "$CAMERA"
+          # A rear lens is chosen on its optics, not on the order the HAL lists ids.
+          grep -Fq 'fun mainLensRank(' "$OPTICS"
+          grep -Fq 'OeaCameraOptics.mainLensRank(' "$CAMERA"
+          # The camera's own EXIF tag outranks OEA's request when they disagree.
+          grep -Fq 'val deliveredAgrees' "$CAMERA"
+          # The aspect chip decides a clip's shape; the preset no longer overrides it.
+          grep -Fq 'if (aspectMode == AspectMode.FULL)' "$CAMERA"
           # Focus re-arms, and zoom respects what the lens declares.
           grep -Fq 'CONTROL_AF_TRIGGER_IDLE' "$CAMERA"
           grep -Fq 'SCALER_AVAILABLE_MAX_DIGITAL_ZOOM' "$CAMERA"

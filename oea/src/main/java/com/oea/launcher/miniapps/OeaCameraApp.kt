@@ -539,9 +539,34 @@ object OeaCameraApp {
             isOpaque = false
         }
         root.addView(textureView, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
+        /**
+         * The last buffer shape the camera reported, so the container can be the
+         * upright shape of what the lens is actually sending.
+         *
+         * Without it the container was the *chip's* shape only, and the matrix
+         * underneath turned a landscape buffer inside that container: a 4:3 chip
+         * on a portrait phone meant a 3:4 hole holding a 4:3 buffer, showing the
+         * middle of the frame while the chip claimed 4:3. The chip still decides
+         * the *capture*; this decides what can truthfully be shown of it.
+         */
+        var previewBufferAspect = 0f
+        /**
+         * The turn the matrix is using, so the container asks the same question.
+         *
+         * The container and the matrix must not decide the orientation separately:
+         * one sizing the panel for an upright buffer while the other turned that
+         * buffer sideways is exactly how a viewfinder ends up showing a cropped
+         * corner of the scene.
+         */
+        var previewTurn = 0
         fun layoutViewfinder() {
             if (root.width <= 0 || root.height <= 0) return
-            val ratio = OeaCameraOptics.frameAspect(aspect.ratio, root.height >= root.width)
+            val portraitWindow = root.height >= root.width
+            val ratio = if (previewBufferAspect > 0f) {
+                OeaCameraOptics.previewContainerAspect(previewBufferAspect, previewTurn, portraitWindow)
+            } else {
+                OeaCameraOptics.frameAspect(aspect.ratio, portraitWindow)
+            }
             val rect = OeaCameraOptics.cropRect(root.width, root.height, ratio)
             val params = textureView.layoutParams as FrameLayout.LayoutParams
             val width = rect[2] - rect[0]
@@ -596,6 +621,20 @@ object OeaCameraApp {
         // What the shutter is doing while a phone develops a picture; a still with
         // effects can take a second and a half, and a dead shutter reads as broken.
         val countdown = OeaCountdownOverlay(host)
+        // What the viewfinder cannot show. A cover-fit crops the edges to fill the
+        // panel; when that crop is large enough to compose against, it is stated
+        // rather than left for the user to discover in the finished picture.
+        val coverageNote = kit.text("", 11.5f, Color.WHITE).apply {
+            background = kit.rounded(0xC0101216.toInt(), 100)
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            visibility = View.GONE
+        }
+        root.addView(
+            coverageNote,
+            FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+                bottomMargin = dp(196)
+            }
+        )
         val savingPill = kit.text("Saving…", 12f, Color.WHITE).apply {
             background = kit.rounded(0xC0101216.toInt(), 100)
             setPadding(dp(14), dp(7), dp(14), dp(7))
@@ -657,7 +696,20 @@ object OeaCameraApp {
                     statusView.visibility = View.VISIBLE
                 }
             },
-            onReady = { onViewfinderOpen(host); refreshStudio() }
+            onReady = { onViewfinderOpen(host); refreshStudio() },
+            onCoverageChanged = { note -> host.runOnUiThread { coverageNote.text = note.orEmpty(); coverageNote.visibility = if (note == null) View.GONE else View.VISIBLE } },
+            onPreviewBuffer = { aspectOfBuffer, turn ->
+                host.runOnUiThread {
+                    if (previewBufferAspect != aspectOfBuffer || previewTurn != turn) {
+                        previewBufferAspect = aspectOfBuffer
+                        previewTurn = turn
+                        layoutViewfinder()
+                        gridOverlay.setAspect(
+                            OeaCameraOptics.previewContainerAspect(aspectOfBuffer, turn, root.height >= root.width)
+                        )
+                    }
+                }
+            }
         )
 
         retryAction = { cameraHelper.retry() }
@@ -1784,8 +1836,16 @@ object OeaCameraApp {
         // the same picture back at the decoder's working size is how a 12 MP still
         // came out of this camera as a 5 MP one. A mirrored selfie is not expressible
         // in the tag the HAL wrote, so that still costs pixels.
+        // A tag the camera wrote is authoritative. OEA decided what rotation to ask
+        // for, but the HAL decides what it actually stored the pixels as, and it
+        // records that in the file's own tag. When the two disagree the tag wins —
+        // written back untouched. Re-tagging a delivered JPEG from the *requested*
+        // rotation is how a photo tagged "already upright" could hold sideways
+        // pixels; a wrong request must never become a wrong file.
+        val deliveredAgrees = jpeg == null || deliveredTag == orientationTag
         val needsPixels = filter != FilterMode.NONE || hdr ||
-            OeaCameraEffects.needed(mode, privacy) || needsCrop || mirrorPixels
+            OeaCameraEffects.needed(mode, privacy) || needsCrop || mirrorPixels ||
+            (!deliveredAgrees && rotation != 0)
         if (jpeg != null && !needsPixels) {
             // Nothing to develop: the camera's own JPEG is the best possible file.
             val file = newPhotoFile(host, filter)
@@ -1796,6 +1856,15 @@ object OeaCameraApp {
             }
             writeExif(host, file, deliveredTag, withLocation)
             publish(host, file)
+            // What the file really is, said once, so a sideways result is visible
+            // rather than discovered later in the gallery.
+            if (!deliveredAgrees) {
+                val shape = when (rotation) {
+                    90, 270 -> "portrait"
+                    else -> "landscape"
+                }
+                toast(host, "Saved using the camera's own orientation tag · $shape")
+            }
             return file
         }
         // Turning pixels costs a second copy, so the decode target drops a little
@@ -2525,7 +2594,17 @@ object OeaCameraApp {
         initialFlash: FlashMode,
         initialAspect: AspectMode,
         private val onStatus: (String?) -> Unit,
-        private val onReady: () -> Unit
+        private val onReady: () -> Unit,
+        /**
+         * The honest coverage line, or null when the viewfinder shows the whole
+         * frame. Set from the camera thread, so the receiver posts to the UI.
+         */
+        private val onCoverageChanged: (String?) -> Unit = {},
+        /**
+         * The preview buffer the camera actually opened, so the container can be
+         * sized from it. Called on the camera thread.
+         */
+        private val onPreviewBuffer: (Float, Int) -> Unit = { _, _ -> }
     ) {
         private val main = Handler(Looper.getMainLooper())
         private var thread: HandlerThread? = null
@@ -2750,8 +2829,38 @@ object OeaCameraApp {
             onCamera { recreateSession() }
         }
 
-        fun jpegOrientation(): Int =
-            OeaCameraOptics.exifOrientation(sensorOrientation, deviceRotationDegrees(), front)
+        /**
+         * The EXIF tag to ask for, from the same measured turn the preview uses.
+         *
+         * When the buffer is already the window's shape no turn is wanted, so the
+         * tag must say "already upright" — asking for a rotation here is what let a
+         * still be labelled one way while its pixels served another.
+         */
+        private fun jpegOrientationDegrees(): Int = when (jpegOrientation()) {
+            6 -> 90
+            3 -> 180
+            8 -> 270
+            else -> 0
+        }
+
+        fun jpegOrientation(): Int {
+            val size = previewSize
+            val turn = if (size == null) {
+                OeaCameraOptics.rotationDegrees(sensorOrientation, deviceRotationDegrees(), front)
+            } else {
+                OeaCameraOptics.previewRotation(
+                    bufferAspect = OeaCameraOptics.aspectOf(size.width, size.height),
+                    sensorRotation = OeaCameraOptics.rotationDegrees(sensorOrientation, deviceRotationDegrees(), front),
+                    portraitWindow = true
+                )
+            }
+            return when (turn) {
+                90 -> 6
+                180 -> 3
+                270 -> 8
+                else -> 1
+            }
+        }
 
         /** The preview as it looks on screen, for the fallback path. */
         fun snapshot(): Bitmap? {
@@ -2798,8 +2907,21 @@ object OeaCameraApp {
                 runCatching { manager.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING) == wanted }.getOrDefault(false)
             }
             // Several rear cameras can exist (ultra-wide, telephoto, a logical
-            // multi-camera): the first one is the primary lens.
-            return matching.firstOrNull()
+            // multi-camera). Taking the first id the service lists is how a "1x"
+            // viewfinder ends up on an ultra-wide: the ids are not ordered by
+            // focal length. Prefer the lens whose field of view is closest to
+            // normal, then the physically largest sensor, which is the main one on
+            // every phone that names them.
+            if (matching.size <= 1) return matching.firstOrNull()
+            return matching.maxByOrNull { id ->
+                val chars = runCatching { manager.getCameraCharacteristics(id) }.getOrNull()
+                val focal = chars?.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
+                    ?.firstOrNull() ?: 0f
+                val sensorWidth = chars?.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)?.width ?: 0f
+                val pixels = chars?.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
+                    ?.let { it.width.toLong() * it.height } ?: 0L
+                OeaCameraOptics.mainLensRank(focal, sensorWidth, pixels)
+            }
         }
 
         private val deviceCallback = object : CameraDevice.StateCallback() {
@@ -2895,10 +3017,29 @@ object OeaCameraApp {
                 .getOrNull()
                 .orEmpty()
             val wanted = videoQuality(activity)
-            if (sizes.any { it.first == wanted.width && it.second == wanted.height }) {
-                return Size(wanted.width, wanted.height)
+            // The quality preset is a 16:9 size, so it used to win outright and the
+            // aspect chip was ignored for video on every phone: recording with 1:1
+            // selected produced a 9:16 clip whose top and bottom were never in the
+            // frame. The chip now decides the shape and the preset decides how big
+            // that shape is - a 4:3 chip records 4:3 at the preset's height rather
+            // than a 16:9 clip the viewfinder never showed.
+            if (aspectMode == AspectMode.FULL) {
+                if (sizes.any { it.first == wanted.width && it.second == wanted.height }) {
+                    return Size(wanted.width, wanted.height)
+                }
+                val picked = OeaCameraOptics.bestAspectSize(sizes, 0f, 1920L * 1080L) ?: (1280 to 720)
+                return Size(picked.first, picked.second)
             }
-            val picked = OeaCameraOptics.bestAspectSize(sizes, aspectMode.ratio, 1920L * 1080L) ?: (1280 to 720)
+            // The biggest size the camera offers at the chip's shape.
+            val chosen = sizes
+                .filter { it.first > 0 && it.second > 0 }
+                .filter { OeaCameraOptics.matchesAspect(it.first, it.second, aspectMode.ratio, 0.02f) }
+                .maxByOrNull { it.first.toLong() * it.second }
+            if (chosen != null) return Size(chosen.first, chosen.second)
+            // No offered size has this shape. Record what the camera can actually
+            // do rather than a size it will refuse - the viewfinder's coverage note
+            // is what keeps that from being a silent surprise.
+            val picked = OeaCameraOptics.bestAspectSize(sizes, 0f, 4_000_000L) ?: (1280 to 720)
             return Size(picked.first, picked.second)
         }
 
@@ -2939,6 +3080,14 @@ object OeaCameraApp {
             val preview = choosePreviewSize()
             previewSize = preview
             texture.setDefaultBufferSize(preview.width, preview.height)
+            onPreviewBuffer(
+                OeaCameraOptics.aspectOf(preview.width, preview.height),
+                OeaCameraOptics.previewRotation(
+                    bufferAspect = OeaCameraOptics.aspectOf(preview.width, preview.height),
+                    sensorRotation = OeaCameraOptics.rotationDegrees(sensorOrientation, deviceRotationDegrees(), front),
+                    portraitWindow = textureView.height >= textureView.width
+                )
+            )
             val surface = Surface(texture)
             runCatching { previewSurface?.release() }
             previewSurface = surface
@@ -3017,15 +3166,24 @@ object OeaCameraApp {
             runCatching { active.setRepeatingRequest(builder.build(), null, handler) }
         }
 
+        /**
+         * How the *phone* is being held, in degrees.
+         *
+         * This used to return a hard 0 whenever the activity was locked to
+         * portrait, on the reasoning that "the window never rotates". The window
+         * does not, but the sensor correction is not about the window: it is how
+         * far the delivered frame has to be turned to be upright, and that depends
+         * on how the phone is physically held. Feeding in a constant 0 meant the
+         * viewfinder turned a landscape buffer inside a portrait window and hid
+         * most of it, and the same wrong value went into JPEG_ORIENTATION, so a
+         * still could be tagged "already upright" while its pixels were sideways.
+         *
+         * Reading the real rotation is correct for both cases the lock produces:
+         * held upright it is 0 and nothing changes, and held sideways the buffer is
+         * turned so the preview reads right in the portrait window - which is what
+         * the window lock was trying to approximate.
+         */
         private fun deviceRotationDegrees(): Int {
-            // The camera activity is locked to portrait in the manifest, so the
-            // window never rotates. If we still used the physical device rotation
-            // here, a phone held in landscape would rotate the preview buffer for
-            // landscape while the window stays portrait — leaving the preview
-            // sideways. Treat the device as always in portrait.
-            if (activity.requestedOrientation == android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT) {
-                return 0
-            }
             val rotation = runCatching {
                 (textureView.display ?: activity.windowManager.defaultDisplay).rotation
             }.getOrDefault(Surface.ROTATION_0)
@@ -3047,22 +3205,31 @@ object OeaCameraApp {
             val viewWidth = textureView.width.toFloat()
             val viewHeight = textureView.height.toFloat()
             if (viewWidth <= 0f || viewHeight <= 0f) return
-            val rotation = OeaCameraOptics.rotationDegrees(sensorOrientation, deviceRotationDegrees(), front)
-            val bufferWidth = size.width.toFloat()
-            val bufferHeight = size.height.toFloat()
-            val scale = OeaCameraOptics.coverScale(viewWidth, viewHeight, bufferWidth, bufferHeight, rotation)
+            // The turn is decided by the buffer that actually arrived, not by the
+            // sensor's mounting plus an assumption about how frames are delivered.
+            val rotation = OeaCameraOptics.previewRotation(
+                bufferAspect = OeaCameraOptics.aspectOf(size.width, size.height),
+                sensorRotation = OeaCameraOptics.rotationDegrees(sensorOrientation, deviceRotationDegrees(), front),
+                portraitWindow = viewHeight >= viewWidth
+            )
+            val values = OeaCameraOptics.previewMatrix(
+                viewWidth, viewHeight,
+                size.width.toFloat(), size.height.toFloat(),
+                rotation, front
+            )
             val matrix = Matrix()
-            // Buffer centre to the view centre, rotate, scale to cover, mirror a
-            // front camera — in that order, which is the order `post` composes.
-            // TextureView first stretches the buffer to its own bounds. Undo that
-            // implicit stretch before mapping buffer coordinates to the window.
-            matrix.postScale(bufferWidth / viewWidth, bufferHeight / viewHeight)
-            matrix.postTranslate(-bufferWidth / 2f, -bufferHeight / 2f)
-            matrix.postRotate(rotation.toFloat())
-            matrix.postScale(scale, scale)
-            matrix.postTranslate(viewWidth / 2f, viewHeight / 2f)
-            if (front) matrix.postScale(-1f, 1f, viewWidth / 2f, viewHeight / 2f)
+            matrix.setValues(values)
             runCatching { textureView.setTransform(matrix) }
+            // What the cover-fit is throwing away, when it is throwing away enough
+            // to matter. Silence here was the second half of the sideways-preview
+            // defect: the frame was mostly cropped and nothing on screen said so.
+            onCoverageChanged(OeaCameraOptics.coverageNote(
+                OeaCameraOptics.visibleFraction(
+                    viewWidth, viewHeight,
+                    size.width.toFloat(), size.height.toFloat(),
+                    rotation
+                )
+            ))
             // The focus square and the portrait band are placed in view space, so
             // they stay correct; the still is cropped from the buffer itself.
         }
@@ -3095,8 +3262,10 @@ object OeaCameraApp {
             )
             applyFocusDefaults(builder)
             set(builder, CaptureRequest.FLASH_MODE, if (flashMode == FlashMode.TORCH) CameraMetadata.FLASH_MODE_TORCH else CameraMetadata.FLASH_MODE_OFF)
-            set(builder, CaptureRequest.JPEG_ORIENTATION,
-                OeaCameraOptics.rotationDegrees(sensorOrientation, deviceRotationDegrees(), front))
+            // Same turn the viewfinder was built from, so the file matches what was
+            // composed on screen. jpegOrientation() measures the buffer and leaves
+            // an already-turned device alone.
+            set(builder, CaptureRequest.JPEG_ORIENTATION, jpegOrientationDegrees())
             set(builder, CaptureRequest.JPEG_QUALITY, 94.toByte())
             applyZoom(builder)
             applyExposure(builder)
