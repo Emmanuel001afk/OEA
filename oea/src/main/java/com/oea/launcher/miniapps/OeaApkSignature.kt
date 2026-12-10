@@ -1,5 +1,8 @@
 package com.oea.launcher.miniapps
 
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
 import java.security.KeyFactory
 import java.security.MessageDigest
 import java.security.Signature
@@ -100,28 +103,44 @@ internal object OeaApkSignature {
     // ------------------------------------------------------------------- reading
 
     /**
-     * Verifies the file behind [bytes].
-     *
-     * [bytes] is the whole APK. This is called on a worker: an APK can be 200 MB
-     * and the digest reads all of it.
+     * Verifies the APK held in [bytes]. Intended for tests and small files: an APK
+     * is routinely larger than the heap, and [verify] below reads one without
+     * holding it.
      */
-    fun verify(bytes: ByteArray): Result {
-        val eocd = findEocd(bytes)
+    fun verify(bytes: ByteArray): Result = verify(BytesSource(bytes))
+
+    /** Verifies the APK in [file] without reading it into memory. */
+    fun verify(file: File): Result = runCatching {
+        java.io.FileInputStream(file).use { input -> verify(ChannelSource(input.channel)) }
+    }.getOrElse { Result(error = it.message ?: "the file could not be read") }
+
+    /**
+     * Verifies the APK behind [channel], which must be seekable.
+     *
+     * This is the entry point a document picker's file descriptor can use, so an
+     * imported .apk is checked without first being copied or loaded whole.
+     */
+    fun verify(channel: FileChannel): Result = runCatching {
+        verify(ChannelSource(channel))
+    }.getOrElse { Result(error = it.message ?: "the file could not be read") }
+
+    private fun verify(source: Source): Result {
+        val eocd = findEocd(source)
             ?: return Result(error = "the archive has no end record, so it cannot be checked")
-        val cdOffset = u32(bytes, eocd + 16).toInt()
-        if (cdOffset < 32 || cdOffset > bytes.size) {
+        val cdOffset = u32(source, eocd + 16)
+        if (cdOffset < 32 || cdOffset > source.length) {
             return Result(error = "the central directory offset is outside the file")
         }
         // The magic sits in the last 16 bytes before the central directory.
-        if (!matches(bytes, cdOffset - 16, MAGIC)) {
+        if (!matches(source, cdOffset - 16, MAGIC)) {
             return Result(error = "this APK is not signed with a signature OEA can check")
         }
-        val blockSize = u64(bytes, cdOffset - 24)
-        val blockStart = (cdOffset - blockSize - 8).toInt()
+        val blockSize = u64(source, cdOffset - 24)
+        val blockStart = cdOffset - blockSize - 8
         if (blockStart < 0 || blockStart + 8 > cdOffset) {
             return Result(error = "the signature block points outside the file")
         }
-        if (u64(bytes, blockStart) != blockSize) {
+        if (u64(source, blockStart) != blockSize) {
             return Result(error = "the signature block is not the size it claims")
         }
 
@@ -130,14 +149,14 @@ internal object OeaApkSignature {
         var cursor = blockStart + 8
         val pairsEnd = cdOffset - 24
         while (cursor + 12 <= pairsEnd) {
-            val length = u64(bytes, cursor)
+            val length = u64(source, cursor)
             if (length < 4 || cursor + 8 + length > pairsEnd) break
-            val id = u32(bytes, cursor + 8)
-            if (id == V2_ID) {
-                v2 = bytes.copyOfRange(cursor + 12, (cursor + 8 + length).toInt())
+            val id = u32(source, cursor + 8)
+            if (id == V2_ID.toLong()) {
+                v2 = source.readAt(cursor + 12, (length - 4).toInt())
                 break
             }
-            cursor += (8 + length).toInt()
+            cursor += 8 + length
         }
         val block = v2 ?: return Result(error = "this APK's signature block has no v2 signature in it")
 
@@ -150,7 +169,7 @@ internal object OeaApkSignature {
         // file that has been tampered with, not a file with a spare signature.
         var lastError: String? = null
         for (signer in signers) {
-            val outcome = verifySigner(bytes, signer, blockStart, cdOffset, eocd)
+            val outcome = verifySigner(source, signer, blockStart, cdOffset, eocd)
             if (outcome.verified) return outcome
             lastError = outcome.error
         }
@@ -159,11 +178,11 @@ internal object OeaApkSignature {
 
     /** Checks one signer: the digest of the file, then the signature over it. */
     private fun verifySigner(
-        bytes: ByteArray,
+        source: Source,
         signer: Signer,
-        blockStart: Int,
-        cdOffset: Int,
-        eocd: Int
+        blockStart: Long,
+        cdOffset: Long,
+        eocd: Long
     ): Result {
         // Pick a signature algorithm both halves agree on. A block lists several
         // so older platforms can verify it; they must agree on the digest too.
@@ -180,7 +199,7 @@ internal object OeaApkSignature {
         val signatureBytes = signer.signatures[algorithmId]
             ?: return Result(error = "the block has no signature for its own algorithm")
 
-        val computed = contentDigest(bytes, blockStart, cdOffset, eocd, chosen.hash)
+        val computed = contentDigest(source, blockStart, cdOffset, eocd, chosen.hash)
             ?: return Result(error = "the file could not be hashed")
         if (!computed.contentEquals(stored)) {
             return Result(
@@ -238,10 +257,10 @@ internal object OeaApkSignature {
      * signer saw, in which the block did not exist.
      */
     private fun contentDigest(
-        bytes: ByteArray,
-        blockStart: Int,
-        cdOffset: Int,
-        eocd: Int,
+        source: Source,
+        blockStart: Long,
+        cdOffset: Long,
+        eocd: Long,
         algorithm: String
     ): ByteArray? = runCatching {
         // Each section is hashed in 1 MiB chunks, each chunk prefixed with 0xa5,
@@ -250,34 +269,36 @@ internal object OeaApkSignature {
         // match the one Android computes, so a correctly signed APK would be
         // reported as tampered with.
         val out = java.io.ByteArrayOutputStream()
-        out.write(sectionDigest(bytes, 0, blockStart, algorithm))
-        out.write(sectionDigest(bytes, cdOffset, eocd, algorithm))
+        out.write(sectionDigest(source, 0, blockStart, algorithm))
+        out.write(sectionDigest(source, cdOffset, eocd, algorithm))
         // The end record, with the patched offset. It is copied because the file's
         // own bytes must not be modified.
-        val tail = bytes.copyOfRange(eocd, bytes.size)
+        val tail = source.readAt(eocd, (source.length - eocd).toInt())
         if (tail.size >= 20) {
-            val patched = blockStart.toLong()
+            val patched = blockStart
             tail[16] = (patched and 0xFF).toByte()
             tail[17] = ((patched shr 8) and 0xFF).toByte()
             tail[18] = ((patched shr 16) and 0xFF).toByte()
             tail[19] = ((patched shr 24) and 0xFF).toByte()
         }
-        out.write(sectionDigest(tail, 0, tail.size, algorithm))
+        out.write(sectionDigest(BytesSource(tail), 0, tail.size.toLong(), algorithm))
         out.toByteArray()
     }.getOrNull()
 
     private const val CHUNK_SIZE = 1024 * 1024
+    private const val STREAM_BUFFER = 256 * 1024
     private const val CHUNK_PREFIX = 0xA5
     private const val DIGEST_PREFIX = 0x5A
 
-    private fun sectionDigest(bytes: ByteArray, from: Int, to: Int, algorithm: String): ByteArray {
+    private fun sectionDigest(source: Source, from: Long, to: Long, algorithm: String): ByteArray {
         val chunks = ArrayList<ByteArray>()
         var at = from
         while (at < to) {
             val end = minOf(at + CHUNK_SIZE, to)
             val md = MessageDigest.getInstance(algorithm)
             md.update(CHUNK_PREFIX.toByte())
-            md.update(bytes, at, end - at)
+            // One chunk at a time, so the file's size never becomes the heap's size.
+            source.stream(at, end) { data, offset, length -> md.update(data, offset, length) }
             chunks += md.digest()
             at = end
         }
@@ -345,8 +366,13 @@ internal object OeaApkSignature {
             val digests = LinkedHashMap<Int, ByteArray>()
             val digestCursor = Cursor(digestsBlob)
             while (digestCursor.remaining() > 0) {
-                val algorithm = digestCursor.u32()
-                digests[algorithm] = digestCursor.prefixed()
+                // Each record is itself length-prefixed, and only inside it does the
+                // algorithm id sit in front of a length-prefixed digest. Reading the
+                // record's length as though it were the algorithm id made every
+                // genuinely signed APK in existence parse as malformed.
+                val record = Cursor(digestCursor.prefixed())
+                val algorithm = record.u32()
+                digests[algorithm] = record.prefixed()
             }
 
             val certificates = ArrayList<ByteArray>()
@@ -358,8 +384,11 @@ internal object OeaApkSignature {
             val signatures = LinkedHashMap<Int, ByteArray>()
             val signatureCursor = Cursor(signaturesBlob)
             while (signatureCursor.remaining() > 0) {
-                val algorithm = signatureCursor.u32()
-                signatures[algorithm] = signatureCursor.prefixed()
+                // Same nesting as the digests: a length-prefixed record, then the
+                // algorithm id and a length-prefixed signature inside it.
+                val record = Cursor(signatureCursor.prefixed())
+                val algorithm = record.u32()
+                signatures[algorithm] = record.prefixed()
             }
 
             out += Signer(signedData, digests, certificates, signatures, publicKey)
@@ -368,6 +397,105 @@ internal object OeaApkSignature {
     }
 
     // --------------------------------------------------------------- the bytes
+
+    /**
+     * The minimum the verifier needs from an APK.
+     *
+     * Everything except the content digest reads a few bytes at a known offset, and
+     * the digest streams the file a chunk at a time, so an APK of any size can be
+     * checked without holding it in memory. Reading the whole file used to be how
+     * this was done, which is why checking a large imported .apk ran out of memory.
+     */
+    private interface Source {
+        /** The file's length in bytes. */
+        val length: Long
+
+        /** Reads up to [count] bytes at [offset], stopping at the end of the file. */
+        fun readAt(offset: Long, count: Int): ByteArray
+
+        /** Hands the bytes in [from, to) to [sink] in chunks, as (data, offset, length). */
+        fun stream(from: Long, to: Long, sink: (ByteArray, Int, Int) -> Unit)
+    }
+
+    /** An APK already in memory. Used by the tests and by the patched end record. */
+    private class BytesSource(private val bytes: ByteArray) : Source {
+        override val length: Long = bytes.size.toLong()
+
+        override fun readAt(offset: Long, count: Int): ByteArray {
+            val at = offset.toInt()
+            if (at < 0 || at >= bytes.size) return ByteArray(0)
+            val end = minOf(at + count.toLong(), bytes.size.toLong()).toInt()
+            return bytes.copyOfRange(at, end)
+        }
+
+        override fun stream(from: Long, to: Long, sink: (ByteArray, Int, Int) -> Unit) {
+            val at = from.toInt()
+            val length = (to - from).toInt().coerceAtMost(bytes.size - at)
+            if (length > 0) sink(bytes, at, length)
+        }
+    }
+
+    /**
+     * An APK on disk, read through a seekable channel.
+     *
+     * A fixed buffer is reused for every chunk, so the memory this needs does not
+     * grow with the file. The buffer must not be retained by [Source.stream]'s sink,
+     * which is why the digest consumes it immediately.
+     */
+    private class ChannelSource(private val channel: FileChannel) : Source {
+        override val length: Long = channel.size()
+        private val buffer = ByteArray(STREAM_BUFFER)
+
+        override fun readAt(offset: Long, count: Int): ByteArray {
+            val want = minOf(count.toLong(), length - offset).coerceAtLeast(0L).toInt()
+            val out = ByteArray(want)
+            var done = 0
+            while (done < want) {
+                val got = channel.read(ByteBuffer.wrap(out, done, want - done), offset + done)
+                if (got <= 0) break
+                done += got
+            }
+            return if (done == want) out else out.copyOf(done)
+        }
+
+        override fun stream(from: Long, to: Long, sink: (ByteArray, Int, Int) -> Unit) {
+            var at = from
+            while (at < to) {
+                val want = minOf(buffer.size.toLong(), to - at).toInt()
+                var done = 0
+                while (done < want) {
+                    val got = channel.read(ByteBuffer.wrap(buffer, done, want - done), at + done)
+                    if (got <= 0) break
+                    done += got
+                }
+                if (done <= 0) break
+                sink(buffer, 0, done)
+                at += done
+            }
+        }
+    }
+
+    private fun u32(source: Source, at: Long): Long {
+        val b = source.readAt(at, 4)
+        if (b.size < 4) throw IllegalStateException("truncated")
+        return u32(b, 0).toLong() and 0xFFFFFFFFL
+    }
+
+    private fun u64(source: Source, at: Long): Long {
+        val b = source.readAt(at, 8)
+        if (b.size < 8) throw IllegalStateException("truncated")
+        return u64(b, 0)
+    }
+
+    private fun matches(source: Source, at: Long, text: String): Boolean {
+        if (at < 0 || at + text.length > source.length) return false
+        val b = source.readAt(at, text.length)
+        if (b.size != text.length) return false
+        for (i in text.indices) {
+            if (b[i] != text[i].code.toByte()) return false
+        }
+        return true
+    }
 
     private fun u32(b: ByteArray, o: Int): Int =
         (b[o].toInt() and 0xFF) or ((b[o + 1].toInt() and 0xFF) shl 8) or
@@ -389,13 +517,22 @@ internal object OeaApkSignature {
         return true
     }
 
-    /** The end-of-central-directory record, found the same way the zip reader does. */
-    private fun findEocd(b: ByteArray): Int? {
-        var i = b.size - 22
+    /**
+     * The end-of-central-directory record, found the same way the zip reader does.
+     *
+     * A zip comment can be 64 KiB, so the last 66 KiB always holds the record. That
+     * is the whole reason this can run against a file instead of a byte array: the
+     * record is at the end, and nothing else about it needs the middle.
+     */
+    private fun findEocd(source: Source): Long? {
+        val window = minOf(source.length, 66_000L).toInt()
+        val start = source.length - window
+        val tail = source.readAt(start, window)
+        var i = tail.size - 22
         while (i >= 0) {
-            if (u32(b, i) == 0x06054B50) {
-                val commentLength = (b[i + 20].toInt() and 0xFF) or ((b[i + 21].toInt() and 0xFF) shl 8)
-                if (i + 22 + commentLength == b.size) return i
+            if (u32(tail, i) == 0x06054B50) {
+                val commentLength = (tail[i + 20].toInt() and 0xFF) or ((tail[i + 21].toInt() and 0xFF) shl 8)
+                if (i + 22 + commentLength == tail.size) return start + i
             }
             i--
         }

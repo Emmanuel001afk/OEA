@@ -1607,6 +1607,20 @@ jobs:
           grep -Fq 'OeaImageApp.EXTRA_OPEN_URI' "$FLC"
           grep -Fq 'fun everyPresetIsAFormulaTheEngineCanRead()' "$FTST"
           grep -Fq 'fun thePrincipalSquareRootOfMinusOneIsI()' "$FTST"
+          # The signature check on an imported .apk reads the file in chunks. It used
+          # to load the whole APK in order to hash it, so a large one ran out of
+          # memory before it could be checked at all. And its record parser read a
+          # record's length as though it were the algorithm id, which made every
+          # genuinely signed APK in existence parse as malformed.
+          SIG=oea/src/main/java/com/oea/launcher/miniapps/OeaApkSignature.kt
+          grep -Fq 'private interface Source' "$SIG"
+          grep -Fq 'fun verify(file: File): Result' "$SIG"
+          grep -Fq 'fun verify(channel: FileChannel): Result' "$SIG"
+          grep -Fq 'source.stream(at, end) { data, offset, length -> md.update(data, offset, length) }' "$SIG"
+          grep -Fq 'val record = Cursor(digestCursor.prefixed())' "$SIG"
+          grep -Fq 'val record = Cursor(signatureCursor.prefixed())' "$SIG"
+          ! grep -Fq 'openInputStream(target)?.use { it.readBytes() }' oea/src/main/java/com/oea/launcher/miniapps/OeaApkScreen.kt
+          ! grep -Fq 'OeaApkSignature.verify(file.readBytes())' oea/src/main/java/com/oea/launcher/security/OeaMalwareScanner.kt
           # A failed clone install stays on screen. It used to toast and finish in
           # the same frame, so Android's reason for rejecting the clone -- the only
           # thing that makes a rejected clone diagnosable -- could not be read,

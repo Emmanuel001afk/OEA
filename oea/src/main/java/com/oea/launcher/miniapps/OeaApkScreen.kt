@@ -119,12 +119,10 @@ internal class OeaApkScreen(
             }.getOrElse { OeaApk.Summary(error = it.message ?: "this file could not be read") }
 
             // The whole file has to be hashed, which is why this is here and not
-            // on the UI thread: a 200 MB APK takes a moment.
-            val checked = runCatching {
-                val whole = host.contentResolver.openInputStream(target)?.use { it.readBytes() }
-                if (whole == null) OeaApkSignature.Result(error = "Android would not read the file for checking")
-                else OeaApkSignature.verify(whole)
-            }.getOrElse {
+            // on the UI thread: a 200 MB APK takes a moment. It is hashed in
+            // chunks, because holding it whole is what made a large .apk run out
+            // of memory before it could be checked at all.
+            val checked = runCatching { verifyDocument(host, target) }.getOrElse {
                 OeaApkSignature.Result(error = it.message ?: "the signature could not be checked")
             }
 
@@ -135,6 +133,38 @@ internal class OeaApkScreen(
                 status.text = ""
                 render()
             }
+        }
+    }
+
+    /**
+     * Checks the signature of a document the user picked.
+     *
+     * The picker usually hands over a real file, which can be read at an offset, so
+     * it is checked in place. A provider that hands over a pipe cannot be read that
+     * way — there is no moving backwards in a pipe — so it is copied to cache and the
+     * copy is checked instead. Either way the APK is never held in memory whole.
+     */
+    private fun verifyDocument(host: android.app.Activity, target: android.net.Uri): OeaApkSignature.Result {
+        val descriptor = host.contentResolver.openFileDescriptor(target, "r")
+            ?: return OeaApkSignature.Result(error = "Android would not read the file for checking")
+        val stream = runCatching { android.os.ParcelFileDescriptor.AutoCloseInputStream(descriptor) }
+            .getOrElse {
+                runCatching { descriptor.close() }
+                return OeaApkSignature.Result(error = "Android would not read the file for checking")
+            }
+        val inPlace = runCatching { OeaApkSignature.verify(stream.channel) }
+        // Closing the stream closes the descriptor it was built from.
+        runCatching { stream.close() }
+        if (inPlace.isSuccess) return inPlace.getOrThrow()
+
+        val copy = java.io.File.createTempFile("oea_check_", ".apk", host.cacheDir)
+        return try {
+            host.contentResolver.openInputStream(target)?.use { raw ->
+                copy.outputStream().use { raw.copyTo(it) }
+            } ?: return OeaApkSignature.Result(error = "Android would not read the file for checking")
+            OeaApkSignature.verify(copy)
+        } finally {
+            runCatching { copy.delete() }
         }
     }
 

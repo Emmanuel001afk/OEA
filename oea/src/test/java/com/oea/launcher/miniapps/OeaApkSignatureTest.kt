@@ -96,6 +96,61 @@ class OeaApkSignatureTest {
         }
     }
 
+    /**
+     * The one positive case, and the reason this class exists.
+     *
+     * Everything else here checks a refusal. This checks that a genuinely signed
+     * APK is *accepted*, because the verifier used to mis-read the length-prefixed
+     * records inside the signature block and report every real APK as malformed --
+     * a false negative that made the check useless rather than safe.
+     *
+     * It signs with OEA's own signer and then verifies from a file, from bytes and
+     * from a channel, so the three entry points cannot drift apart.
+     */
+    @Test
+    fun aSignedApkIsAcceptedFromEveryEntryPoint() {
+        val dir = java.nio.file.Files.createTempDirectory("oea-sig").toFile()
+        try {
+            val unsigned = java.io.File(dir, "in.apk")
+            java.util.zip.ZipOutputStream(unsigned.outputStream().buffered()).use { zip ->
+                zip.putNextEntry(java.util.zip.ZipEntry("AndroidManifest.xml"))
+                zip.write(ByteArray(2048))
+                zip.closeEntry()
+            }
+            val identity = com.oea.launcher.hns.OeaHnsSigningIdentity.loadOrCreate(java.io.File(dir, "keys"))
+            val signed = java.io.File(dir, "signed.apk")
+            com.oea.launcher.hns.OeaApkV2Signer.signFile(unsigned, signed, identity)
+
+            val fromFile = OeaApkSignature.verify(signed)
+            assertTrue("from a file: " + fromFile.error, fromFile.verified)
+            assertEquals(2, fromFile.scheme)
+            assertTrue("the signer is named", fromFile.signerName.contains("OEA"))
+            assertTrue("the fingerprint is a sha-256", fromFile.fingerprint.replace(":", "").length == 64)
+
+            val fromBytes = OeaApkSignature.verify(signed.readBytes())
+            assertTrue("from bytes: " + fromBytes.error, fromBytes.verified)
+            assertEquals(fromFile.fingerprint, fromBytes.fingerprint)
+
+            val fromChannel = java.io.FileInputStream(signed).use { OeaApkSignature.verify(it.channel) }
+            assertTrue("from a channel: " + fromChannel.error, fromChannel.verified)
+            assertEquals(fromFile.fingerprint, fromChannel.fingerprint)
+
+            // And the file the signature covers is the file on disk.
+            val tampered = java.io.File(dir, "tampered.apk")
+            signed.copyTo(tampered, overwrite = true)
+            java.io.RandomAccessFile(tampered, "rw").use { raf ->
+                raf.seek(signed.length() / 2)
+                val b = ByteArray(1)
+                raf.read(b)
+                raf.seek(signed.length() / 2)
+                raf.write(byteArrayOf((b[0].toInt() xor 0x20).toByte()))
+            }
+            assertFalse("a changed file must not verify", OeaApkSignature.verify(tampered).verified)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     @Test
     fun aFailureIsNotReportedAsSigned() {
         // scheme > 0 means "this file has a signature", which is what tells the
