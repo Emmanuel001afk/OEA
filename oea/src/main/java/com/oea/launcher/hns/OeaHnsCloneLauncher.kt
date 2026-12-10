@@ -24,6 +24,10 @@ internal object OeaHnsCloneLauncher {
 
     /** Opens [record] the way its current state allows. */
     fun open(context: Context, record: OeaHnsStore.CloneRecord) {
+        // Reconcile first, so the launcher, H&S and the installer all read the same
+        // phone. Without this the record could say "installed" about a package that
+        // is gone, or about one some other key signed -- and this would launch it.
+        val record = OeaHnsCloneInstall.reconcile(context, record)
         if (record.installed) {
             if (launchInstalled(context, record)) return
             // The package is recorded as installed but Android no longer has it —
@@ -52,15 +56,6 @@ internal object OeaHnsCloneLauncher {
         return runCatching { app.startActivity(intent) }
             .onFailure { OeaFaultShield.note("hns.clone.launch", it) }
             .isSuccess
-    }
-
-    /** True when the recorded clone package is still installed on this phone. */
-    fun stillInstalled(context: Context, record: OeaHnsStore.CloneRecord): Boolean {
-        if (!record.installed) return false
-        return runCatching {
-            context.packageManager.getPackageInfo(record.installedPackage, 0)
-            true
-        }.getOrDefault(false)
     }
 
     /**
