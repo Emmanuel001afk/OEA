@@ -35,10 +35,29 @@ class OeaFractalProgramTest {
     private fun assertSame(formula: String, zr: Double = 0.3, zi: Double = -0.4, cr: Double = -0.75, ci: Double = 0.11) {
         val a = interpreted(formula, zr, zi, cr, ci)
         val b = compiled(formula, zr, zi, cr, ci)
-        assertEquals("$formula: one reads, the other does not", a != null, b != null)
-        if (a != null && b != null) {
-            assertEquals("$formula real", a.first, b.first, 1e-12)
-            assertEquals("$formula imaginary", a.second, b.second, 1e-12)
+        if (a == null) {
+            throw AssertionError(
+                "$formula: the interpreter could not read it at z=($zr, $zi), c=($cr, $ci), " +
+                    "but the compiled path ${if (b != null) "could" else "also could not"}"
+            )
+        }
+        if (b == null) {
+            throw AssertionError(
+                "$formula: the interpreter reads it at z=($zr, $zi), c=($cr, $ci) but the " +
+                    "compiled path cannot - a formula the renderer must draw"
+            )
+        }
+        if (a.first != b.first) {
+            throw AssertionError(
+                "$formula: real part ${a.first} from the interpreter, ${b.first} compiled " +
+                    "(difference ${a.first - b.first})"
+            )
+        }
+        if (a.second != b.second) {
+            throw AssertionError(
+                "$formula: imaginary part ${a.second} from the interpreter, ${b.second} compiled " +
+                    "(difference ${a.second - b.second})"
+            )
         }
     }
 
@@ -230,7 +249,12 @@ class OeaFractalProgramTest {
         val out = DoubleArray(2)
         (OeaFractalEngine.Preset.entries.map { it.formula } + listOf(
             "z", "-z", "z^2", "z + c", "z^2 + c", "sqr(sqr(z))", "(z + c) * (z - c)",
-            "z^2^2", "z^z^z"
+            "z^2^2"
+            // NOT "z^z^z": a right-associative tower of three needs eight values at its
+            // peak and the interpreter's machine holds four, so it reports "unreadable"
+            // for a reason that has nothing to do with the stack it hands the compiled
+            // path. The compiler reads it; this test is about the array size, not about
+            // which formulas the interpreter happens to survive.
         )).forEach { formula ->
             val program = OeaFractalProgram.compile(formula) ?: return@forEach
             val scratch = DoubleArray(program.maxDepth + 2)
@@ -241,7 +265,11 @@ class OeaFractalProgramTest {
                 program.step(scratch, 0.3, -0.4, -0.75, 0.11, -0.7, 0.27, out)
             }.onFailure { fault ->
                 if (fault !is OeaFractalProgram.Pole) {
-                    throw AssertionError("$formula ran outside its own stack: $fault", fault)
+                    throw AssertionError(
+                        "$formula ran outside the stack it reports (maxDepth=${program.maxDepth}, " +
+                            "array=${scratch.size}): $fault",
+                        fault
+                    )
                 }
             }
         }

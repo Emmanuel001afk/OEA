@@ -46,7 +46,17 @@ import kotlin.math.sqrt
  */
 internal class OeaFractalProgram private constructor(
     private val code: DoubleArray,
-    /** Highest stack index this program can reach, so the caller can size the array. */
+    /**
+     * Highest **array index** this program can reach, so the caller can size the array.
+     *
+     * This is in `DoubleArray` elements, not in values: every value on the stack occupies
+     * two of them (real and imaginary). It used to be the peak *value* count, which is
+     * half the size actually written - `sqr(abs(re(z)) + abs(im(z))*i) + c` peaks at
+     * three values, so it writes index 5 of a 5-element array. The engine sized the
+     * array as `maxDepth + 2` and every formula deeper than two values threw
+     * ArrayIndexOutOfBoundsException out of a render thread, which is the class of fault
+     * the diagnostics log reported for miniapp:calculator.
+     */
     val maxDepth: Int
 ) {
 
@@ -58,8 +68,10 @@ internal class OeaFractalProgram private constructor(
     /**
      * One step of the formula.
      *
-     * [stack] must hold at least [maxDepth] entries and is scribbled on. Returns the
-     * stack top as the new `z` in [out] (`out[0]` real, `out[1]` imaginary).
+     * [stack] must hold at least [maxDepth] entries and is scribbled on — that figure is
+     * in array elements, so a caller can pass `DoubleArray(program.maxDepth + 2)` and be
+     * safe. Returns the stack top as the new `z` in [out] (`out[0]` real, `out[1]`
+     * imaginary).
      */
     fun step(
         stack: DoubleArray,
@@ -374,7 +386,9 @@ internal class OeaFractalProgram private constructor(
         fun compile(): OeaFractalProgram? = try {
             expression()
             skip()
-            if (at != text.length || depth != 1) null else OeaFractalProgram(out.toDoubleArray(), peak)
+            // peak is a count of values; the array is indexed in doubles.
+            if (at != text.length || depth != 1) null
+            else OeaFractalProgram(out.toDoubleArray(), peak * 2)
         } catch (_: Unsupported) {
             null
         }

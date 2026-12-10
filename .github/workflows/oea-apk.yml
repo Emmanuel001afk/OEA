@@ -966,6 +966,18 @@ jobs:
             { grep -E '^e: |FAILED|AssertionError|Exception:|What went wrong' "$RUNNER_TEMP/gradle-calculator.log" || true; } | head -60 | while IFS= read -r line; do
               printf '::error::%s\n' "${line//%/%25}"
             done
+            # JUnit's own messages, which are what actually say what disagreed. The
+            # grep above only ever surfaced the assertion's file and line, and those
+            # annotations are truncated by GitHub, so a failure here used to be
+            # unfixable without a local JDK.
+            for f in oea/build/test-results/testDebugUnitTest/*.xml; do
+              [ -f "$f" ] || continue
+              grep -oE '<testcase name="[^"]*"|<failure message="[^"]*"' "$f" | \
+                sed -e 's/<testcase name="/TEST /' -e 's/<failure message="/  WHY /' -e 's/&#10;.*//' | \
+                head -40 | while IFS= read -r line; do
+                  printf '::error::%s\n' "${line//%/%25}"
+                done
+            done
             exit 1
           fi
       - name: Verify the calculator work
