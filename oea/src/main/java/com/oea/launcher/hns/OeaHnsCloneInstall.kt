@@ -344,9 +344,19 @@ internal object OeaHnsCloneInstall {
         PackageInstaller.STATUS_FAILURE_BLOCKED ->
             "Android blocked the install. Check that OEA is allowed to install apps " +
                 "(Settings › Apps › OEA › Install unknown apps), then try again."
-        PackageInstaller.STATUS_FAILURE_CONFLICT ->
-            "An app with this clone's package is already installed and was signed differently. " +
-                "Uninstall the old clone in Settings › Apps, then clone again."
+        PackageInstaller.STATUS_FAILURE_CONFLICT -> buildString {
+            // Android folds seven different failures into this one status --
+            // INSTALL_FAILED_ALREADY_EXISTS, _DUPLICATE_PACKAGE, _UPDATE_INCOMPATIBLE,
+            // _SHARED_USER_INCOMPATIBLE, _REPLACE_COULDNT_DELETE,
+            // _CONFLICTING_PROVIDER and _DUPLICATE_PERMISSION. Picking one and
+            // asserting it confidently is how this came to blame a stale clone for
+            // what was a redeclared permission. Android's own sentence is the only
+            // thing that says which of the seven it actually was.
+            append("Android refused this clone because it collides with something already on ")
+            append("the phone: a package of the same name, or a permission or provider ")
+            append("authority another app already owns.")
+            androidSaid(this, message, legacyStatus)
+        }
         PackageInstaller.STATUS_FAILURE_INCOMPATIBLE ->
             "This APK cannot run on this phone — its manifest requires something the " +
                 "device does not have. The original app has the same limit."

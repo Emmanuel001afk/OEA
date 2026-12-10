@@ -75,6 +75,20 @@ internal object OeaAxmlPatcher {
 
     private val PACKAGE_NAME = Regex("[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+")
 
+    /** Elements that declare a permission the app itself owns. */
+    private val PERMISSION_DECLARING_ELEMENTS =
+        setOf("permission", "permission-group", "permission-tree")
+
+    /**
+     * Attributes that *refer* to a permission by name rather than declaring one.
+     *
+     * `android:name` is deliberately absent: on most elements it names a class, and
+     * renaming a class name because it happened to equal a permission name would
+     * break the app.
+     */
+    private val PERMISSION_REFERENCE_ATTRIBUTES =
+        setOf("permission", "readPermission", "writePermission", "permissionGroup")
+
     // ------------------------------------------------------------ result
 
     data class Result(
@@ -109,6 +123,15 @@ internal object OeaAxmlPatcher {
 
     /** True when [value] is shaped like a package name rather than junk. */
     fun isValidPackageName(value: String): Boolean = PACKAGE_NAME.matches(value)
+
+    /**
+     * The name a clone gives to a permission the original app declared.
+     *
+     * Prefixed with the clone's own package, so it cannot collide with the original
+     * app's permission, with another clone's, or with anything else on the phone.
+     */
+    fun clonePermissionName(declared: String, clonePackage: String): String =
+        "$clonePackage.$declared"
 
     // ============================================================ patching
 
@@ -242,7 +265,58 @@ internal object OeaAxmlPatcher {
 
             var activitiesPatched = 0
             var providersPatched = 0
+            var permissionsRenamed = 0
             var removedSharedUserId = false
+
+            // The permissions this app declares for itself.
+            //
+            // A clone is signed with OEA's key, not the developer's. If it redeclares
+            // the original app's own permissions, Android refuses the entire install:
+            //
+            //   INSTALL_FAILED_DUPLICATE_PERMISSION (-112)
+            //
+            // because a permission has exactly one owner and the original app already
+            // owns these. The clone therefore has to own its own permissions, under
+            // names nothing else on the phone has. Collecting them first means the
+            // declarations and every reference to them can be renamed together.
+            val declaredPermissions = LinkedHashMap<String, String>()
+            for (chunk in chunks) {
+                if (chunk !is Chunk.Element) continue
+                if (chunk.name !in PERMISSION_DECLARING_ELEMENTS) continue
+                val nameAttr = chunk.attributes.firstOrNull {
+                    it.nsIdx == androidNsIdx && it.name == "name" && it.valueType == TYPE_STRING
+                } ?: continue
+                val declared = strings.getOrNull(nameAttr.rawValueIdx) ?: continue
+                declaredPermissions[declared] = clonePermissionName(declared, newPackage)
+            }
+
+            /**
+             * Rewrites the attributes in [which] whose value names one of the app's
+             * own permissions. Returns the same list when nothing matched, so callers
+             * can tell whether anything changed.
+             */
+            fun renamePermissionReferences(attrs: List<Attribute>, which: Set<String>): List<Attribute> {
+                if (declaredPermissions.isEmpty()) return attrs
+                var changed = false
+                val out = ArrayList<Attribute>(attrs.size)
+                for (attr in attrs) {
+                    if (attr.nsIdx == androidNsIdx && attr.name in which &&
+                        attr.valueType == TYPE_STRING
+                    ) {
+                        val value = strings.getOrNull(attr.rawValueIdx)
+                        val renamed = value?.let { declaredPermissions[it] }
+                        if (renamed != null) {
+                            val idx = pool.findOrAdd(renamed)
+                            out += attr.copy(rawValueIdx = idx, valueData = idx.toLong())
+                            changed = true
+                            permissionsRenamed++
+                            continue
+                        }
+                    }
+                    out += attr
+                }
+                return if (changed) out else attrs
+            }
 
             val newChunks = ArrayList<Chunk>(chunks.size)
             for (chunk in chunks) {
@@ -253,6 +327,18 @@ internal object OeaAxmlPatcher {
                 var attrs = chunk.attributes
 
                 when (chunk.name) {
+                    // The declarations themselves, so the clone owns permissions
+                    // under names the original app cannot also own.
+                    "permission", "permission-group", "permission-tree" -> {
+                        attrs = renamePermissionReferences(attrs, setOf("name"))
+                    }
+                    // And the requests for them. `android:name` is a class name on
+                    // most elements, which is why the generic pass below leaves it
+                    // alone -- but on these two it is the permission being requested,
+                    // and a request for the original name would go unanswered.
+                    "uses-permission", "uses-permission-sdk-23" -> {
+                        attrs = renamePermissionReferences(attrs, setOf("name"))
+                    }
                     "manifest" -> {
                         val out = ArrayList<Attribute>(attrs.size)
                         for (attr in attrs) {
@@ -295,6 +381,13 @@ internal object OeaAxmlPatcher {
                     }
                 }
 
+                // A component can be guarded by one of the app's own permissions
+                // (`android:permission`, `android:readPermission`, …). Those references
+                // have to follow the renamed declarations, or the component would be
+                // protected by a permission that no longer exists and nothing could
+                // reach it.
+                attrs = renamePermissionReferences(attrs, PERMISSION_REFERENCE_ATTRIBUTES)
+
                 val embeddable = chunk.name == "activity" || chunk.name == "activity-alias"
                 val resizeable = embeddable || chunk.name == "application"
                 if (embeddable || resizeable) {
@@ -335,6 +428,10 @@ internal object OeaAxmlPatcher {
                 "embeddable and resizeable"
             if (providersPatched > 0) notes += "$providersPatched provider authorit" +
                 "${if (providersPatched == 1) "y" else "ies"} rewritten"
+
+            if (permissionsRenamed > 0) notes += "$permissionsRenamed permission reference" +
+                "${if (permissionsRenamed == 1) "" else "s"} renamed to the clone's own " +
+                "(the original app owns ${declaredPermissions.keys.joinToString(", ")})"
 
             return Edit(newChunks, finalStrings, finalMap)
         }
