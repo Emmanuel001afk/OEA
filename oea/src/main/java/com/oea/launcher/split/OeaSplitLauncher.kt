@@ -105,9 +105,29 @@ object OeaSplitLauncher {
         }
 
         val clone = OeaFloatingWindows.resolveOeaClone(context, app) ?: return null
-        if (!clone.installed) return null
-        return OeaCloneSplitActivity.Target(clone.installedPackage, clone.displayLabel)
+        // A clone that exists but is not installed yet still has a package name: the
+        // cloner derives it from the source package, deterministically. Returning it
+        // lets the caller start the install below instead of refusing — which is what
+        // used to happen, and it made Auto-prepare look broken: the record had just
+        // been created, and the split still said to clone the app first.
+        val targetPackage = clone.installedPackage.ifBlank {
+            com.oea.launcher.hns.OeaAxmlPatcher.suggestedClonePackage(clone.sourcePackage)
+        }
+        return OeaCloneSplitActivity.Target(targetPackage, clone.displayLabel)
     }
+
+    /**
+     * Why a split could not start, in terms of what the user can actually change.
+     *
+     * Telling someone to turn on Auto-prepare while it is already on is worse than
+     * saying nothing, so the two cases are told apart here.
+     */
+    private fun notPrepared(context: Context, app: OeaAppInfo): String =
+        if (com.oea.launcher.hns.OeaHnsStore.autoCloneOnMultitask(context)) {
+            "${app.label} could not be prepared for OEA Split. Open H&S and clone it there, then split again."
+        } else {
+            "Clone ${app.label} in H&S first (or turn on Auto-prepare in H&S Settings)."
+        }
 
     private fun OeaAppInfo.isInstalledClone(context: Context): Boolean =
         OeaFloatingWindows.resolveOeaClone(context, this)?.installed == true
@@ -123,9 +143,9 @@ object OeaSplitLauncher {
             // as they do full screen.
             if (bothOwn) {
                 val c1 = OeaFloatingWindows.resolveOeaClone(context, first)
-                    ?: return Result(false, "Clone ${first.label} in H&S first (or turn on Auto-prepare in H&S Settings).")
+                    ?: return Result(false, notPrepared(context, first))
                 val c2 = OeaFloatingWindows.resolveOeaClone(context, second)
-                    ?: return Result(false, "Clone ${second.label} in H&S first (or turn on Auto-prepare in H&S Settings).")
+                    ?: return Result(false, notPrepared(context, second))
                 // The same component twice means two copies of one app, which is a
                 // legitimate thing to ask for — but it needs a second clone, not the
                 // same record in both panes.
@@ -140,9 +160,9 @@ object OeaSplitLauncher {
             // an installed clone; OEA's own apps can be projected directly, because
             // their activities are already embeddable.
             val t1 = splitTarget(context, first)
-                ?: return Result(false, "Clone ${first.label} in H&S first (or turn on Auto-prepare in H&S Settings).")
+                ?: return Result(false, notPrepared(context, first))
             val t2 = splitTarget(context, second)
-                ?: return Result(false, "Clone ${second.label} in H&S first (or turn on Auto-prepare in H&S Settings).")
+                ?: return Result(false, notPrepared(context, second))
             val missing = listOfNotNull(
                 first.takeIf { it.packageName != own && !it.isInstalledClone(context) },
                 second.takeIf { it.packageName != own && !it.isInstalledClone(context) }

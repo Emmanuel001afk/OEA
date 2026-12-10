@@ -164,7 +164,10 @@ class OeaHnsCloneInstallActivity : Activity() {
                 return true
             }
             else -> {
-                fail(OeaHnsCloneInstall.describeStatus(status, message), finish = true)
+                // The legacy status carries the INSTALL_PARSE_FAILED_* code, which is
+                // the single most useful fact about a rejected clone.
+                val legacy = intent.getIntExtra("android.content.pm.extra.LEGACY_STATUS", 0)
+                fail(OeaHnsCloneInstall.describeStatus(status, message, legacy), finish = true)
                 return true
             }
         }

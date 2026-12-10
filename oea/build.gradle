@@ -9,8 +9,8 @@ android {
         applicationId "com.oea.launcher"
         minSdk 26
         targetSdk 36
-        versionCode 10
-        versionName "0.4.0-alpha10"
+        versionCode 11
+        versionName "0.4.0-alpha11"
         // WebRTC ships native code; every current phone is covered by these two ABIs.
         // To run a debug build in an x86_64 emulator (the laptop route), add
         // -PextraAbi=x86_64; release builds stay phone-only.
