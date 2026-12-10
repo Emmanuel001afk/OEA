@@ -403,7 +403,12 @@ open class OeaSystemToolsActivity : Activity() {
             if (screen != "power") stopWaveTest()
             // Leaving any screen closes the vault: its PIN is only held while the grid is
             // on display, and a stale screen must not catch a later picker result.
-            if (screen != "vault") vaultScreen = null
+            // release() also wipes any decrypted copy a preview was showing, so nothing
+            // readable is left in the cache for the next app that comes along.
+            if (screen != "vault") {
+                vaultScreen?.release()
+                vaultScreen = null
+            }
             when (screen) {
                 "power" -> showPower()
                 "home" -> showHome()

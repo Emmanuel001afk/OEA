@@ -59,6 +59,9 @@ internal class OeaVaultScreen(
 
     /** Draws the vault, or the PIN prompt when it is still locked. */
     fun attach() {
+        // Anything a killed process left decrypted in the cache goes before the list is
+        // drawn, so the vault never starts by showing a file it was supposed to forget.
+        OeaVault.sweepLeftovers(host.applicationContext)
         content.removeAllViews()
         banner()
         val known = pin
@@ -256,9 +259,10 @@ internal class OeaVaultScreen(
 
         if (item.image) {
             // Decoding is a disk read plus a JPEG parse; it does not belong on the frame.
+            // The thumbnail is downsampled to the tile, so a vault of many photos costs
+            // a few small bitmaps instead of one full-size one per row.
             worker.execute {
-                val bytes = OeaVault.decryptBytes(host.applicationContext, File(host.filesDir, "vault/" + item.blob), openPin)
-                val bitmap = bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+                val bitmap = OeaVault.thumbnail(host.applicationContext, item, openPin, kit.dp(96))
                 host.runOnUiThread {
                     if (bitmap != null && !host.isDestroyed) {
                         picture.clearColorFilter()
@@ -274,15 +278,32 @@ internal class OeaVaultScreen(
 
     private fun details(item: OeaVault.Item, openPin: String) {
         kit.sheet(item.name, sizeText(item.originalBytes) + " · added " + ago(item.addedAt)) { panel, dialog ->
-            kit.note(panel, if (item.image) {
-                "This is a picture: OEA can decrypt it and write it back to the gallery."
-            } else {
-                "OEA can decrypt this and write it back to Downloads."
-            })
+            kit.note(
+                panel,
+                when {
+                    item.image -> "This is a picture: OEA can decrypt it and show it here, or write it back to the gallery."
+                    item.video -> "This is a video: OEA can decrypt it and play it here, or write it back to Movies."
+                    item.audio -> "This is audio: OEA can decrypt it and play it here, or write it back to Music."
+                    else -> "OEA can decrypt this and write it back to Downloads."
+                }
+            )
             val group = kit.group(panel)
             if (item.image) {
                 kit.row(group, R.drawable.oic_photo_library, "View now", "Shown from the decrypted bytes, not the gallery", chevron = true) {
+                    dialog.dismiss()
                     viewFull(item, openPin)
+                }
+            }
+            if (item.video) {
+                kit.row(group, R.drawable.oic_play_arrow, "Play video", "Decrypted to private cache and played here", chevron = true) {
+                    dialog.dismiss()
+                    playVideo(item, openPin)
+                }
+            }
+            if (item.audio) {
+                kit.row(group, R.drawable.oic_music_note, "Play audio", "Decrypted to private cache and played here", chevron = true) {
+                    dialog.dismiss()
+                    playAudio(item, openPin)
                 }
             }
             kit.row(group, R.drawable.oic_file_download, "Restore to phone", "Decrypts it back into Pictures or Downloads", chevron = true) {
@@ -301,6 +322,117 @@ internal class OeaVaultScreen(
                     dialog.dismiss()
                     attach()
                 }
+            }
+        }
+    }
+
+    /** Decrypted copies and players held for the current preview. */
+    private val tempFiles = ArrayList<File>()
+    private var player: android.media.MediaPlayer? = null
+
+    /** Stops playback and wipes every decrypted copy the current preview holds. */
+    private fun releaseMedia() {
+        player?.let { held ->
+            runCatching { if (held.isPlaying) held.stop() }
+            runCatching { held.release() }
+        }
+        player = null
+        tempFiles.forEach { runCatching { it.delete() } }
+        tempFiles.clear()
+    }
+
+    /** Called when this screen is dropped, so no decrypted copy outlives it. */
+    fun release() {
+        releaseMedia()
+    }
+
+    private fun previewChrome(title: String, status: android.widget.TextView?) {
+        content.removeAllViews()
+        content.addView(
+            kit.chip("‹ Vault", false) { releaseMedia(); attach() },
+            LinearLayout.LayoutParams(-2, kit.dp(38)).apply { bottomMargin = kit.dp(8) }
+        )
+        content.addView(
+            kit.text(title, 14f, kit.palette.text, OeaType.medium).apply {
+                setPadding(0, 0, 0, kit.dp(8))
+            }
+        )
+        status?.let { content.addView(it) }
+    }
+
+    /** Plays a vaulted video. The decrypted copy lives in private cache and is wiped when the preview ends. */
+    private fun playVideo(item: OeaVault.Item, openPin: String) {
+        if (!OeaVault.canHoldInCache(host, item)) {
+            toast(
+                "Not enough free space to play ${item.name} here. Restore it to Movies " +
+                    "instead, or free up space and try again."
+            )
+            return
+        }
+        releaseMedia()
+        val status = kit.text("Decrypting ${item.name}…", 13f, kit.palette.textSecondary)
+        previewChrome(item.name, status)
+        worker.execute {
+            val temp = OeaVault.decryptToCache(host.applicationContext, item, openPin, "vault_video")
+            host.runOnUiThread {
+                if (host.isDestroyed) { temp?.delete(); return@runOnUiThread }
+                content.removeView(status)
+                if (temp == null) {
+                    toast("Could not decrypt ${item.name} with this PIN.")
+                    return@runOnUiThread
+                }
+                tempFiles += temp
+                val holder = android.widget.FrameLayout(host).apply {
+                    background = kit.rounded(0xFF000000.toInt(), 14)
+                }
+                val video = android.widget.VideoView(host).apply {
+                    setVideoPath(temp.absolutePath)
+                    setOnPreparedListener { mp -> mp.isLooping = false; start() }
+                }
+                holder.addView(video, android.widget.FrameLayout.LayoutParams(-1, kit.dp(280)))
+                content.addView(holder, LinearLayout.LayoutParams(-1, kit.dp(280)))
+                kit.note(
+                    content,
+                    "Playing from a decrypted copy in OEA's private cache. It is wiped as soon as you leave."
+                )
+            }
+        }
+    }
+
+    /** Plays vaulted audio, with a pause button rather than an invisible player. */
+    private fun playAudio(item: OeaVault.Item, openPin: String) {
+        releaseMedia()
+        val status = kit.text("Decrypting ${item.name}…", 13f, kit.palette.textSecondary)
+        previewChrome(item.name, status)
+        worker.execute {
+            val temp = OeaVault.decryptToCache(host.applicationContext, item, openPin, "vault_audio")
+            host.runOnUiThread {
+                if (host.isDestroyed) { temp?.delete(); return@runOnUiThread }
+                content.removeView(status)
+                if (temp == null) {
+                    toast("Could not decrypt ${item.name} with this PIN.")
+                    return@runOnUiThread
+                }
+                tempFiles += temp
+                val held = android.media.MediaPlayer()
+                val started = runCatching {
+                    held.setDataSource(temp.absolutePath)
+                    held.prepare()
+                    held.start()
+                }.isSuccess
+                if (!started) {
+                    runCatching { held.release() }
+                    toast("That audio could not be played.")
+                    return@runOnUiThread
+                }
+                player = held
+                kit.note(content, "Playing from OEA's private cache. It is wiped as soon as you leave.")
+                content.addView(
+                    kit.tonalButton("Pause / Resume") {
+                        player?.let { if (it.isPlaying) it.pause() else it.start() }
+                    },
+                    LinearLayout.LayoutParams(-1, kit.dp(44))
+                )
             }
         }
     }
@@ -328,10 +460,26 @@ internal class OeaVaultScreen(
             }
         )
         worker.execute {
-            val bytes = OeaVault.decryptBytes(host.applicationContext, File(host.filesDir, "vault/" + item.blob), openPin)
-            val bitmap = bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+            val temp = OeaVault.decryptToCache(host.applicationContext, item, openPin, "vault_view")
+            // A 108 MP photo is 400 MB of pixels at full size; the screen cannot show
+            // more than it has, so it is decoded no larger than that.
+            val edge = host.resources.displayMetrics.let { maxOf(it.widthPixels, it.heightPixels) }
+            val bitmap = temp?.let { file ->
+                try {
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(file.path, bounds)
+                    var sample = 1
+                    while (bounds.outWidth / (sample * 2) >= edge && bounds.outHeight / (sample * 2) >= edge) {
+                        sample *= 2
+                    }
+                    BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample })
+                } finally {
+                    file.delete()
+                }
+            }
             host.runOnUiThread {
                 if (bitmap != null && !host.isDestroyed) picture.setImageBitmap(bitmap)
+                else if (!host.isDestroyed) toast("That picture could not be decoded.")
             }
         }
     }
