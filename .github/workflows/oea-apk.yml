@@ -969,15 +969,29 @@ jobs:
             exit 1
           fi
       # A failed assertion's file and line is not enough to act on, and GitHub truncates
-      # the annotations that carry the message. The JUnit XML has the real text; keeping
-      # it as an artifact is what makes a red build fixable without a local JDK.
-      - name: Keep the calculator test report
+      # the annotations that carry the message. The JUnit XML has the real text, so it is
+      # written into the job summary - which is part of the run record itself and needs
+      # no artifact download to read.
+      - name: Explain the calculator test failure
         if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: calculator-test-results
-          path: oea/build/test-results/testDebugUnitTest/*.xml
-          if-no-files-found: ignore
+        run: |
+          set -o pipefail
+          { echo "## Calculator and fractal test failures"; echo; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          for f in oea/build/test-results/testDebugUnitTest/*.xml; do
+            [ -f "$f" ] || continue
+            python3 -c "
+import sys, xml.etree.ElementTree as ET
+for case in ET.parse(sys.argv[1]).getroot().iter('testcase'):
+    failure = case.find('failure')
+    if failure is None:
+        continue
+    print('FAILED', case.get('name'))
+    for line in (failure.get('message') or '').strip().splitlines()[:6]:
+        print('  ', line[:400])
+    print()
+" "$f" >> "$GITHUB_STEP_SUMMARY" || true
+          done
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
       - name: Verify the calculator work
         run: |
           set -euo pipefail
