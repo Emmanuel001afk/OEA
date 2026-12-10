@@ -1607,6 +1607,23 @@ jobs:
           grep -Fq 'OeaImageApp.EXTRA_OPEN_URI' "$FLC"
           grep -Fq 'fun everyPresetIsAFormulaTheEngineCanRead()' "$FTST"
           grep -Fq 'fun thePrincipalSquareRootOfMinusOneIsI()' "$FTST"
+          # A failed clone install stays on screen. It used to toast and finish in
+          # the same frame, so Android's reason for rejecting the clone -- the only
+          # thing that makes a rejected clone diagnosable -- could not be read,
+          # copied or photographed. The result intent can also arrive in onCreate
+          # when the activity was reclaimed while it waited, so the views have to
+          # exist before a result is handled.
+          CIA=oea/src/main/java/com/oea/launcher/hns/OeaHnsCloneInstallActivity.kt
+          grep -Fq 'private fun fail(message: String)' "$CIA"
+          grep -Fq 'window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)' "$CIA"
+          grep -Fq 'actionButton("Try again", 0)' "$CIA"
+          grep -Fq 'actionButton("Copy details", 1)' "$CIA"
+          grep -Fq 'actionButton("Close", 2) { finish() }' "$CIA"
+          grep -Fq 'setTextIsSelectable(true)' "$CIA"
+          grep -Fq 'build()' "$CIA"
+          grep -Fq 'if (handleResult(intent)) return@guard' "$CIA"
+          ! grep -Fq 'finish = ' "$CIA"
+          ! grep -Fq 'Toast.LENGTH_LONG' "$CIA"
           # H&S keeps one set of clones in two areas, and the Pocket is the reason
           # auto-cloning stays out of the user's way: a clone that multitasking made
           # by floating or splitting is filed there, not in the shelf the user
