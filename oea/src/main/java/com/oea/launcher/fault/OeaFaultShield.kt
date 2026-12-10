@@ -493,9 +493,14 @@ object OeaFaultShield {
      * so the platform path is the fallback rather than an empty record.
      */
     private fun blockedFrames(stack: Array<StackTraceElement>): List<String> {
-        val usable = stack.filter { it.lineNumber >= 0 && !it.className.startsWith("android.") && !it.className.startsWith("java.") }
-        val ours = usable.filter { it.className.startsWith("com.oea.") }.ifEmpty { usable }
-        return ours.take(5).map { element ->
+        // Only the native stubs go. Platform *Java* frames are kept, because when the
+        // block really is inside the platform they are the entire story - record #9 in
+        // the 2026-12-10 log is an APK asset load whose stack has no OEA frame on it at
+        // all, and dropping `android.` along with the stubs left the record blank.
+        val readable = stack.filter { it.lineNumber >= 0 }
+        val ours = readable.filter { it.className.startsWith("com.oea.") }
+        val chosen = ours.ifEmpty { readable }
+        return chosen.take(5).map { element ->
             // The class matters here: the same method name appears on many screens, and a
             // stall in the gallery is a different problem from one in the vault.
             val owner = element.className.substringAfterLast('.')

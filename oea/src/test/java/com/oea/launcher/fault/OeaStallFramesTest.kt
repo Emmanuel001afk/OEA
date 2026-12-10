@@ -29,13 +29,10 @@ class OeaStallFramesTest {
 
     /** The selection logic, restated here so the test fails if the two ever diverge. */
     private fun blockedFrames(stack: Array<StackTraceElement>): List<String> {
-        val usable = stack.filter {
-            it.lineNumber >= 0 &&
-                !it.className.startsWith("android.") &&
-                !it.className.startsWith("java.")
-        }
-        val ours = usable.filter { it.className.startsWith("com.oea.") }.ifEmpty { usable }
-        return ours.take(5).map { element ->
+        val readable = stack.filter { it.lineNumber >= 0 }
+        val ours = readable.filter { it.className.startsWith("com.oea.") }
+        val chosen = ours.ifEmpty { readable }
+        return chosen.take(5).map { element ->
             val owner = element.className.substringAfterLast('.')
             "$owner.${element.methodName}(${element.lineNumber})"
         }
