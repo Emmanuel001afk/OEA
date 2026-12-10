@@ -406,7 +406,13 @@ internal object OeaAxmlPatcher {
                 encodeUtf8String(body, strings[i])
             }
             val stringsStart = 28 + strings.size * 4
-            val size = stringsStart + body.size()
+            // AOSP's validate_chunk() rejects any chunk whose headerSize or size is
+            // not a multiple of 4 (ResXMLTree::setTo then fails with BAD_TYPE, which
+            // surfaces to the installer as "Corrupt XML binary file"). aapt2 always
+            // pads the pool to a 4-byte boundary; do the same, padding with NULs
+            // after the last string, which no offset can reach.
+            val unpadded = stringsStart + body.size()
+            val size = (unpadded + 3) and 3.inv()
             val out = ByteArrayOutputStream(size)
             put16(out, CHUNK_STRING_POOL); put16(out, 28); put32(out, size.toLong())
             put32(out, strings.size.toLong())   // stringCount
@@ -416,6 +422,7 @@ internal object OeaAxmlPatcher {
             put32(out, 0)                       // stylesStart
             for (off in offsets) put32(out, off.toLong())
             out.write(body.toByteArray())
+            for (i in 0 until (size - unpadded)) out.write(0)
             return out.toByteArray()
         }
 
