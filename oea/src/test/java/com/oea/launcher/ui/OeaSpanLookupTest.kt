@@ -93,15 +93,19 @@ class OeaSpanLookupTest {
         // and the column count; positions with no header fall through to the base class,
         // which is a stub in a JVM unit test, so this only exercises the lookup's own
         // arithmetic. That arithmetic is the part the change touches.
+        // Every figure below is the formula worked out by hand rather than copied from
+        // what the code returns: group = header + 1 + (position - header - 1) / columns,
+        // integer division, with the header its own group. With three columns positions
+        // 1 and 2 are the first row and 3 is still the first row's last tile - the row
+        // boundary is at 4, because three tiles fit in one row after the header.
         assertEquals("the header is its own first group", 0, lookup.getSpanGroupIndex(0, 3))
-        // Rows after the header: group = header + 1 + (position - header - 1) / columns.
-        // Verified by hand for each: with three columns, positions 1 and 2 are the first
-        // row (group 1) and position 3 starts the second (group 2).
-        assertEquals(1, lookup.getSpanGroupIndex(2, 3))
-        assertEquals(2, lookup.getSpanGroupIndex(3, 3))
-        // The same position moves row when the grid loses a column, which is what the
-        // span-index cache must not have frozen.
-        assertEquals("with two columns position 2 starts the second row", 2, lookup.getSpanGroupIndex(2, 2))
+        assertEquals(1, lookup.getSpanGroupIndex(1, 3))
+        assertEquals(1, lookup.getSpanGroupIndex(3, 3))
+        assertEquals(2, lookup.getSpanGroupIndex(4, 3))
+        // Two columns move that boundary to 3, which is the whole point: the same tile
+        // is in a different row when the grid changes, so a cached index would be wrong.
+        assertEquals(1, lookup.getSpanGroupIndex(2, 2))
+        assertEquals(2, lookup.getSpanGroupIndex(3, 2))
         // Changing the column count drops the cache; there is no way to read the cache
         // back on the JVM, so the observable part is that the count itself followed.
         lookup.span = 2
