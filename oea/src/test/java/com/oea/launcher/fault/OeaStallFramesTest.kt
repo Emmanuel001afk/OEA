@@ -89,7 +89,13 @@ class OeaStallFramesTest {
         )
         val frames = blockedFrames(stack)
         assertTrue("a stall must never be recorded with no frames", frames.isNotEmpty())
-        assertTrue(frames.first().contains("loadFromPath"))
+        // The chain, not just the top: the top is the constructor, and the frame that
+        // says *what* was being loaded is loadFromPath further down.
+        assertTrue(
+            "the load path must survive: $frames",
+            frames.any { it.contains("loadFromPath") }
+        )
+        assertTrue("the native stub must not be the first frame: $frames", frames.first().contains("AssetManager"))
     }
 
     @Test
