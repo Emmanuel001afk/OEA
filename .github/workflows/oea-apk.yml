@@ -1700,6 +1700,24 @@ jobs:
           AXT=oea/src/test/java/com/oea/launcher/hns/OeaAxmlPatcherTest.kt
           grep -Fq 'fun writeThePatchedManifestForTheIndependentWalker' "$AXT"
           grep -Fq 'build/axml/patched-manifest.axml' "$AXT"
+          # A clone is signed with OEA's key, not the developer's. Redeclaring the
+          # original app's own permissions makes Android refuse the whole install with
+          # INSTALL_FAILED_DUPLICATE_PERMISSION, which is reported as the same
+          # STATUS_FAILURE_CONFLICT as seven other failures -- so the clone has to own
+          # its permissions under names nothing else has, and every reference to them
+          # has to follow.
+          grep -Fq 'PERMISSION_DECLARING_ELEMENTS' "$AXP"
+          grep -Fq 'PERMISSION_REFERENCE_ATTRIBUTES' "$AXP"
+          grep -Fq 'fun clonePermissionName(declared: String, clonePackage: String): String' "$AXP"
+          grep -Fq 'fun aPermissionTheAppDeclaresIsRenamedEverywhereInTheClone' "$AXT"
+          grep -Fq 'fun aPermissionAnotherAppOwnsIsLeftAlone' "$AXT"
+          test -f oea/src/test/resources/axml/permission-manifest.axml
+          python3 tools/axml-walk.py oea/src/test/resources/axml/permission-manifest.axml
+          # The conflict message must quote Android's own reason. It used to assert
+          # one of the seven possible causes -- "a clone is already installed and was
+          # signed differently" -- and sent us chasing a stale clone that did not
+          # exist, while the real cause was a redeclared permission.
+          grep -Fq '_DUPLICATE_PERMISSION' "$HCI"
           # The signature check on an imported .apk reads the file in chunks. It used
           # to load the whole APK in order to hash it, so a large one ran out of
           # memory before it could be checked at all. And its record parser read a

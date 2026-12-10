@@ -132,6 +132,47 @@ class OeaAxmlPatcherTest {
         assertTrue("the patched manifest was not written for the walker", out.isFile)
     }
 
+    private fun permissionFixture(): ByteArray {
+        val stream = javaClass.getResourceAsStream("/axml/permission-manifest.axml")
+        assertNotNull("the permission fixture is missing from src/test/resources", stream)
+        return stream.use { it.readBytes() }
+    }
+
+    @Test
+    fun aPermissionTheAppDeclaresIsRenamedEverywhereInTheClone() {
+        // A clone is signed with OEA's key, not the developer's. Redeclaring the
+        // original app's own permission makes Android refuse the whole install with
+        // INSTALL_FAILED_DUPLICATE_PERMISSION, because a permission has one owner and
+        // the original app already owns it. Every reference has to move with it.
+        val patched = OeaAxmlPatcher.patch(permissionFixture(), "com.oea.hns.clone")
+        assertNotNull("the patcher refused a manifest declaring a permission", patched)
+
+        val dump = OeaAxmlPatcher.structure(patched!!.bytes)
+        val cloneOwned = "com.oea.hns.clone.com.example.app.OWNED"
+        val leftovers = dump.replace(cloneOwned, "")
+        assertTrue(
+            "the clone still redeclares the original app's permission: $dump",
+            !leftovers.contains("com.example.app.OWNED")
+        )
+        assertTrue("no permission reference was renamed: $dump", dump.contains(cloneOwned))
+    }
+
+    @Test
+    fun aPermissionAnotherAppOwnsIsLeftAlone() {
+        // android.permission.INTERNET belongs to the framework. Renaming it would
+        // leave the clone asking for a permission nothing can grant.
+        val patched = OeaAxmlPatcher.patch(permissionFixture(), "com.oea.hns.clone")!!
+        val dump = OeaAxmlPatcher.structure(patched.bytes)
+        assertTrue(
+            "a framework permission was renamed: $dump",
+            dump.contains("android.permission.INTERNET")
+        )
+        assertTrue(
+            "a framework permission was rewritten to the clone's name: $dump",
+            !dump.contains("com.oea.hns.clone.android.permission")
+        )
+    }
+
     @Test
     fun thePackageIsStillRenamedAfterPatching() {
         val patched = OeaAxmlPatcher.patch(fixture(), "com.oea.hns.clone")
