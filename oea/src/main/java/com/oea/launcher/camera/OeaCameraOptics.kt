@@ -243,8 +243,12 @@ object OeaCameraOptics {
 
     /** [first] then [second], as `Matrix.post` composes them. */
     private fun concat(first: FloatArray, second: FloatArray): FloatArray {
-        val (a, b, c, d, e, f) = first
-        val (na, nb, nc, nd, ne, nf) = second
+        // A FloatArray only destructures to five, so the six affine values are read
+        // by index.
+        val a = first[0]; val b = first[1]; val c = first[2]
+        val d = first[3]; val e = first[4]; val f = first[5]
+        val na = second[0]; val nb = second[1]; val nc = second[2]
+        val nd = second[3]; val ne = second[4]; val nf = second[5]
         return floatArrayOf(
             na * a + nb * d,
             na * b + nb * e,
@@ -257,7 +261,8 @@ object OeaCameraOptics {
 
     /** The inverse of an affine `x' = a*x + b*y + c, y' = d*x + e*y + f`. */
     private fun invert(m: FloatArray): FloatArray {
-        val (a, b, c, d, e, f) = m
+        val a = m[0]; val b = m[1]; val c = m[2]
+        val d = m[3]; val e = m[4]; val f = m[5]
         val det = a * e - b * d
         if (kotlin.math.abs(det) < 1e-6f) return floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f)
         return floatArrayOf(
