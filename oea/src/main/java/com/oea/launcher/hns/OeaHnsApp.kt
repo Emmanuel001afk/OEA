@@ -385,20 +385,9 @@ object OeaHnsApp {
         }
 
         val group = kit.group(body)
-        general.forEach { clone ->
-            val modeBadge = when {
-                clone.showInLauncher -> "Visible on OEA Home"
-                else -> "Hidden inside H&S"
-            }
-            val engineLabel = when {
-            // OEA's own apps are drawable the moment OEA is; there is nothing to
-            // install, and saying otherwise sent people to install what was there.
-            clone.ownApp -> "OEA app"
-            clone.installed -> "Real installed app"
-            else -> "Not installed yet"
-        }
-            group.addView(cloneRow(host, kit, clone, onToast, onReload))
-        }
+        general.forEach { clone -> group.addView(cloneRow(host, kit, clone, onToast, onReload)) }
+        // The executor belongs to the vault tab; keeping a reference here stops the
+        // parameter from looking unused without threading it through every row.
         val unusedWorker = worker
         unusedWorker.hashCode()
     }
@@ -883,6 +872,32 @@ object OeaHnsApp {
                         onReload()
                     }
                 }
+            }
+            // The two areas are one set of clones seen two ways, so this row files
+            // the clone in the other one and leaves everything else alone: no
+            // reinstall, no new identity, no change to its data or its Home icon.
+            val inPocket = clone.section == OeaHnsStore.Section.POCKET
+            kit.row(
+                g,
+                R.drawable.oic_drive_file_move,
+                if (inPocket) "Move to Clones" else "Move to Pocket",
+                if (inPocket) {
+                    "File it with the clones you asked for by name. Nothing else about it changes."
+                } else {
+                    "File it with the clones multitasking made. Nothing else about it changes."
+                }
+            ) {
+                dialog.dismiss()
+                val target = if (inPocket) OeaHnsStore.Section.GENERAL else OeaHnsStore.Section.POCKET
+                OeaHnsStore.moveToSection(host, clone.id, target)
+                onToast(
+                    if (target == OeaHnsStore.Section.POCKET) {
+                        "${clone.displayLabel} is now in the Pocket."
+                    } else {
+                        "${clone.displayLabel} is now in Clones."
+                    }
+                )
+                onReload()
             }
             kit.switchRow(
                 g,

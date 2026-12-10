@@ -268,6 +268,25 @@ object OeaHnsStore {
         }
     }
 
+    /**
+     * Files a clone in the other area, and changes nothing else about it.
+     *
+     * The two areas are two ways of looking at the same clones, not two kinds of
+     * clone: [Section.POCKET] is where multitasking files what it made on its own
+     * when the user floated or split an app, and [Section.GENERAL] is the unlimited
+     * shelf for clones asked for by name. So moving is a filing change only — the
+     * installed app, its data, its signing identity and its Home icon are untouched,
+     * and nothing is re-cloned or reinstalled.
+     *
+     * @return the record as it now stands, or null if there is no such clone.
+     */
+    @Synchronized
+    fun moveToSection(context: Context, cloneId: String, section: Section): CloneRecord? {
+        val clone = byId(context, cloneId) ?: return null
+        if (clone.section == section) return clone
+        return clone.copy(section = section).also { update(context, it) }
+    }
+
     @Synchronized
     fun touchOpened(context: Context, cloneId: String) {
         val next = list(context).map {

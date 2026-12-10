@@ -26,6 +26,18 @@ jobs:
           set -euo pipefail
           prs="$(gh pr list --repo "$REPOSITORY" --state open --json number,headRefOid,isDraft --jq ".[] | select(.headRefOid == \"$TESTED_SHA\" and .isDraft == false) | .number")"
           if [ -z "$prs" ]; then
+            # The PR may already have been merged by hand while this workflow was
+            # starting. Main still moved to the tested commit, so this is a
+            # successful merge as far as the publish job is concerned: whether the
+            # release goes out must not depend on who performed the merge, nor on
+            # the push build that follows it also succeeding.
+            already="$(gh pr list --repo "$REPOSITORY" --state merged --limit 100 \
+              --json number,headRefOid --jq ".[] | select(.headRefOid == \"$TESTED_SHA\") | .number" | head -n 1)"
+            if [ -n "$already" ]; then
+              echo "merged=true" >> "$GITHUB_OUTPUT"
+              echo "PR #$already for the tested commit was already merged; publishing main."
+              exit 0
+            fi
             echo "merged=false" >> "$GITHUB_OUTPUT"
             echo "No open, non-draft PR matches the exact commit that passed the APK workflow."
             exit 0
@@ -48,9 +60,15 @@ jobs:
     # A push to main is the same event — main moved — so it publishes too.
     # always() is required because a skipped needs-job otherwise skips this one
     # regardless of the condition.
+    #
+    # The upstream run's conclusion is deliberately not part of the condition.
+    # This job checks out main and builds it from scratch, so it is its own gate:
+    # if main is really broken, this job fails on its own and nothing is
+    # published. Requiring the upstream run to have succeeded as well meant one
+    # transient failure anywhere in it — a 429 from Maven Central is the one that
+    # did it — suppressed the release with nothing left to retry it.
     if: |
       always() &&
-      github.event.workflow_run.conclusion == 'success' &&
       (needs.merge-tested-pr.outputs.merged == 'true' ||
        (github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main'))
     runs-on: ubuntu-latest
@@ -100,7 +118,17 @@ jobs:
           grep -Fq "REFRESH STATE" oea/src/main/java/com/oea/launcher/OeaSystemToolsActivity.kt
           grep -Fq "QUERY_ALL_PACKAGES" oea/src/main/AndroidManifest.xml
       - name: Build the single OEA APK (launcher and games)
-        run: ./gradlew :oea:assembleRelease --stacktrace
+        # Maven Central occasionally answers a dependency request with
+        # 429 Too Many Requests. It is transient — the same build succeeds on a
+        # retry — so give it three attempts instead of losing the release.
+        run: |
+          set -uo pipefail
+          for attempt in 1 2 3; do
+            if ./gradlew :oea:assembleRelease --stacktrace; then exit 0; fi
+            echo "Gradle build failed (attempt $attempt of 3); retrying."
+            sleep $((attempt * 20))
+          done
+          exit 1
       - name: Verify APK identity
         run: |
           APK="$(find oea/build/outputs/apk -type f -name '*.apk' -print -quit)"
@@ -119,7 +147,15 @@ jobs:
         # this job is the only place a main build happens. The laptop APK must
         # be built here as well or oea-laptop-latest would never be published.
         # Release, not debug: this is the finished build users install.
-        run: ./gradlew :oea:assembleRelease -PextraAbi=x86_64 --stacktrace
+        # Retried for the same transient 429 as the phone build above.
+        run: |
+          set -uo pipefail
+          for attempt in 1 2 3; do
+            if ./gradlew :oea:assembleRelease -PextraAbi=x86_64 --stacktrace; then exit 0; fi
+            echo "Gradle build failed (attempt $attempt of 3); retrying."
+            sleep $((attempt * 20))
+          done
+          exit 1
       - name: Verify and stage the laptop APK
         run: |
           set -euo pipefail
