@@ -25,9 +25,6 @@ import java.io.File
  */
 internal object OeaHnsCloneInstall {
 
-    /** Where the finished clone APKs are staged before the install session reads them. */
-    private const val STAGE_DIR = "hns_stage"
-
     /** Everything [install] needs, produced off the main thread by [gather]. */
     class Prepared(
         val record: OeaHnsStore.CloneRecord,
@@ -67,24 +64,24 @@ internal object OeaHnsCloneInstall {
         val app = context.applicationContext
         val splits = ArrayList<OeaApkCloner.Split>()
 
-        val imported = record.importedApkPath
-        if (imported.isNotBlank()) {
-            val file = File(imported)
-            if (!file.isFile) throw Failure("The imported .apk is no longer in H&S storage.")
-            splits += OeaApkCloner.Split("base", file.readBytes())
+        if (record.importedApkPath.isNotBlank()) {
+            val imported = File(record.importedApkPath)
+            if (!imported.isFile) throw Failure("The imported .apk is no longer in H&S storage.")
+            splits += OeaApkCloner.Split("base", imported)
         } else {
             val info = app.packageManager.getApplicationInfo(record.sourcePackage, 0)
             val base = File(info.sourceDir)
             if (!base.isFile) throw Failure("${record.displayLabel} has no APK on this phone to clone.")
-            splits += OeaApkCloner.Split("base", base.readBytes())
+            splits += OeaApkCloner.Split("base", base)
             info.splitSourceDirs?.forEachIndexed { i, dir ->
                 val split = File(dir)
-                if (split.isFile) splits += OeaApkCloner.Split("split$i", split.readBytes())
+                if (split.isFile) splits += OeaApkCloner.Split("split$i", split)
             }
         }
-
         val identity = OeaHnsSigningIdentity.loadOrCreate(File(app.filesDir, "hns_signing"))
-        val (products, report) = OeaApkCloner.clone(splits, identity)
+        val workDir = File(app.cacheDir, "hns_clone_work")
+        OeaApkCloner.cleanUp(workDir)
+        val (products, report) = OeaApkCloner.clone(splits, identity, workDir)
         val signed = OeaApkV2Signer.sha1(identity.certificate.encoded)
         return Prepared(record, products, report, signed)
     }
@@ -102,7 +99,6 @@ internal object OeaHnsCloneInstall {
         params.setAppPackageName(prepared.report.clonePackage)
         params.setInstallReason(android.content.pm.PackageManager.INSTALL_REASON_USER)
 
-        val stage = File(app.filesDir, STAGE_DIR).apply { mkdirs() }
         val sessionId = try {
             installer.createSession(params)
         } catch (t: Throwable) {
@@ -111,22 +107,26 @@ internal object OeaHnsCloneInstall {
 
         try {
             installer.openSession(sessionId).use { session ->
-                prepared.products.forEachIndexed { index, product ->
-                    val staged = File(stage, "clone_${sessionId}_$index.apk")
-                    staged.writeBytes(product.apk)
-                    staged.inputStream().use { stream ->
-                        session.openWrite(product.splitName, 0, staged.length()).use { sink ->
+                prepared.products.forEach { product ->
+                    // Each product is a file on disk, so it goes straight into the
+                    // session — no byte array, however large the app.
+                    product.file.inputStream().use { stream ->
+                        session.openWrite(product.splitName, 0, product.file.length()).use { sink ->
                             stream.copyTo(sink)
                             session.fsync(sink)
                         }
                     }
-                    staged.delete()
                 }
                 session.commit(result.intentSender)
             }
         } catch (t: Throwable) {
             runCatching { installer.abandonSession(sessionId) }
             throw Failure("The install could not be started: ${t.message ?: t.javaClass.simpleName}")
+        } finally {
+            // The session copied every APK while it was open, so the clones in the
+            // cache are only taking space now. A large app leaves ~80 MB here per
+            // clone otherwise, and nothing ever came back for it.
+            prepared.products.forEach { runCatching { it.file.delete() } }
         }
         return sessionId
     }
@@ -167,8 +167,24 @@ internal object OeaHnsCloneInstall {
         )
     }
 
-    /** A sentence for the Android status codes a user can actually act on. */
-    fun describeStatus(status: Int, message: String?): String = when (status) {
+    /** Appends Android's own explanation when it gave one. */
+    private fun androidSaid(out: StringBuilder, message: String?, legacyStatus: Int) {
+        val said = message?.trim().orEmpty()
+        if (said.isNotEmpty()) out.append(" Android said: ").append(said).append('.')
+        if (legacyStatus != 0) out.append(" (install error ").append(legacyStatus).append(")")
+    }
+
+    /**
+     * Turns Android's install result into a sentence worth reading.
+     *
+     * [message] and [legacyStatus] come from the result intent. Android puts the
+     * precise reason there — `INSTALL_PARSE_FAILED_RESOURCES_ARSC_COMPRESSED`,
+     * `INSTALL_FAILED_NO_MATCHING_ABIS` and so on — and that reason is the only
+     * thing that makes a failed clone diagnosable. Guessing at it instead, as this
+     * used to, told the user their app "verifies its own signature" when the real
+     * problem was the archive OEA had just built.
+     */
+    fun describeStatus(status: Int, message: String?, legacyStatus: Int = 0): String = when (status) {
         PackageInstaller.STATUS_FAILURE_BLOCKED ->
             "Android blocked the install. Check that OEA is allowed to install apps " +
                 "(Settings › Apps › OEA › Install unknown apps), then try again."
@@ -178,9 +194,12 @@ internal object OeaHnsCloneInstall {
         PackageInstaller.STATUS_FAILURE_INCOMPATIBLE ->
             "This APK cannot run on this phone — its manifest requires something the " +
                 "device does not have. The original app has the same limit."
-        PackageInstaller.STATUS_FAILURE_INVALID ->
-            "Android rejected the patched APK as invalid. This can happen with apps that " +
-                "verify their own signature at install time."
+        PackageInstaller.STATUS_FAILURE_INVALID -> buildString {
+            append("Android rejected the APK OEA built for this clone.")
+            androidSaid(this, message, legacyStatus)
+            append(" OEA rebuilds the app's own APK to make it a clone, and this one did " +
+                "not survive the rebuild.")
+        }
         PackageInstaller.STATUS_FAILURE_STORAGE ->
             "There is not enough storage to install this clone."
         else -> message?.takeIf { it.isNotBlank() }?.let { "Android said: $it" }

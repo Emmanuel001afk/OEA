@@ -1,7 +1,10 @@
 package com.oea.launcher.hns
 
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
 import java.io.OutputStream
+import java.io.RandomAccessFile
 import java.math.BigInteger
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
@@ -76,9 +79,23 @@ internal object OeaApkV2Signer {
     class Identity(val privateKey: PrivateKey, val certificate: X509Certificate)
 
     /** How the signing went, with enough detail to show the user. */
-    data class Outcome(val apk: ByteArray, val signerSha1: String, val signerSha256: String)
+    data class Outcome(
+        val apk: ByteArray,
+        val signerSha1: String,
+        val signerSha256: String,
+        /** Set when the signed APK was written to disk rather than held in memory. */
+        val file: File? = null
+    )
 
-    /** Signs an already-rebuilt ZIP. [apk] must have no signing block of its own. */
+    /**
+     * Signs an already-rebuilt ZIP held in memory. [apk] must have no signing block
+     * of its own.
+     *
+     * The cloner does not use this — it calls [signFile], because a large app does not
+     * fit in the heap three times over. This form is kept as the readable reference
+     * for the streaming one: same digest, same block, only the plumbing differs, and
+     * a fixture small enough to hold in memory can be checked against both.
+     */
     fun sign(apk: ByteArray, identity: Identity): Outcome {
         val eocd = findEocd(apk)
             ?: throw IllegalArgumentException("the archive has no end record")
@@ -113,6 +130,138 @@ internal object OeaApkV2Signer {
         val patchedEocd = signed.size - (apk.size - eocd)
         writeInt32(signed, patchedEocd + 16, newCdOffset)
         return Outcome(signed, sha1(identity.certificate.encoded), sha256(identity.certificate.encoded))
+    }
+
+    /**
+     * Signs [source] into [target] without loading either into memory.
+     *
+     * Same format as [sign], same digest, same block — only the plumbing differs.
+     * A 78 MB APK used to need three copies of itself in the heap; this needs a
+     * 1 MiB buffer.
+     */
+    fun signFile(source: File, target: File, identity: Identity): Outcome {
+        RandomAccessFile(source, "r").use { raf ->
+            val length = raf.length()
+            require(length >= 22) { "the archive is too short to be a ZIP" }
+            val eocd = findEocdInFile(raf, length)
+            require(eocd >= 0) { "the archive has no end record" }
+            val cdOffset = readInt32At(raf, eocd + 16).toLong()
+            require(cdOffset in 32..length) { "the central directory offset is outside the file" }
+            require(cdOffset < 24 || !magicAt(raf, cdOffset - 16)) {
+                "this archive already carries an APK Signing Block"
+            }
+
+            val contentDigest = contentDigestsFile(raf, cdOffset, eocd, length)
+            val signedData = buildSignedData(ALGORITHM_RSA_PKCS1_SHA256, contentDigest, identity.certificate)
+            val signatureBytes = Signature.getInstance("SHA256withRSA").run {
+                initSign(identity.privateKey)
+                update(signedData)
+                sign()
+            }
+            val v2Value = buildV2Value(signedData, ALGORITHM_RSA_PKCS1_SHA256, signatureBytes, identity)
+            val block = buildBlock(v2Value)
+
+            FileOutputStream(target).use { out ->
+                copyRange(raf, 0, cdOffset, out)
+                out.write(block)
+                copyRange(raf, cdOffset, eocd, out)
+                // The end record keeps its comment, but its central-directory offset
+                // must now point past the block.
+                val tail = ByteArray((length - eocd).toInt())
+                raf.seek(eocd)
+                raf.readFully(tail)
+                writeInt32(tail, 16, (cdOffset + block.size).toInt())
+                out.write(tail)
+            }
+        }
+        return Outcome(
+            apk = ByteArray(0),
+            signerSha1 = sha1(identity.certificate.encoded),
+            signerSha256 = sha256(identity.certificate.encoded),
+            file = target
+        )
+    }
+
+    private fun findEocdInFile(raf: RandomAccessFile, length: Long): Long {
+        // The end record is at most 22 bytes plus a 64 KiB comment.
+        val window = minOf(length, 22L + 65_536L).toInt()
+        val buffer = ByteArray(window)
+        raf.seek(length - window)
+        raf.readFully(buffer)
+        var at = window - 22
+        while (at >= 0) {
+            if (buffer[at] == 0x50.toByte() && buffer[at + 1] == 0x4B.toByte() &&
+                buffer[at + 2] == 0x05.toByte() && buffer[at + 3] == 0x06.toByte()
+            ) {
+                val comment = (buffer[at + 20].toInt() and 0xFF) or
+                    ((buffer[at + 21].toInt() and 0xFF) shl 8)
+                if (at + 22 + comment == window) return length - window + at
+            }
+            at--
+        }
+        return -1L
+    }
+
+    private fun readInt32At(raf: RandomAccessFile, at: Long): Int {
+        val b = ByteArray(4)
+        raf.seek(at)
+        raf.readFully(b)
+        return (b[0].toInt() and 0xFF) or ((b[1].toInt() and 0xFF) shl 8) or
+            ((b[2].toInt() and 0xFF) shl 16) or ((b[3].toInt() and 0xFF) shl 24)
+    }
+
+    private fun magicAt(raf: RandomAccessFile, at: Long): Boolean {
+        val b = ByteArray(16)
+        raf.seek(at)
+        raf.readFully(b)
+        return String(b, Charsets.ISO_8859_1) == MAGIC
+    }
+
+    private fun copyRange(raf: RandomAccessFile, from: Long, to: Long, out: OutputStream) {
+        raf.seek(from)
+        val buffer = ByteArray(CHUNK_SIZE)
+        var remaining = to - from
+        while (remaining > 0) {
+            val read = raf.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+            if (read <= 0) throw IllegalStateException("the archive ended early")
+            out.write(buffer, 0, read)
+            remaining -= read
+        }
+    }
+
+    private fun contentDigestsFile(raf: RandomAccessFile, cdOffset: Long, eocd: Long, length: Long): ByteArray {
+        val out = ByteArrayOutputStream()
+        out.write(sectionDigestFile(raf, 0, cdOffset))
+        out.write(sectionDigestFile(raf, cdOffset, eocd))
+        val tail = ByteArray((length - eocd).toInt())
+        raf.seek(eocd)
+        raf.readFully(tail)
+        writeInt32(tail, 16, cdOffset.toInt())
+        out.write(sectionDigest(tail, 0, tail.size))
+        return out.toByteArray()
+    }
+
+    private fun sectionDigestFile(raf: RandomAccessFile, from: Long, to: Long): ByteArray {
+        val chunkDigests = ArrayList<ByteArray>()
+        raf.seek(from)
+        val buffer = ByteArray(CHUNK_SIZE)
+        var remaining = to - from
+        while (remaining > 0) {
+            val read = raf.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+            if (read <= 0) throw IllegalStateException("the archive ended early")
+            val md = MessageDigest.getInstance(HASH)
+            md.update(CHUNK_PREFIX.toByte())
+            md.update(buffer, 0, read)
+            chunkDigests += md.digest()
+            remaining -= read
+        }
+        val md = MessageDigest.getInstance(HASH)
+        md.update(DIGEST_PREFIX.toByte())
+        val count = ByteArray(4)
+        writeInt32(count, 0, chunkDigests.size)
+        md.update(count)
+        for (chunk in chunkDigests) md.update(chunk)
+        return md.digest()
     }
 
     // ------------------------------------------------------------ content digest
