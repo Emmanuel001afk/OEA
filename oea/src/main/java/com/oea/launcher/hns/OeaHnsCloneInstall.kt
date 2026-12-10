@@ -199,18 +199,24 @@ internal object OeaHnsCloneInstall {
     }
 
     /**
-     * This clone's package, when it is already on the phone and it is OEA's own.
+     * This clone's package when the phone has something installed under its name,
+     * whoever signed it.
      *
-     * The record is only OEA's memory of an install, and that memory is wrong
-     * often enough to matter: removing a clone used to delete the record and leave
-     * the installed app behind, and an install whose result never came back left
-     * the package on the phone with the record still blank. Either way the next
-     * attempt collided with a package OEA had already forgotten — and told the user
-     * a clone existed when H&S was showing "Not installed yet" for it.
+     * The record is only OEA's memory of an install, and that memory is wrong often
+     * enough to matter: removing a clone used to delete the record and leave the
+     * installed app behind, and an install whose result never came back left the
+     * package on the phone with the record still blank. Either way the next attempt
+     * collided with a package OEA had already forgotten — and told the user a clone
+     * existed when H&S was showing "Not installed yet" for it.
      */
-    fun installedClonePackage(context: Context, record: OeaHnsStore.CloneRecord): String? {
+    fun clonePackageOnPhone(context: Context, record: OeaHnsStore.CloneRecord): String? {
         val pkg = record.installedPackage.ifBlank { clonePackageOf(record) }
-        return pkg.takeIf { isOurClone(context, it) }
+        if (!pkg.startsWith(OeaAxmlPatcher.CLONE_PACKAGE_ROOT)) return null
+        val present = runCatching {
+            context.packageManager.getPackageInfo(pkg, 0)
+            true
+        }.getOrDefault(false)
+        return if (present) pkg else null
     }
 
     /**
@@ -223,13 +229,7 @@ internal object OeaHnsCloneInstall {
      * OEA needs, because OEA is the thing that put it there.
      */
     fun foreignClonePackage(context: Context, record: OeaHnsStore.CloneRecord): String? {
-        val pkg = clonePackageOf(record)
-        if (!pkg.startsWith(OeaAxmlPatcher.CLONE_PACKAGE_ROOT)) return null
-        val present = runCatching {
-            context.packageManager.getPackageInfo(pkg, 0)
-            true
-        }.getOrDefault(false)
-        if (!present) return null
+        val pkg = clonePackageOnPhone(context, record) ?: return null
         return if (isOurClone(context, pkg)) null else pkg
     }
 
@@ -269,12 +269,9 @@ internal object OeaHnsCloneInstall {
 
     /** Brings a clone record in line with what the phone actually has. */
     fun reconcile(context: Context, record: OeaHnsStore.CloneRecord): OeaHnsStore.CloneRecord {
-        val pkg = record.installedPackage.ifBlank { clonePackageOf(record) }
-        val phoneHas = runCatching {
-            context.packageManager.getPackageInfo(pkg, 0)
-            true
-        }.getOrDefault(false)
-        val updated = reconcileRecord(record, phoneHas, phoneHas && isOurClone(context, pkg))
+        val found = clonePackageOnPhone(context, record)
+        val ours = found != null && isOurClone(context, found)
+        val updated = reconcileRecord(record, found != null, ours)
         if (updated != record) OeaHnsStore.update(context, updated)
         return updated
     }

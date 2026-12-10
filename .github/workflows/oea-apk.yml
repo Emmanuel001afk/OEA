@@ -1694,6 +1694,12 @@ jobs:
           grep -Fq 'val clone = OeaHnsCloneInstall.reconcile(host, record)' oea/src/main/java/com/oea/launcher/hns/OeaHnsApp.kt
           grep -Fq 'fun aCloneThePhoneHasButTheRecordForgotBecomesInstalled' "$RCT"
           grep -Fq 'fun aRecordedCloneThatIsNoLongerOursIsClearedRatherThanKept' "$RCT"
+          # The independent walker has to run over the patcher's real output, not only
+          # over an untouched fixture: the fixture cannot fail, so a walk of it alone
+          # says nothing about what Android will be handed.
+          AXT=oea/src/test/java/com/oea/launcher/hns/OeaAxmlPatcherTest.kt
+          grep -Fq 'fun writeThePatchedManifestForTheIndependentWalker' "$AXT"
+          grep -Fq 'build/axml/patched-manifest.axml' "$AXT"
           # The signature check on an imported .apk reads the file in chunks. It used
           # to load the whole APK in order to hash it, so a large one ran out of
           # memory before it could be checked at all. And its record parser read a
@@ -1755,6 +1761,18 @@ jobs:
             done
             exit 1
           fi
+      - name: Walk the patched manifest with the independent validator
+        run: |
+          set -euo pipefail
+          # The walker is transcribed from AOSP's own ResXMLTree/ResStringPool, so it
+          # does not share whatever misreading the patcher has. It is what refused the
+          # string-pool chunk whose size was not a multiple of four -- the defect
+          # behind "Corrupt XML binary file" on a cloned split APK. The Kotlin tests
+          # can only check what this repository believes about the bytes it wrote;
+          # this walks the bytes themselves, so it runs on the patcher's real output
+          # and not on an untouched fixture.
+          test -f oea/build/axml/patched-manifest.axml
+          python3 tools/axml-walk.py oea/build/axml/patched-manifest.axml
       - name: Clone record reconciliation tests
         run: |
           set -o pipefail

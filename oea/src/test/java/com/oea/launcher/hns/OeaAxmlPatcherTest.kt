@@ -118,6 +118,21 @@ class OeaAxmlPatcherTest {
     }
 
     @Test
+    fun writeThePatchedManifestForTheIndependentWalker() {
+        // The independent validator is Python and lives in tools/, so CI walks this
+        // file after the tests have run. It is transcribed from AOSP's own
+        // ResXMLTree/ResStringPool, so it does not share whatever misreading the
+        // patcher has -- which is how the string-pool size that was not a multiple of
+        // four stayed invisible for as long as it did. The tests above can only check
+        // what this repository believes about the bytes; the walker checks the bytes.
+        val patched = OeaAxmlPatcher.patch(fixture(), "com.oea.hns.clone")!!
+        val out = java.io.File(System.getProperty("user.dir"), "build/axml/patched-manifest.axml")
+        out.parentFile?.mkdirs()
+        out.writeBytes(patched.bytes)
+        assertTrue("the patched manifest was not written for the walker", out.isFile)
+    }
+
+    @Test
     fun thePackageIsStillRenamedAfterPatching() {
         val patched = OeaAxmlPatcher.patch(fixture(), "com.oea.hns.clone")
         assertNotNull(patched)
