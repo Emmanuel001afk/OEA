@@ -975,21 +975,10 @@ jobs:
       - name: Explain the calculator test failure
         if: failure()
         run: |
-          set -o pipefail
           { echo "## Calculator and fractal test failures"; echo; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           for f in oea/build/test-results/testDebugUnitTest/*.xml; do
             [ -f "$f" ] || continue
-            python3 -c "
-import sys, xml.etree.ElementTree as ET
-for case in ET.parse(sys.argv[1]).getroot().iter('testcase'):
-    failure = case.find('failure')
-    if failure is None:
-        continue
-    print('FAILED', case.get('name'))
-    for line in (failure.get('message') or '').strip().splitlines()[:6]:
-        print('  ', line[:400])
-    print()
-" "$f" >> "$GITHUB_STEP_SUMMARY" || true
+            python3 -c "import sys,xml.etree.ElementTree as E;[print('FAILED '+c.get('name')+'\n  '+'  '.join((c.find('failure').get('message') or '').strip().splitlines()[:8])+'\n') for c in E.parse(sys.argv[1]).getroot().iter('testcase') if c.find('failure') is not None]" "$f" >> "$GITHUB_STEP_SUMMARY" || true
           done
           echo '```' >> "$GITHUB_STEP_SUMMARY"
       - name: Verify the calculator work
