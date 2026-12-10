@@ -1297,18 +1297,13 @@ object OeaHnsApp {
         onToast: (String) -> Unit
     ) {
         worker.execute {
-            val blob = File(File(host.applicationContext.filesDir, "vault"), item.blob)
-            val bytes = OeaVault.decryptBytes(host.applicationContext, blob, pin)
+            // Streamed: a whole video in memory would be the difference between this
+            // working and an out-of-memory toast.
+            val tmp = OeaVault.decryptToCache(host.applicationContext, item, pin, "hns_open")
             host.runOnUiThread {
-                if (host.isDestroyed) return@runOnUiThread
-                if (bytes == null) {
+                if (host.isDestroyed) { tmp?.delete(); return@runOnUiThread }
+                if (tmp == null) {
                     onToast("Could not decrypt ${item.name} with the current PIN.")
-                    return@runOnUiThread
-                }
-                val ext = item.name.substringAfterLast('.', "bin")
-                val tmp = File(host.cacheDir, "hns_open_${System.currentTimeMillis()}.$ext")
-                runCatching { tmp.writeBytes(bytes) }.onFailure {
-                    onToast("Could not write a private copy of ${item.name}.")
                     return@runOnUiThread
                 }
                 onTempMediaCreated(tmp, null)
@@ -1402,19 +1397,31 @@ object OeaHnsApp {
         body.addView(status)
 
         worker.execute {
-            val blob = File(File(host.applicationContext.filesDir, "vault"), item.blob)
-            val bytes = OeaVault.decryptBytes(host.applicationContext, blob, pin)
+            // Playing a video decrypts it to cache first, so say so before spending the
+            // time and space rather than failing halfway through.
+            if (item.video && !OeaVault.canHoldInCache(host, item)) {
+                host.runOnUiThread {
+                    if (host.isDestroyed) return@runOnUiThread
+                    onToast("Not enough free space to play ${item.name} here. Restore it to Movies instead.")
+                    onBackToVault()
+                }
+                return@execute
+            }
+            val temp = OeaVault.decryptToCache(host.applicationContext, item, pin, "hns_preview")
             host.runOnUiThread {
-                if (host.isDestroyed) return@runOnUiThread
+                if (host.isDestroyed) { temp?.delete(); return@runOnUiThread }
                 body.removeView(status)
-                if (bytes == null) {
+                if (temp == null) {
                     onToast("Could not decrypt ${item.name} with current PIN.")
                     onBackToVault()
                     return@runOnUiThread
                 }
                 when {
                     item.image -> {
-                        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        val bmp = temp.inputStream().use { BitmapFactory.decodeStream(it) }
+                        // The bitmap holds the pixels now; the decrypted file has no
+                        // reason to stay on disk.
+                        temp.delete()
                         if (bmp != null) {
                             val img = ImageView(host).apply {
                                 adjustViewBounds = true
@@ -1427,15 +1434,12 @@ object OeaHnsApp {
                         }
                     }
                     item.video -> {
-                        val ext = item.name.substringAfterLast('.', "mp4")
-                        val tmp = File(host.cacheDir, "hns_preview_${System.currentTimeMillis()}.$ext")
-                        tmp.writeBytes(bytes)
-                        onTempMediaCreated(tmp, null)
+                        onTempMediaCreated(temp, null)
                         val holder = FrameLayout(host).apply {
                             background = kit.rounded(0xFF000000.toInt(), 14)
                         }
                         val vv = VideoView(host).apply {
-                            setVideoPath(tmp.absolutePath)
+                            setVideoPath(temp.absolutePath)
                             setOnPreparedListener { mp ->
                                 mp.isLooping = true
                                 start()
@@ -1445,16 +1449,13 @@ object OeaHnsApp {
                         body.addView(holder, LinearLayout.LayoutParams(-1, kit.dp(280)))
                     }
                     item.audio -> {
-                        val ext = item.name.substringAfterLast('.', "mp3")
-                        val tmp = File(host.cacheDir, "hns_audio_${System.currentTimeMillis()}.$ext")
-                        tmp.writeBytes(bytes)
                         val player = MediaPlayer()
                         runCatching {
-                            player.setDataSource(tmp.absolutePath)
+                            player.setDataSource(temp.absolutePath)
                             player.prepare()
                             player.start()
                         }
-                        onTempMediaCreated(tmp, player)
+                        onTempMediaCreated(temp, player)
                         kit.banner(body, R.drawable.oic_music_note, "Playing ${item.name}", "Decrypted in private temp cache — wiped automatically when you leave.", OeaKit.Tone.INFO)
                         body.addView(
                             kit.tonalButton("Pause / Resume") {
@@ -1464,12 +1465,15 @@ object OeaHnsApp {
                         )
                     }
                     else -> {
+                        // Documents are read into memory for the text preview and the
+                        // copy is wiped with the screen, like every other preview.
+                        onTempMediaCreated(temp, null)
                         val ext = item.name.substringAfterLast('.', "").lowercase(Locale.US)
                         if (ext == "pdf") {
                             // PDFs get their own reader rather than "restore it to
                             // open it elsewhere": the text is extracted here, page by
                             // page, and stays inside the vault.
-                            val doc = com.oea.launcher.miniapps.OeaPdf.readBytes(bytes)
+                            val doc = com.oea.launcher.miniapps.OeaPdf.readBytes(temp.readBytes())
                             if (doc.isPdf && doc.pageCount > 0) {
                                 kit.banner(
                                     body, R.drawable.oic_folder, item.name,
@@ -1517,7 +1521,7 @@ object OeaHnsApp {
                         val isReadableText = item.mime.startsWith("text/") ||
                             ext in setOf("txt", "md", "json", "csv", "xml", "log", "html")
                         if (isReadableText) {
-                            val snippet = bytes.toString(Charsets.UTF_8).take(24_000)
+                            val snippet = temp.readBytes().toString(Charsets.UTF_8).take(24_000)
                             val card = LinearLayout(host).apply {
                                 orientation = LinearLayout.VERTICAL
                                 background = kit.rounded(kit.palette.card, 14, kit.palette.stroke, 1)
