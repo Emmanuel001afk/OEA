@@ -2,12 +2,18 @@ package com.oea.launcher.hns
 
 import android.app.Activity
 import android.app.PendingIntent
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.os.Bundle
 import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.ProgressBar
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import com.oea.launcher.R
@@ -32,18 +38,30 @@ import kotlin.concurrent.thread
  * If phase 1 fails the clone is simply not installable, and the screen says why in
  * a sentence. It never falls back to opening a website, because a website is not
  * the app the user asked for.
+ *
+ * A failure stays on screen until the user dismisses it. It used to show a toast
+ * and finish in the same frame, which made the one sentence that explained the
+ * failure — Android's own reason, the only thing that makes a rejected clone
+ * diagnosable — impossible to read or photograph.
  */
 class OeaHnsCloneInstallActivity : Activity() {
 
     private lateinit var status: TextView
     private lateinit var detail: TextView
     private lateinit var progress: ProgressBar
+    private lateinit var actions: LinearLayout
+    private lateinit var kit: OeaKit
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         OeaFaultShield.guard("hns.clone-install") {
-            if (handleResult(intent)) return@guard
+            // The views have to exist before a result is handled: Android delivers
+            // the install result as a fresh intent, so when this activity was
+            // reclaimed while it waited, the result arrives here in onCreate and
+            // not in onNewIntent. Handling it first meant writing to views that
+            // had not been created, and the failure was never shown at all.
             build()
+            if (handleResult(intent)) return@guard
             start()
         }
     }
@@ -56,19 +74,18 @@ class OeaHnsCloneInstallActivity : Activity() {
 
     private fun build() {
         val palette = OeaTheme.resolve(applicationContext)
-        val kit = OeaKit(this, palette)
-        val root = LinearLayout(this).apply {
+        kit = OeaKit(this, palette)
+        val pad = kit.dp(24)
+        val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setBackgroundColor(palette.background)
-            val pad = kit.dp(24)
             setPadding(pad, pad, pad, pad)
         }
         progress = ProgressBar(this).apply {
             isIndeterminate = true
             indeterminateTintList = android.content.res.ColorStateList.valueOf(palette.accent)
         }
-        root.addView(progress, LinearLayout.LayoutParams(kit.dp(40), kit.dp(40)).apply { bottomMargin = kit.dp(18) })
+        content.addView(progress, LinearLayout.LayoutParams(kit.dp(40), kit.dp(40)).apply { bottomMargin = kit.dp(18) })
 
         status = TextView(this).apply {
             textSize = 17f
@@ -76,30 +93,58 @@ class OeaHnsCloneInstallActivity : Activity() {
             setTextColor(palette.text)
             gravity = Gravity.CENTER
         }
-        root.addView(status, LinearLayout.LayoutParams(-1, -2))
+        content.addView(status, LinearLayout.LayoutParams(-1, -2))
 
         detail = TextView(this).apply {
             textSize = 13f
             setTextColor(palette.textSecondary)
             gravity = Gravity.CENTER
             setPadding(0, kit.dp(10), 0, 0)
+            // Selectable, so the exact wording can be copied out without a button.
+            setTextIsSelectable(true)
         }
-        root.addView(detail, LinearLayout.LayoutParams(-1, -2))
+        content.addView(detail, LinearLayout.LayoutParams(-1, -2))
 
-        setContentView(root)
+        actions = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+        }
+        content.addView(actions, LinearLayout.LayoutParams(-1, -2).apply { topMargin = kit.dp(18) })
+
+        // A rejected clone can produce several sentences, and a small phone in
+        // landscape cannot fit them beside three buttons. Scrolling is cheaper
+        // than truncating the only useful fact on the screen.
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            setBackgroundColor(palette.background)
+            addView(content, ViewGroup.LayoutParams(-1, -2))
+        }
+        setContentView(scroll)
+    }
+
+    /** The buttons a terminal state offers. Added once, shown when needed. */
+    private fun actionButton(label: String, kind: Int, onClick: () -> Unit) {
+        val view = when (kind) {
+            0 -> kit.primaryButton(label, onClick = onClick)
+            1 -> kit.tonalButton(label, onClick = onClick)
+            else -> kit.quietButton(label, onClick = onClick)
+        }
+        actions.addView(view, LinearLayout.LayoutParams(-1, kit.dp(46)).apply { bottomMargin = kit.dp(8) })
     }
 
     private fun start() {
         val cloneId = intent.getStringExtra(EXTRA_CLONE_ID).orEmpty()
         val record = OeaHnsStore.byId(this, cloneId)
         if (record == null) {
-            fail("That clone no longer exists in H&S.", finish = true)
+            fail("That clone no longer exists in H&S.")
             return
         }
 
         status.text = "Cloning ${record.displayLabel}…"
         detail.text = "Reading the APK, rewriting its manifest and signing it. Nothing is installed yet."
-        progress.visibility = android.view.View.VISIBLE
+        progress.visibility = View.VISIBLE
+        actions.visibility = View.GONE
 
         thread(name = "hns-clone") {
             try {
@@ -115,11 +160,11 @@ class OeaHnsCloneInstallActivity : Activity() {
                 )
                 OeaHnsCloneInstall.install(this, prepared, pending)
                 runOnUiThread {
-                    progress.visibility = android.view.View.GONE
+                    progress.visibility = View.GONE
                     detail.text = "Waiting for Android…"
                 }
             } catch (t: Throwable) {
-                runOnUiThread { fail(t.message ?: "The clone could not be built.", finish = false) }
+                runOnUiThread { fail(t.message ?: "The clone could not be built.") }
             }
         }
     }
@@ -167,20 +212,41 @@ class OeaHnsCloneInstallActivity : Activity() {
                 // The legacy status carries the INSTALL_PARSE_FAILED_* code, which is
                 // the single most useful fact about a rejected clone.
                 val legacy = intent.getIntExtra("android.content.pm.extra.LEGACY_STATUS", 0)
-                fail(OeaHnsCloneInstall.describeStatus(status, message, legacy), finish = true)
+                fail(OeaHnsCloneInstall.describeStatus(status, message, legacy))
                 return true
             }
         }
     }
 
-    private fun fail(message: String, finish: Boolean) {
-        progress.visibility = android.view.View.GONE
+    /**
+     * Puts the failure on screen and leaves it there.
+     *
+     * The screen is the whole point of this activity when something goes wrong:
+     * Android's reason for rejecting a clone is long, technical, and the only
+     * thing that makes the failure fixable. So it stays until the user dismisses
+     * it, the screen does not sleep underneath it, and the wording can be copied
+     * out to report it.
+     */
+    private fun fail(message: String) {
+        progress.visibility = View.GONE
         status.text = "Could not clone"
         detail.text = message
-        if (finish) {
-            Toast.makeText(this, message, Toast.LENGTH_LONG).show()
-            finish()
+        actions.removeAllViews()
+        actionButton("Try again", 0) {
+            actions.visibility = View.GONE
+            start()
         }
+        actionButton("Copy details", 1) {
+            val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(
+                ClipData.newPlainText("OEA clone install failure", "Could not clone\n$message")
+            )
+            Toast.makeText(this, "Copied.", Toast.LENGTH_SHORT).show()
+        }
+        actionButton("Close", 2) { finish() }
+        actions.visibility = View.VISIBLE
+        // Nothing is more useless than an explanation the phone sleeps through.
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
     companion object {
