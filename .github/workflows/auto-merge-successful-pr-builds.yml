@@ -45,8 +45,36 @@ jobs:
           merged=false
           while IFS= read -r pr; do
             [ -n "$pr" ] || continue
-            gh pr merge "$pr" --repo "$REPOSITORY" --squash --delete-branch
-            merged=true
+            # GitHub computes a pull request's mergeability asynchronously, so a
+            # merge asked for the moment a build finishes can be refused simply
+            # because the answer has not been calculated yet. Retry it, and say
+            # what the refusal was: a red cross with no reason is how a lost
+            # release stays lost.
+            attempt=1
+            while true; do
+              if out="$(gh pr merge "$pr" --repo "$REPOSITORY" --squash 2>&1)"; then
+                merged=true
+                break
+              fi
+              state="$(gh pr view "$pr" --repo "$REPOSITORY" --json state --jq .state 2>/dev/null || echo "?")"
+              if [ "$state" = "MERGED" ]; then
+                # Someone merged it while this was retrying. Main moved; that is
+                # the only thing the publish job needs to know.
+                merged=true
+                break
+              fi
+              if [ "$attempt" -ge 3 ]; then
+                echo "::error::gh pr merge #$pr failed after $attempt attempts: $out"
+                exit 1
+              fi
+              echo "Merge of #$pr refused (attempt $attempt of 3): $out"
+              attempt=$((attempt + 1))
+              sleep 15
+            done
+            # Deleting the branch is housekeeping, not part of releasing, so it is
+            # not allowed to turn a merge that worked into a job that failed.
+            branch="$(gh pr view "$pr" --repo "$REPOSITORY" --json headRefName --jq .headRefName 2>/dev/null || true)"
+            [ -n "$branch" ] && gh api -X DELETE "repos/$REPOSITORY/git/refs/heads/$branch" >/dev/null 2>&1 || true
           done <<< "$prs"
           echo "merged=$merged" >> "$GITHUB_OUTPUT"
 
