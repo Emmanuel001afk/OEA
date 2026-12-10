@@ -232,7 +232,7 @@ class OeaSecurityScanActivity : Activity() {
         // with a chevron to the picker, so the schedule is readable without opening
         // anything. OEA had none of this: the only way a phone got checked was somebody
         // remembering to press a button, which is the same as not having protection.
-        kit.sectionTitle(content, "Protection")
+        kit.sectionTitle(content, "Automatic protection")
         val scheduleGroup = kit.group(content)
         kit.row(
             scheduleGroup, R.drawable.oic_schedule, "Automatic scan",
@@ -296,6 +296,13 @@ class OeaSecurityScanActivity : Activity() {
         }
 
         kit.sectionTitle(content, "Optional: hash list")
+        kit.note(
+            content,
+            "Not required - the code scan above needs no list. A hash list is a plain-text " +
+                "file of SHA-256 fingerprints published by a threat-intelligence provider; " +
+                "importing it lets OEA match exact files against it. Without one, \"Hash list\" " +
+                "reads None and the hash scan has nothing to compare against."
+        )
         val dbGroup = kit.group(content)
         val importedSub = if (count > 0 && imported > 0L) {
             "Imported " + DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(imported))
@@ -758,7 +765,15 @@ class OeaSecurityScanActivity : Activity() {
             throw e
         }
         prefs.edit().putInt("count", database.hashes.size).putLong("imported", System.currentTimeMillis()).apply()
-        "Imported ${database.hashes.size} SHA-256 hashes (${database.ignored} invalid lines skipped). Run a scan to check apps or files against them."
+        // The runTask caller re-renders, so the "Hash list" tile and the import row's
+        // subtitle both pick up the new count. Before this the import wrote the file
+        // and reported it, but the screen above still said "None", which reads exactly
+        // like an import that did nothing.
+        "Imported ${database.hashes.size} SHA-256 hashes " +
+            "(${database.ignored} invalid lines skipped).\n\n" +
+            "The list is now stored on this phone and the Hash list tile above shows the " +
+            "new count. Check apps against it with \"Check apps against a hash list\", or " +
+            "check a single file with \"Check one file's SHA-256\"."
     }
 
     private fun scanFile(uri: Uri) = runTask("File scan", "Computing SHA-256 and checking signatures…") {

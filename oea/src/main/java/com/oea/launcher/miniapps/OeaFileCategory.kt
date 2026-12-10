@@ -72,13 +72,31 @@ internal enum class OeaFileCategory(
          */
         fun looksLikeDownloadFolder(path: String): Boolean {
             if (path.isBlank()) return false
+            // A Storage Access Framework provider answers with a *document id*, not a
+            // filesystem path: `primary:Download`, `primary:Download/Books`,
+            // `1A2B-3C4D:Download`. The volume is separated by a colon and the segments
+            // by slashes or backslashes, and a single-segment id has no separator inside
+            // it at all - which is why `primary:Download` used to come back false and the
+            // Downloads tile counted nothing.
             val trimmed = path.trim().trimEnd('/', '\\')
-            val name = trimmed.substringAfterLast('/').substringAfterLast('\\')
+            // The volume prefix carries no folder information; drop it.
+            val insideVolume = trimmed.substringAfter(':', trimmed)
+            val segments = insideVolume.split('/', '\\')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+            if (segments.isEmpty()) return false
+            // The last segment names the folder the file is in. This is the exact test
+            // for `Download` and `Downloads`, and it is deliberately not a "contains"
+            // test: `MyDownloads` is a folder a user made and named, not this one.
+            val name = segments.last()
             if (name.equals("Download", ignoreCase = true) ||
                 name.equals("Downloads", ignoreCase = true)
             ) return true
-            val lower = "/" + trimmed.lowercase().trim('/') + "/"
-            return lower.contains("/download/") || lower.contains("/downloads/")
+            // Any segment that *is* a download folder also counts, so a file one level
+            // deeper (`Download/2026/January`) is still a download.
+            return segments.any {
+                it.equals("Download", ignoreCase = true) || it.equals("Downloads", ignoreCase = true)
+            }
         }
 
         /** The order the grid is drawn in: the ones people open first come first. */

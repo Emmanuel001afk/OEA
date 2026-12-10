@@ -155,8 +155,22 @@ internal object OeaStorage {
     /** The document URI for the tree's own root folder. */
     fun treeRoot(uri: Uri): Uri? = runCatching { DocumentsContract.buildDocumentUriUsingTree(uri, DocumentsContract.getTreeDocumentId(uri)) }.getOrNull()
 
-    /** The document id of a folder URI. */
-    fun documentIdOf(uri: Uri): String? = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull()
+    /**
+     * The document id of a folder URI, e.g. `primary:Download/Books`.
+     *
+     * It is also the closest thing to a real path a Storage Access Framework provider
+     * exposes, with its volume prefix intact, which is what
+     * [OeaFileCategory.looksLikeDownloadFolder] is given. A display name cannot serve
+     * that purpose: the name of `/storage/emulated/0/Download` is whatever the user's
+     * file manager calls its root ("Internal storage"), so classifying by it put every
+     * plain download in "Other" and left the Downloads tile reading Empty.
+     *
+     * Blank ids are treated as absent — a guessed path is how a file ends up in the
+     * wrong category.
+     */
+    fun documentIdOf(uri: Uri): String? = runCatching {
+        DocumentsContract.getDocumentId(uri)
+    }.getOrNull()?.takeIf { it.isNotBlank() }
 
     /** The display name of one document, or null when the provider will not say. */
     fun documentName(context: Context, uri: Uri): String? = runCatching {

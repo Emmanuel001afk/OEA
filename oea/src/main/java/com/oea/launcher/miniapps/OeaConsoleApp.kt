@@ -234,7 +234,7 @@ object OeaConsoleApp {
                             null -> R.drawable.oic_shield
                             else -> R.drawable.oic_shield_fill
                         },
-                        guard?.headline() ?: "Not checked yet",
+                        guard?.summary() ?: "Not checked yet",
                         buildString {
                             if (guard == null) {
                                 append("OEA has not read this phone yet. The check needs no list, no ")
@@ -244,7 +244,8 @@ object OeaConsoleApp {
                                 append(" · ").append(guard.checked).append(" apps")
                                 if (guard.flagged > 0) {
                                     append(" · ").append(guard.high).append(" high, ")
-                                    append(guard.review + guard.low).append(" to review")
+                                    append(guard.review).append(" review, ")
+                                    append(guard.low).append(" low")
                                 }
                                 com.oea.launcher.security.OeaProtectionState.triggerNote(guard)?.let {
                                     append(" · ").append(it)
@@ -284,6 +285,38 @@ object OeaConsoleApp {
                         "Old target SDK on a phone-facing app means missing years of Android hardening", chevron = false
                     )
 
+                    // Which apps, before any explanation of the rules. The card said
+                    // "1 app is worth checking" and there was nowhere to find out which
+                    // one: the record kept counts and discarded the assessments, so the
+                    // finding could not be opened at all. This lists them, opening the
+                    // same detail sheet the scan itself produces.
+                    if (guard != null && guard.findings.isNotEmpty()) {
+                        kit.sectionTitle(content, "The apps it flagged")
+                        val flaggedGroup = kit.group(content)
+                        guard.findings.forEach { flagged ->
+                            kit.row(
+                                flaggedGroup,
+                                flaggedIcon(flagged.severity),
+                                flagged.label,
+                                flagged.reason.ifBlank { flagged.packageName },
+                                value = severityWord(flagged.severity),
+                                chevron = true
+                            ) {
+                                showStoredFinding(host, kit, flagged) { renderTab() }
+                            }
+                        }
+                    } else if (guard != null && guard.flagged > 0) {
+                        // A record written before findings were stored. Say so honestly
+                        // rather than showing an empty list that looks like a clean scan.
+                        kit.sectionTitle(content, "The apps it flagged")
+                        kit.note(
+                            content,
+                            "${guard.named} ${if (guard.named == 1) "app was" else "apps were"} " +
+                                "flagged by a check taken before OEA kept the list. Press Check again " +
+                                "to see exactly which apps, and why."
+                        )
+                    }
+
                     // The finding and the lock, in the same place. An app the rules
                     // called dangerous that opens without a PIN is the one combination
                     // neither screen was showing.
@@ -292,7 +325,7 @@ object OeaConsoleApp {
                         val lockGroup = kit.group(content)
                         kit.row(
                             lockGroup, R.drawable.oic_lock, "Lock the flagged apps",
-                            "${guard.flagged} flagged · ${com.oea.launcher.applock.OeaAppLockStore.lockedApps(host).size} locked. " +
+                            "${guard.named} named below · ${com.oea.launcher.applock.OeaAppLockStore.lockedApps(host).size} locked. " +
                                 "A finding does not lock anything by itself.",
                             chevron = true
                         ) {
@@ -341,9 +374,6 @@ object OeaConsoleApp {
                                 host.startActivity(Intent(host, com.oea.launcher.security.OeaSecurityScanActivity::class.java))
                             }.onFailure { consoleToast(host, "Scan screen unavailable") }
                         }
-                    }
-                    kit.row(group, R.drawable.oic_accessibility_new, "Privileges & special access", "Overlay, notification access, app suspension and split-screen", chevron = true) {
-                        showPrivileges(host, kit)
                     }
                     kit.row(group, R.drawable.oic_accessibility_new, "Privileges & special access", "Overlay, notification access, app suspension and split-screen", chevron = true) {
                         showPrivileges(host, kit)
@@ -810,6 +840,133 @@ object OeaConsoleApp {
 
     private fun severityIcon(severity: OeaThreatEngine.Severity): Int =
         if (severity == OeaThreatEngine.Severity.HIGH) R.drawable.oic_warning_fill else R.drawable.oic_shield
+
+    /** The icon for a stored severity *name*, which is all the record keeps. */
+    private fun flaggedIcon(severity: String): Int = when (severity.uppercase()) {
+        "HIGH" -> R.drawable.oic_warning_fill
+        "MEDIUM" -> R.drawable.oic_shield
+        else -> R.drawable.oic_shield_fill
+    }
+
+    /** The short word the row shows on the right, matching the scan sheet's wording. */
+    private fun severityWord(severity: String): String = when (severity.uppercase()) {
+        "HIGH" -> "High risk"
+        "MEDIUM" -> "Needs review"
+        else -> "Worth a look"
+    }
+
+    /**
+     * One app the last check flagged, opened from the Security tab.
+     *
+     * Re-runs the rules check rather than trusting the stored line: the record says what
+     * the app looked like nine hours ago, and a permission can be granted or an update
+     * installed since. So this opens on what is true now, and falls back to the stored
+     * reason when the app has been uninstalled or the scan cannot run — which is itself
+     * worth saying, because "not installed any more" is a fine answer to a finding.
+     */
+    private fun showStoredFinding(
+        host: Activity,
+        kit: OeaAppKit,
+        flagged: com.oea.launcher.security.OeaProtectionState.Flagged,
+        reseed: () -> Unit
+    ) {
+        kit.sheet(flagged.label, flagged.packageName) { panel, dialog ->
+            val body = LinearLayout(host).apply { orientation = LinearLayout.VERTICAL }
+            panel.addView(body)
+            val progress = kit.text("Checking this app again…", 13f, kit.palette.textSecondary)
+            body.addView(progress)
+
+            fun fill() {
+                body.removeAllViews()
+                val scan = runCatching { com.oea.launcher.security.OeaAppAudit.scan(host.applicationContext) }
+                    .getOrNull()
+                val live = scan?.report?.assessments?.firstOrNull { it.facts.packageName == flagged.packageName }
+                if (live == null) {
+                    // Either it is gone, or it passes now. Both are real answers, and
+                    // neither is "the record was a lie".
+                    val installed = runCatching {
+                        host.packageManager.getApplicationInfo(flagged.packageName, 0)
+                    }.isSuccess
+                    kit.banner(
+                        body,
+                        R.drawable.oic_check_circle_fill,
+                        if (installed) "Nothing found this time" else "No longer installed",
+                        if (installed)
+                            "The rule that fired earlier does not fire now. The last check flagged it " +
+                                "for: ${flagged.reason.ifBlank { "a rule that no longer matches" }}."
+                        else
+                            "This app has been uninstalled since the check that flagged it. The record " +
+                                "stays, because that is what the check found at the time.",
+                        OeaKit.Tone.SUCCESS
+                    )
+                    if (scan == null) {
+                        kit.note(body, "OEA could not re-read the app list on this device just now.")
+                    }
+                    return
+                }
+                val severity = live.highest ?: com.oea.launcher.security.OeaThreatEngine.Severity.LOW
+                kit.banner(
+                    body,
+                    severityIcon(severity),
+                    com.oea.launcher.security.OeaThreatEngine.severityLabel(severity),
+                    "${live.findings.size} ${if (live.findings.size == 1) "rule fired" else "rules fired"} against this app. ${live.facts.label} can do the things below, and that combination is what the rules match.",
+                    if (severity == com.oea.launcher.security.OeaThreatEngine.Severity.HIGH) OeaKit.Tone.DANGER else OeaKit.Tone.WARNING
+                )
+                val rules = kit.group(body)
+                live.findings.forEach { finding ->
+                    kit.row(rules, 0, finding.title, finding.detail, chevron = false)
+                }
+                val actions = LinearLayout(host).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    setPadding(kit.dp(14), kit.dp(6), kit.dp(14), kit.dp(10))
+                }
+                actions.addView(
+                    kit.tonalButton("Permissions") { showAppPermissions(host, kit, live.facts.packageName) },
+                    LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = kit.dp(8) }
+                )
+                actions.addView(
+                    kit.tonalButton("Lock it") {
+                        runCatching {
+                            com.oea.launcher.applock.OeaAppLockStore.setLocked(
+                                host, live.facts.packageName, true
+                            )
+                            consoleToast(host, "${live.facts.label} now needs a PIN to open")
+                        }.onFailure { consoleToast(host, "App Lock unavailable") }
+                    },
+                    LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = kit.dp(8) }
+                )
+                actions.addView(
+                    kit.tonalButton("Uninstall") {
+                        runCatching {
+                            host.startActivity(
+                                Intent(Intent.ACTION_DELETE, Uri.parse("package:${live.facts.packageName}"))
+                            )
+                        }.onFailure { consoleToast(host, "Uninstall unavailable") }
+                    },
+                    LinearLayout.LayoutParams(0, -2, 1f)
+                )
+                body.addView(actions)
+                kit.note(
+                    body,
+                    "Checked now, not when the record was written — permissions and updates can " +
+                        "change between the two."
+                )
+            }
+
+            // Off the UI thread: this reads every installed app, which is what the scan
+            // sheet does too. A sheet that freezes the screen it was opened from is the
+            // defect this codebase has spent a day removing.
+            io.execute {
+                runCatching { fill() }.onFailure {
+                    host.runOnUiThread { progress.text = "This app could not be re-read: ${it.javaClass.simpleName}" }
+                    return@execute
+                }
+                host.runOnUiThread {
+                    if (dialog.isShowing) reseed()
+                }
+            }
+        }
+    }
 
     /**
      * Device protection: OEA's own antivirus, on the phone.
@@ -1658,41 +1815,49 @@ object OeaConsoleApp {
     // ------------------------------------------------------------------ ADB-inspired command system (comprehensive)
 
     private fun showCommandSystem(host: Activity, kit: OeaKit) {
-        kit.sheet("OEA Command System", "Our own implementation, own format, own build — inspired by ADB, not a wrapper — comprehensive", build = { panel, _ ->
-            kit.banner(panel, R.drawable.oic_developer_mode, "Built-in, on-device, comprehensive", "No laptop, no Shizuku, no helper app. OEA's own privileged service layer using DevicePolicyManager, root shell channel (su), appops, settings, PackageManager, ActivityManager — scoped to OEA's own package and always verified. Own DSL, not ADB.", OeaKit.Tone.INFO)
-            kit.sectionTitle(panel, "Architecture & Research")
-            kit.note(panel, """
-OEA Command System research:
-- ADB: client-server, adbd daemon, shell commands via binder. Commands: adb shell pm list packages, am start -n pkg/.Activity, settings get/put global/secure/system, dumpsys package, logcat, getprop, input keyevent/tap/swipe, svc power, cmd package suspend, etc.
-- Shizuku: privileged service via app that exposes shell via binder to other apps. Needs wireless debugging pairing (QR, TLS) or root. Allows apps to call system APIs with shell permissions.
-- Android permission architecture: runtime permissions (READ_SMS), appops (SYSTEM_ALERT_WINDOW, GET_USAGE_STATS, WRITE_SETTINGS), special access (notification listener, accessibility, device admin, device owner), roles (HOME, SMS, DIALER).
-- Wireless Debugging: adb over Wi-Fi, pairing code, needs PC or helper.
-- Root: su binary, scoped commands, verification by reading state back (e.g., after pm suspend, check isPackageSuspended).
-- Device Owner: DevicePolicyManager.setPermissionGrantState, setPackagesSuspended, setApplicationHidden, setUninstallBlocked, etc. Provision via adb shell dpm set-device-owner com.oea.launcher/.applock.OeaDeviceAdminReceiver.
+        kit.sheet("Command system", "Run an operation on this phone directly, and see what actually happened", build = { panel, _ ->
+            kit.banner(
+                panel,
+                R.drawable.oic_developer_mode,
+                "On the phone, with no laptop",
+                "OEA carries these out itself - no ADB, no Shizuku, no helper app - and reads the " +
+                    "result back instead of trusting the request. Where an operation needs root or " +
+                    "device-owner rights, the entry says which and how to grant it.",
+                OeaKit.Tone.INFO
+            )
+            kit.sectionTitle(panel, "How an operation is carried out")
+            val how = kit.group(panel)
+            kit.row(
+                how, R.drawable.oic_shield_fill, "Only OEA's own operations",
+                "Commands act on OEA and on apps this screen names - never a general root shell for anything else on the phone.",
+                chevron = false
+            )
+            kit.row(
+                how, R.drawable.oic_check_circle_fill, "The result is read back",
+                "A command reports what the phone says afterwards, not that the request was sent. If it did not take effect, it says so.",
+                chevron = false
+            )
+            kit.row(
+                how, R.drawable.oic_lock, "Rights this screen cannot invent",
+                "Freezing an app, granting a permission and writing secure settings need Device Owner or root. Each entry below states which, and opens the Android page that grants it.",
+                chevron = false
+            )
 
-Our own build:
-- OeaShell: runs su commands for OEA's own package only, always verified (reads back state). No arbitrary root for other apps.
-- OeaPrivileges: opens exact Android pages and verifies result (canDrawOverlays via Settings.canDrawOverlays + probe window, accessibility via isEnabled, etc.)
-- OeaAccessDoctor: verifies live state, not just switch (draws 1px probe for overlay, checks assistant connection).
-- No fake overlay tricks, no bypass without required privileges.
-- Broader than few functions: covers overlay, multitasking (freeform, split-screen, PIP), suspension (freeze/unfreeze, system vs OEA Freeze), restricted settings (DND, battery optimization, write settings, secure settings, appops), diagnostics, device info, security, storage, performance, sound, low mode, island, wallpaper, themes, gestures, modes.
-- On-device, no laptop, no helper, but explains when DO/root needed and how to authorize.
-            """.trimIndent())
-
+            kit.sectionTitle(panel, "What you can do here")
             val g = kit.group(panel)
-            kit.row(g, R.drawable.oic_layers, "Overlay permissions and restrictions", "Checks canDrawOverlays and verifies with real draw") { showOverlayDoctor(host, kit) }
+            kit.row(g, R.drawable.oic_layers, "Drawing over other apps", "Whether OEA may draw over the screen - checked by actually drawing") { showOverlayDoctor(host, kit) }
             kit.row(g, R.drawable.oic_splitscreen, "Multitasking and split-screen capabilities", "Freeform, split-screen, PIP support") { showMultitaskDoctor(host, kit) }
-            kit.row(g, R.drawable.oic_ac_unit, "Application suspension and required privileges", "Device Owner, root, OEA Freeze — genuine vs hibernated") { showSuspensionDoctor(host, kit) }
-            kit.row(g, R.drawable.oic_settings, "Other system operations and restricted settings", "DND, battery optimization, write settings, secure settings, appops") { showOtherOps(host, kit) }
-            kit.row(g, R.drawable.oic_battery_charging_full, "LOW mode (Ultra Power Saving) commands", "Status, on/off, auto, tier, whitelist") { showLowMode(host, kit) }
+            kit.row(g, R.drawable.oic_ac_unit, "Application suspension and required privileges", "Freezing one app, and what it takes to freeze it") { showSuspensionDoctor(host, kit) }
+            kit.row(g, R.drawable.oic_settings, "Restricted settings", "Do not disturb, battery exemption, system settings access, app operations") { showOtherOps(host, kit) }
+            kit.row(g, R.drawable.oic_battery_charging_full, "Ultra power saving", "Status, on and off, automatic, tier, exclusions") { showLowMode(host, kit) }
             kit.row(g, R.drawable.oic_wallpaper, "Wallpaper, themes, modes, gestures", "List and apply") {
                 kit.sheet("Appearance commands", null) { p2, _ ->
                     kit.note(p2, "Commands: wallpaper list, wallpaper apply <id> home|lock|both, theme list, theme apply <id>, mode list, mode apply <id>, gesture list, gesture set <slot> <action>")
                 }
             }
 
-            kit.sectionTitle(panel, "Execute command (OEA's own DSL)")
-            val cmdField = kit.field("Enter OEA command, e.g., help, device info, overlay status, freeze com.example, package list, lowmode status")
+            kit.sectionTitle(panel, "Type a command")
+            val cmdField = kit.field("For example: help, device info, overlay status, freeze com.example, package list")
             panel.addView(cmdField, LinearLayout.LayoutParams(-1, -2).apply { topMargin = kit.dp(8) })
             val output = TextView(host).apply {
                 textSize = 12f
@@ -1705,7 +1870,7 @@ Our own build:
             panel.addView(kit.primaryButton("Run command", R.drawable.oic_play_arrow) {
                 val cmd = cmdField.text.toString().trim()
                 if (cmd.isEmpty()) {
-                    output.text = "Enter a command. Try 'help' for list."
+                    output.text = "Type a command first. Enter help to list them all."
                     return@primaryButton
                 }
                 io.execute {
@@ -1736,7 +1901,7 @@ Our own build:
             }, LinearLayout.LayoutParams(0, kit.dp(46), 1f).apply { topMargin = kit.dp(8); leftMargin = kit.dp(4) })
             panel.addView(actionsRow)
 
-            kit.note(panel, "Commands are OEA's own format, not ADB. Each operation explains what it does, why access required, how to authorize and how to confirm success. No bypass of security boundaries without required privileges. Comprehensive: covers everything ADB can do within app sandbox + DO/root where available, plus OEA-specific (low mode, island, etc.).")
+            kit.note(panel, "Every operation here is OEA's own, expressed in OEA's own format - a device developer tool such as ADB is not involved and is not required. Each one states what it changes, the access it needs, and how to confirm it worked.")
         })
     }
 

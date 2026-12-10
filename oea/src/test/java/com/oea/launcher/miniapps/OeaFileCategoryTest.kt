@@ -53,6 +53,32 @@ class OeaFileCategoryTest {
         assertEquals(OeaFileCategory.OTHER, category("mystery"))
     }
 
+    /**
+     * The path a Storage Access Framework provider actually supplies.
+     *
+     * Every test above passes a folder *name*, which is why none of them caught the
+     * defect that made the Downloads tile read "Empty" on a phone with downloads on it.
+     * The index was handing this classifier the folder's display *label* — the tree's
+     * root name, e.g. "Internal storage" — so no download ever matched, and every file
+     * without a recognised type fell into Other.
+     *
+     * A provider's real answer is a document id: `primary:Download`, or nested,
+     * `primary:Download/Books`. Those are the shapes that have to work.
+     */
+    @Test
+    fun aProvidersDocumentIdIsRecognisedAsADownloadFolder() {
+        assertEquals(OeaFileCategory.DOWNLOAD, category("mystery", path = "primary:Download"))
+        assertEquals(OeaFileCategory.DOWNLOAD, category("mystery", path = "primary:Downloads"))
+        assertEquals(OeaFileCategory.DOWNLOAD, category("mystery", path = "primary:Download/Books"))
+        assertEquals(OeaFileCategory.DOWNLOAD, category("mystery", path = "primary:Download/2026/January"))
+        // A memory card's download folder is the same thing.
+        assertEquals(OeaFileCategory.DOWNLOAD, category("mystery", path = "1A2B-3C4D:Download"))
+        // And the lookalikes must still not match.
+        assertEquals(OeaFileCategory.OTHER, category("mystery", path = "primary:MyDownloads"))
+        assertEquals(OeaFileCategory.OTHER, category("mystery", path = "primary:Internal storage"))
+        assertEquals(OeaFileCategory.OTHER, category("mystery", path = "primary:Documents/Download notes"))
+    }
+
     @Test
     fun aMimeTypeIsUsedWhenTheNameSaysNothing() {
         assertEquals(OeaFileCategory.VIDEO, category("stream", mime = "video/mp4"))
