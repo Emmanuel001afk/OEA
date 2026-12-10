@@ -230,77 +230,94 @@ internal object OeaApkV2Signer {
     }
 
     private fun contentDigestsFile(raf: RandomAccessFile, cdOffset: Long, eocd: Long, length: Long): ByteArray {
-        val out = ByteArrayOutputStream()
-        out.write(sectionDigestFile(raf, 0, cdOffset))
-        out.write(sectionDigestFile(raf, cdOffset, eocd))
+        val chunks = ArrayList<ByteArray>()
+        chunks += sectionChunksFile(raf, 0, cdOffset)
+        chunks += sectionChunksFile(raf, cdOffset, eocd)
         val tail = ByteArray((length - eocd).toInt())
         raf.seek(eocd)
         raf.readFully(tail)
         writeInt32(tail, 16, cdOffset.toInt())
-        out.write(sectionDigest(tail, 0, tail.size))
-        return out.toByteArray()
+        chunks += sectionChunks(tail, 0, tail.size)
+        return digestOfChunks(chunks)
     }
 
-    private fun sectionDigestFile(raf: RandomAccessFile, from: Long, to: Long): ByteArray {
-        val chunkDigests = ArrayList<ByteArray>()
+    /** [sectionChunks] for a section that is still on disk. */
+    private fun sectionChunksFile(raf: RandomAccessFile, from: Long, to: Long): List<ByteArray> {
+        val out = ArrayList<ByteArray>()
         raf.seek(from)
         val buffer = ByteArray(CHUNK_SIZE)
         var remaining = to - from
+        val prefix = ByteArray(5)
         while (remaining > 0) {
             val read = raf.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
             if (read <= 0) throw IllegalStateException("the archive ended early")
             val md = MessageDigest.getInstance(HASH)
-            md.update(CHUNK_PREFIX.toByte())
+            prefix[0] = CHUNK_PREFIX.toByte()
+            writeInt32(prefix, 1, read)
+            md.update(prefix)
             md.update(buffer, 0, read)
-            chunkDigests += md.digest()
+            out += md.digest()
             remaining -= read
         }
-        val md = MessageDigest.getInstance(HASH)
-        md.update(DIGEST_PREFIX.toByte())
-        val count = ByteArray(4)
-        writeInt32(count, 0, chunkDigests.size)
-        md.update(count)
-        for (chunk in chunkDigests) md.update(chunk)
-        return md.digest()
+        return out
     }
 
     // ------------------------------------------------------------ content digest
 
     /**
-     * The three section digests concatenated — the value the spec calls the
-     * "APK content digest" and stores in the signed data.
+     * The value the spec calls the "APK content digest" and stores in the signed
+     * data: one digest over every chunk of every section, in order.
      */
     private fun contentDigests(apk: ByteArray, cdOffset: Int, eocd: Int): ByteArray {
-        val out = ByteArrayOutputStream()
-        out.write(sectionDigest(apk, 0, cdOffset))
-        out.write(sectionDigest(apk, cdOffset, eocd))
+        // One digest over every chunk of every section, not one digest per section.
+        // Android counts the chunks of the whole file and hashes that count once,
+        // against the concatenation of all the chunk digests in order. Producing
+        // three separate digests instead gives a 96-byte value where Android
+        // compares a 32-byte one, and every install is rejected with "SHA-256
+        // digest of contents did not verify".
+        val chunks = ArrayList<ByteArray>()
+        chunks += sectionChunks(apk, 0, cdOffset)
+        chunks += sectionChunks(apk, cdOffset, eocd)
         // The end record, with the central-directory offset set to the offset the
         // signing block will occupy. The block is not in the file yet, so that is
         // simply where the central directory starts right now.
         val tail = apk.copyOfRange(eocd, apk.size)
         writeInt32(tail, 16, cdOffset)
-        out.write(sectionDigest(tail, 0, tail.size))
-        return out.toByteArray()
+        chunks += sectionChunks(tail, 0, tail.size)
+
+        return digestOfChunks(chunks)
     }
 
-    private fun sectionDigest(bytes: ByteArray, from: Int, to: Int): ByteArray {
-        val chunkDigests = ArrayList<ByteArray>()
-        var at = from
-        while (at < to) {
-            val end = minOf(at + CHUNK_SIZE, to)
-            val md = MessageDigest.getInstance(HASH)
-            md.update(CHUNK_PREFIX.toByte())
-            md.update(bytes, at, end - at)
-            chunkDigests += md.digest()
-            at = end
-        }
+    /** 0x5a, the chunk count, then every chunk digest in order. */
+    internal fun digestOfChunks(chunks: List<ByteArray>): ByteArray {
         val md = MessageDigest.getInstance(HASH)
         md.update(DIGEST_PREFIX.toByte())
         val count = ByteArray(4)
-        writeInt32(count, 0, chunkDigests.size)
+        writeInt32(count, 0, chunks.size)
         md.update(count)
-        for (chunk in chunkDigests) md.update(chunk)
+        for (chunk in chunks) md.update(chunk)
         return md.digest()
+    }
+
+    /** The digest of each 1 MiB chunk of one section, in order. */
+    internal fun sectionChunks(bytes: ByteArray, from: Int, to: Int): List<ByteArray> {
+        val out = ArrayList<ByteArray>()
+        var at = from
+        val prefix = ByteArray(5)
+        while (at < to) {
+            val end = minOf(at + CHUNK_SIZE, to)
+            val md = MessageDigest.getInstance(HASH)
+            // 0xa5, then this chunk's own length as a little-endian uint32, then its
+            // bytes. The length is part of what Android hashes; leaving it out makes
+            // every digest disagree with the one in the block.
+            prefix[0] = CHUNK_PREFIX.toByte()
+            writeInt32(prefix, 1, end - at)
+            md.update(prefix)
+            md.update(bytes, at, end - at)
+            out += md.digest()
+            at = end
+        }
+        return out
     }
 
     private fun writeInt32(target: ByteArray, at: Int, value: Int) {

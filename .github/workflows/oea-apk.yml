@@ -1607,6 +1607,25 @@ jobs:
           grep -Fq 'OeaImageApp.EXTRA_OPEN_URI' "$FLC"
           grep -Fq 'fun everyPresetIsAFormulaTheEngineCanRead()' "$FTST"
           grep -Fq 'fun thePrincipalSquareRootOfMinusOneIsI()' "$FTST"
+          # The content digest is one digest over every chunk of every section, and
+          # each chunk is hashed as 0xa5, its own length, then its bytes. Both rules
+          # are invisible to a local check, because the signer and the verifier sit in
+          # the same repository and share whatever misreading they have -- which is
+          # how every install came to be rejected with "digest of contents did not
+          # verify" while everything here passed. The tests pin both against values
+          # computed from the platform's own algorithm.
+          V2S=oea/src/main/java/com/oea/launcher/hns/OeaApkV2Signer.kt
+          TST=oea/src/test/java/com/oea/launcher/miniapps/OeaApkSignatureTest.kt
+          grep -Fq 'prefix[0] = CHUNK_PREFIX.toByte()' "$V2S"
+          grep -Fq 'writeInt32(prefix, 1, end - at)' "$V2S"
+          grep -Fq 'writeInt32(prefix, 1, read)' "$V2S"
+          grep -Fq 'internal fun digestOfChunks' "$V2S"
+          grep -Fq 'return digestOfChunks(chunks)' "$V2S"
+          grep -Fq 'fun aChunkIsHashedWithItsLengthAfterThePrefix' "$TST"
+          grep -Fq 'fun theContentDigestCountsEveryChunkOfEverySectionOnce' "$TST"
+          # The independent walk of a signed block, transcribed from AOSP, is kept
+          # because the tests can only check what this repository believes.
+          test -f tools/apk-signature-walk.py
           # The signature check on an imported .apk reads the file in chunks. It used
           # to load the whole APK in order to hash it, so a large one ran out of
           # memory before it could be checked at all. And its record parser read a
