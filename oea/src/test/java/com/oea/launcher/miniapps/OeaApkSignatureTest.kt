@@ -180,6 +180,37 @@ class OeaApkSignatureTest {
         assertEquals("dbb231b047e9a388550b835ff64e27c1ecd3aefcf14e6e1bc5e4111e1543fe36", hex(digest))
     }
 
+    /**
+     * The signer exists twice on purpose: once over a byte array, as the readable
+     * reference, and once over a file, because a large app cannot be held in memory.
+     * Two implementations of one digest is exactly how a rule gets applied to one and
+     * not the other, so they are held to producing the same bytes.
+     */
+    @Test
+    fun theInMemoryAndStreamingSignersProduceTheSameBlock() {
+        val dir = java.nio.file.Files.createTempDirectory("oea-signers").toFile()
+        try {
+            val unsigned = java.io.File(dir, "in.apk")
+            java.util.zip.ZipOutputStream(unsigned.outputStream().buffered()).use { zip ->
+                zip.putNextEntry(java.util.zip.ZipEntry("AndroidManifest.xml"))
+                zip.write(ByteArray(4096))
+                zip.closeEntry()
+            }
+            val identity = com.oea.launcher.hns.OeaHnsSigningIdentity.loadOrCreate(java.io.File(dir, "keys"))
+            val onDisk = java.io.File(dir, "signed.apk")
+
+            val inMemory = com.oea.launcher.hns.OeaApkV2Signer.sign(unsigned.readBytes(), identity)
+            com.oea.launcher.hns.OeaApkV2Signer.signFile(unsigned, onDisk, identity)
+
+            assertTrue(
+                "the streaming signer wrote a different block than the reference",
+                inMemory.apk.contentEquals(onDisk.readBytes())
+            )
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     private fun hex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it) }
 
     private fun unhex(value: String): ByteArray =

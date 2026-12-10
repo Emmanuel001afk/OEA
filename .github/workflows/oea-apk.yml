@@ -1623,6 +1623,10 @@ jobs:
           grep -Fq 'return digestOfChunks(chunks)' "$V2S"
           grep -Fq 'fun aChunkIsHashedWithItsLengthAfterThePrefix' "$TST"
           grep -Fq 'fun theContentDigestCountsEveryChunkOfEverySectionOnce' "$TST"
+          # The signer exists twice -- once over bytes, once over a file -- and two
+          # implementations of one digest is how a rule gets applied to one and not
+          # the other. They are held to producing the same block.
+          grep -Fq 'fun theInMemoryAndStreamingSignersProduceTheSameBlock' "$TST"
           # The independent walk of a signed block, transcribed from AOSP, is kept
           # because the tests can only check what this repository believes.
           test -f tools/apk-signature-walk.py
