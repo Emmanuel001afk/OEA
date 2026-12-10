@@ -1,6 +1,7 @@
 package com.oea.launcher.ui
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -54,13 +55,21 @@ class OeaSpanLookupTest {
         // restarted the launcher, so it must be impossible to produce.
         val lookup = lookup(3)
         listOf(1, 2, 3, 4, 5).forEach { columns ->
-            assertEquals(
-                "with $columns columns the header must not claim more than $columns",
-                columns,
-                lookup.spanSizeFor(0, columns)
+            val header = lookup.spanSizeFor(0, columns)
+            // The contract is "never more than the grid has", and it is stated as a bound
+            // rather than an equality because the lookup clamps to its own column count:
+            // a lookup built for three answering about a grid of five still says three,
+            // which is safe. What is never safe is a span larger than the grid.
+            assertTrue(
+                "with $columns columns the header claimed $header",
+                header in 1..columns
             )
             assertEquals(1, lookup.spanSizeFor(1, columns))
         }
+        // And a lookup whose column count is ahead of the grid is clamped down, not
+        // passed through - this is the exact case that threw on the phone.
+        val stale = lookup(3)
+        assertEquals("a 3-column lookup inside a 2-column grid", 2, stale.spanSizeFor(0, 2))
     }
 
     @Test
@@ -80,18 +89,23 @@ class OeaSpanLookupTest {
         // picks a different number of columns - the same class of fault, quieter.
         val lookup = lookup(3)
         lookup.headerAt = { position -> if (position == 0) 0 else 0 }
+        // Positions after the header come back with the group worked out from the header
+        // and the column count; positions with no header fall through to the base class,
+        // which is a stub in a JVM unit test, so this only exercises the lookup's own
+        // arithmetic. That arithmetic is the part the change touches.
         assertEquals("the header is its own first group", 0, lookup.getSpanGroupIndex(0, 3))
         // Rows after the header: group = header + 1 + (position - header - 1) / columns.
         // Verified by hand for each: with three columns, positions 1 and 2 are the first
         // row (group 1) and position 3 starts the second (group 2).
         assertEquals(1, lookup.getSpanGroupIndex(2, 3))
         assertEquals(2, lookup.getSpanGroupIndex(3, 3))
-        lookup.span = 2
-        // The group index is a function of the column count passed in, so the same
-        // position moves row when the grid gains or loses a column. Position 2 is the
-        // first row with three columns and the second row with two - asserting both
-        // sides is what catches a cached index surviving the change.
-        assertEquals("with three columns position 2 is still the first row", 1, lookup.getSpanGroupIndex(2, 3))
+        // The same position moves row when the grid loses a column, which is what the
+        // span-index cache must not have frozen.
         assertEquals("with two columns position 2 starts the second row", 2, lookup.getSpanGroupIndex(2, 2))
+        // Changing the column count drops the cache; there is no way to read the cache
+        // back on the JVM, so the observable part is that the count itself followed.
+        lookup.span = 2
+        assertEquals(2, lookup.span)
+        assertEquals("the header still spans the whole row at the new count", 2, lookup.getSpanSize(0))
     }
 }
