@@ -316,8 +316,15 @@ class OeaFractalProgramTest {
     fun theStackDepthIsAccountedFor() {
         // A deeper formula must report a deeper peak, or the caller's scratch array is
         // too small and the step writes past it.
+        //
+        // "Deeper" has to mean more values live at once, which is what peak counts.
+        // Nested *function calls* are applied in place - `sqr(sqr(sqr(z)))` pushes one
+        // value and never a second - so that shape was the wrong choice here and made
+        // this assertion compare 2 with 2. Right-nested addition is the shape that
+        // actually stacks operands up: `z + (z + (z + z))` pushes four before the
+        // first `+` reduces them.
         val shallow = OeaFractalProgram.compile("z")!!
-        val deep = OeaFractalProgram.compile("sqr(sqr(sqr(sqr(sqr(z)))))")!!
+        val deep = OeaFractalProgram.compile("z + (z + (z + z))")!!
         assertTrue("deep ${deep.maxDepth} should exceed shallow ${shallow.maxDepth}",
             deep.maxDepth > shallow.maxDepth)
         // And it must actually run in an array of exactly that size.

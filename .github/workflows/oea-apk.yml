@@ -970,17 +970,24 @@ jobs:
           fi
       # A failed assertion's file and line is not enough to act on, and GitHub truncates
       # the annotations that carry the message. The JUnit XML has the real text, so it is
-      # written into the job summary - which is part of the run record itself and needs
-      # no artifact download to read.
+      # posted to the pull request - which is part of the record and readable from
+      # anywhere, inside CI or not.
       - name: Explain the calculator test failure
-        if: failure()
+        if: failure() && github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          { echo "## Calculator and fractal test failures"; echo; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          for f in oea/build/test-results/testDebugUnitTest/*.xml; do
-            [ -f "$f" ] || continue
-            python3 -c "import sys,xml.etree.ElementTree as E;[print('FAILED '+c.get('name')+'\n  '+'  '.join((c.find('failure').get('message') or '').strip().splitlines()[:8])+'\n') for c in E.parse(sys.argv[1]).getroot().iter('testcase') if c.find('failure') is not None]" "$f" >> "$GITHUB_STEP_SUMMARY" || true
-          done
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo 'The calculator and fractal tests failed. These are their own messages:'
+            echo
+            echo '```'
+            for f in oea/build/test-results/testDebugUnitTest/*.xml; do
+              [ -f "$f" ] || continue
+              python3 -c "import sys,xml.etree.ElementTree as E;[print('FAILED '+c.get('name')+'\n  '+'  '.join((c.find('failure').get('message') or '').strip().splitlines()[:8])+'\n') for c in E.parse(sys.argv[1]).getroot().iter('testcase') if c.find('failure') is not None]" "$f" || true
+            done
+            echo '```'
+          } > "$RUNNER_TEMP/why.md"
+          gh pr comment "${{ github.event.pull_request.number }}" --body-file "$RUNNER_TEMP/why.md" || true
       - name: Verify the calculator work
         run: |
           set -euo pipefail
