@@ -268,9 +268,13 @@ internal object OeaApkSignature {
         // Hashing the sections whole is simpler and wrong: the digest would not
         // match the one Android computes, so a correctly signed APK would be
         // reported as tampered with.
-        val out = java.io.ByteArrayOutputStream()
-        out.write(sectionDigest(source, 0, blockStart, algorithm))
-        out.write(sectionDigest(source, cdOffset, eocd, algorithm))
+        // One digest over every chunk of every section. Android counts the chunks
+        // of the whole file and hashes that count once, against all the chunk
+        // digests in order; hashing each section on its own produces three digests
+        // where it compares one.
+        val chunks = ArrayList<ByteArray>()
+        chunks += sectionChunks(source, 0, blockStart, algorithm)
+        chunks += sectionChunks(source, cdOffset, eocd, algorithm)
         // The end record, with the patched offset. It is copied because the file's
         // own bytes must not be modified.
         val tail = source.readAt(eocd, (source.length - eocd).toInt())
@@ -281,8 +285,18 @@ internal object OeaApkSignature {
             tail[18] = ((patched shr 16) and 0xFF).toByte()
             tail[19] = ((patched shr 24) and 0xFF).toByte()
         }
-        out.write(sectionDigest(BytesSource(tail), 0, tail.size.toLong(), algorithm))
-        out.toByteArray()
+        chunks += sectionChunks(BytesSource(tail), 0, tail.size.toLong(), algorithm)
+
+        val md = MessageDigest.getInstance(algorithm)
+        md.update(DIGEST_PREFIX.toByte())
+        val count = ByteArray(4)
+        count[0] = (chunks.size and 0xFF).toByte()
+        count[1] = ((chunks.size shr 8) and 0xFF).toByte()
+        count[2] = ((chunks.size shr 16) and 0xFF).toByte()
+        count[3] = ((chunks.size shr 24) and 0xFF).toByte()
+        md.update(count)
+        for (chunk in chunks) md.update(chunk)
+        md.digest()
     }.getOrNull()
 
     private const val CHUNK_SIZE = 1024 * 1024
@@ -290,26 +304,29 @@ internal object OeaApkSignature {
     private const val CHUNK_PREFIX = 0xA5
     private const val DIGEST_PREFIX = 0x5A
 
-    private fun sectionDigest(source: Source, from: Long, to: Long, algorithm: String): ByteArray {
+    /** The digest of each 1 MiB chunk of one section, in order. */
+    private fun sectionChunks(source: Source, from: Long, to: Long, algorithm: String): List<ByteArray> {
         val chunks = ArrayList<ByteArray>()
         var at = from
+        val prefix = ByteArray(5)
         while (at < to) {
             val end = minOf(at + CHUNK_SIZE, to)
             val md = MessageDigest.getInstance(algorithm)
-            md.update(CHUNK_PREFIX.toByte())
+            // 0xa5, then the chunk's own length as a little-endian uint32, then its
+            // bytes. The length is part of what Android hashes.
+            prefix[0] = CHUNK_PREFIX.toByte()
+            val size = (end - at).toInt()
+            prefix[1] = (size and 0xFF).toByte()
+            prefix[2] = ((size shr 8) and 0xFF).toByte()
+            prefix[3] = ((size shr 16) and 0xFF).toByte()
+            prefix[4] = ((size shr 24) and 0xFF).toByte()
+            md.update(prefix)
             // One chunk at a time, so the file's size never becomes the heap's size.
             source.stream(at, end) { data, offset, length -> md.update(data, offset, length) }
             chunks += md.digest()
             at = end
         }
-        val md = MessageDigest.getInstance(algorithm)
-        md.update(DIGEST_PREFIX.toByte())
-        md.update((chunks.size and 0xFF).toByte())
-        md.update(((chunks.size shr 8) and 0xFF).toByte())
-        md.update(((chunks.size shr 16) and 0xFF).toByte())
-        md.update(((chunks.size shr 24) and 0xFF).toByte())
-        for (chunk in chunks) md.update(chunk)
-        return md.digest()
+        return chunks
     }
 
     /** SHA-256 of the certificate itself, which is how two builds are compared. */

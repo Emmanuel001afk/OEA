@@ -151,6 +151,40 @@ class OeaApkSignatureTest {
         }
     }
 
+    /**
+     * The two rules of the content digest, pinned against values computed from the
+     * platform's own algorithm rather than from this code.
+     *
+     * Both are easy to get wrong in a way that is invisible locally, because the
+     * signer and the verifier are in the same repository: when they share a
+     * misreading they agree with each other and disagree with every phone. That is
+     * exactly what happened -- a chunk was hashed without its length, and the
+     * digest was produced once per section instead of once per file -- and every
+     * install was rejected with "SHA-256 digest of contents did not verify".
+     */
+    @Test
+    fun aChunkIsHashedWithItsLengthAfterThePrefix() {
+        val chunks = com.oea.launcher.hns.OeaApkV2Signer.sectionChunks("abc".toByteArray(), 0, 3)
+        assertEquals(1, chunks.size)
+        assertEquals("44401b8ebc4092f9d478d0113d2954022acc22ae6d9f494c7dec803b9d2b2533", hex(chunks[0]))
+    }
+
+    @Test
+    fun theContentDigestCountsEveryChunkOfEverySectionOnce() {
+        // 0x5a, the total chunk count, then every chunk digest in order.
+        val first = "44401b8ebc4092f9d478d0113d2954022acc22ae6d9f494c7dec803b9d2b2533"
+        val second = "a23a44046d14d21522aead17e20c921c8f1acd13d3bfa8f112ef27f3aa1acdb8"
+        val digest = com.oea.launcher.hns.OeaApkV2Signer.digestOfChunks(
+            listOf(unhex(first), unhex(second))
+        )
+        assertEquals("dbb231b047e9a388550b835ff64e27c1ecd3aefcf14e6e1bc5e4111e1543fe36", hex(digest))
+    }
+
+    private fun hex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it) }
+
+    private fun unhex(value: String): ByteArray =
+        ByteArray(value.length / 2) { index -> value.substring(index * 2, index * 2 + 2).toInt(16).toByte() }
+
     @Test
     fun aFailureIsNotReportedAsSigned() {
         // scheme > 0 means "this file has a signature", which is what tells the
