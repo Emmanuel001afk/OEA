@@ -270,7 +270,12 @@ internal object OeaFractalEngine {
         // A tiny stack machine, allocated only when a formula actually needs it.
         val stack = Array(4) { DoubleArray(STACK) }
         val context = Machine(stack, zr, zi, cr, ci, pr, pi)
-        return if (context.evaluate(formula)) doubleArrayOf(stack[0][0], stack[1][0]) else null
+        // The result is at index 1, not 0. push() increments depth before storing, so a
+        // well-formed formula - exactly one value left - left it in slot 1 and slot 0 was
+        // never written. This returned 0.0 for every formula that evaluated successfully,
+        // which is why the only caller, OeaFractalProgramTest, could compare it against
+        // the compiled path and fail on all of them.
+        return if (context.evaluate(formula)) doubleArrayOf(stack[0][1], stack[1][1]) else null
     }
 
     /** The stack and the constants; one is made per iteration, which is unavoidable. */
@@ -461,9 +466,14 @@ internal object OeaFractalEngine {
                 return
             }
             // `|z|` is the modulus; `|` on its own is not an operator here.
+            //
+            // Inside the bars is a full expression, not a single primary: `|z + c|` is
+            // the modulus of the sum, and reading only a primary made the interpreter
+            // reject it after `z` and give up on the `+`. The bars are their own
+            // delimiter, so the expression stops at the closing `|` by itself.
             if (c == '|') {
                 tape.take()
-                primary(tape)
+                expression(tape)
                 val r = values[0][depth]; val i = values[1][depth]
                 values[0][depth] = sqrt(r * r + i * i)
                 values[1][depth] = 0.0

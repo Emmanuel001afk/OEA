@@ -35,10 +35,29 @@ class OeaFractalProgramTest {
     private fun assertSame(formula: String, zr: Double = 0.3, zi: Double = -0.4, cr: Double = -0.75, ci: Double = 0.11) {
         val a = interpreted(formula, zr, zi, cr, ci)
         val b = compiled(formula, zr, zi, cr, ci)
-        assertEquals("$formula: one reads, the other does not", a != null, b != null)
-        if (a != null && b != null) {
-            assertEquals("$formula real", a.first, b.first, 1e-12)
-            assertEquals("$formula imaginary", a.second, b.second, 1e-12)
+        if (a == null) {
+            throw AssertionError(
+                "$formula: the interpreter could not read it at z=($zr, $zi), c=($cr, $ci), " +
+                    "but the compiled path ${if (b != null) "could" else "also could not"}"
+            )
+        }
+        if (b == null) {
+            throw AssertionError(
+                "$formula: the interpreter reads it at z=($zr, $zi), c=($cr, $ci) but the " +
+                    "compiled path cannot - a formula the renderer must draw"
+            )
+        }
+        if (a.first != b.first) {
+            throw AssertionError(
+                "$formula: real part ${a.first} from the interpreter, ${b.first} compiled " +
+                    "(difference ${a.first - b.first})"
+            )
+        }
+        if (a.second != b.second) {
+            throw AssertionError(
+                "$formula: imaginary part ${a.second} from the interpreter, ${b.second} compiled " +
+                    "(difference ${a.second - b.second})"
+            )
         }
     }
 
@@ -153,12 +172,166 @@ class OeaFractalProgramTest {
         assertTrue("1/z at zero must be a pole, not a wrong number", poled)
     }
 
+    /**
+     * The calculator fault from the diagnostics log, reproduced exactly.
+     *
+     * The log said `miniapp:calculator` / `length=4; index=-1` with the stack
+     * `step(48) <- iterateCompiled(42) <- readable(60)`. That is an
+     * `ArrayIndexOutOfBoundsException`, and the two numbers name the fault precisely:
+     * `index = -1` is `stack[sp - 1]` with `sp == 0`, and `length = 4` is
+     * `maxDepth + 2` for a program whose peak stack depth is 2.
+     *
+     * In other words an opcode executed on an empty value stack. `step` guarded that
+     * in the function branch only, so `NEGATE` and the binary operators read outside
+     * the array and threw out of a render thread on the phone — which the launcher
+     * could only treat as an uncaught fault on the UI thread, restarting the process.
+     *
+     * A formula that compiles into such a program is a formula that cannot be read.
+     * The requirement is that it comes back as "nothing to draw", never as a throw.
+     */
+    /**
+     * A bare constant pushes a whole value, not half of one.
+     *
+     * `PUSH_RE` wrote the real part alone while every other opcode wrote a `(real,
+     * imaginary)` pair, so the value stack drifted one double out of step per constant.
+     * `z*2` is the smallest formula that shows it: VAR_Z, PUSH_RE, MUL, and MUL's
+     * `sp -= 2` then reads `stack[-1]` - the diagnostics log's
+     * `miniapp:calculator, length=4; index=-1`, on an array of maxDepth + 2 = 4.
+     *
+     * These are the formulas a person types, and all of them crashed the launcher.
+     */
+    @Test
+    fun aBareConstantPushesAWholeValue() {
+        listOf(
+            "z*2", "2*z", "z+1", "1+z", "z-3", "z/2", "z^2", "3", "0.5", "e", "π",
+            "z*2+c", "2*z^2+c", "z+1+1", "4*z", "z-1", "z*e", "z*π", "0.25*z"
+        ).forEach { formula ->
+            val program = OeaFractalProgram.compile(formula)
+            assertNotNull("$formula must compile", program)
+            // Exactly the array the engine allocates, and exactly the point the test
+            // point is: a mismatch between the two is the whole fault.
+            val scratch = DoubleArray(program!!.maxDepth.coerceAtLeast(2) + 2)
+            val out = DoubleArray(2)
+            val ran = try {
+                program.step(scratch, 0.3, -0.4, -0.4, -0.4, 0.0, 0.0, out)
+            } catch (fault: ArrayIndexOutOfBoundsException) {
+                throw AssertionError(
+                    "$formula indexed outside its stack (maxDepth=${program.maxDepth}, " +
+                        "array=${scratch.size}): ${fault.message}",
+                    fault
+                )
+            }
+            assertTrue("$formula did not produce a value", ran)
+            assertTrue("$formula produced ${out[0]}, ${out[1]}", out[0].isFinite())
+        }
+    }
+
+    @Test
+    fun anOpcodeOnAnEmptyStackIsUnreadableRatherThanACrash() {
+        // A caller that hands step() too small an array must not be able to make it
+        // throw. maxDepth is the promise; a caller that ignores it is the fault, but
+        // the crash must not be the symptom.
+        val program = OeaFractalProgram.compile("z^2 + c")!!
+        val out = DoubleArray(2)
+        // No room at all is the extreme case: the first value written would land at
+        // index 0 of a zero-length array, so the guard has to answer before that write.
+        val tiny = DoubleArray(0)
+        assertTrue("an empty stack must be refused", !program.step(tiny, 0.3, -0.4, -0.75, 0.11, 0.0, 0.0, out))
+        val oneValue = DoubleArray(2)
+        assertTrue("one value is not enough for a binary operator", !program.step(oneValue, 0.3, -0.4, -0.75, 0.11, 0.0, 0.0, out))
+    }
+
+    @Test
+    fun noCompiledProgramCanEverThrowFromItsStep() {
+        // The guard exists so the guarantee can be stated this broadly: whatever the
+        // formula, a render can never die inside step(). Sweeping the vocabulary and
+        // the presets is cheap next to the phone restarting.
+        val formulas = mutableListOf("# all presets")
+        OeaFractalEngine.Preset.entries.forEach { formulas += it.formula }
+        formulas += listOf(
+            "z", "c", "p", "i", "1", "-z", "--z", "+z", "- - z",
+            "z^2 + c", "z^2^2", "z^2^2^2", "z^z^z", "z^-2^-2", "sqr(sqr(sqr(sqr(z))))",
+            "sin(z) + c", "exp(z) + c", "1/z", "inv(z)", "log(z)", "sqrt(-z)",
+            "z - (z^3 - 1)/(sqr(z)*3)", "sqr(abs(re(z)) + abs(im(z))*i) + c",
+            "re(sqr(z)) + abs(im(sqr(z)))*i + c", "|z|", "|z + c|",
+        )
+        formulas.forEach { formula ->
+            val program = OeaFractalProgram.compile(formula) ?: return@forEach
+            val out = DoubleArray(2)
+            // Exactly the size the engine allocates. If maxDepth under-reports, this
+            // is where it shows up rather than on someone's phone.
+            val scratch = DoubleArray(program.maxDepth.coerceAtLeast(2) + 2)
+            listOf(
+                doubleArrayOf(0.0, 0.0), doubleArrayOf(0.3, -0.4),
+                doubleArrayOf(-0.75, 0.11), doubleArrayOf(1e-9, -1e-9),
+                doubleArrayOf(2.0, -2.0), doubleArrayOf(-1.0, 0.5),
+            ).forEach { point ->
+                runCatching {
+                    program.step(scratch, point[0], point[1], -0.75, 0.11, -0.7, 0.27, out)
+                }.onFailure { fault ->
+                    // A pole is not a fault: it means the orbit left through a division
+                    // by zero, which the renderer draws as an escape. Newton's preset
+                    // divides by sqr(z)*3 and so poles at z = 0 by design. Anything else
+                    // - an index out of bounds above all - is what this sweep is for.
+                    if (fault !is OeaFractalProgram.Pole) {
+                        throw AssertionError(
+                            "$formula threw at z=(${point[0]}, ${point[1]}): $fault",
+                            fault
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun aProgramRunsInExactlyTheStackItReports() {
+        // The pairing that keeps the two halves honest: maxDepth must be neither an
+        // under-report (which would write past the caller's array) nor so generous
+        // that it hides an accounting bug. Each preset and a set of shapes is run in
+        // an array of exactly maxDepth + 2 and must produce a finite result.
+        val out = DoubleArray(2)
+        (OeaFractalEngine.Preset.entries.map { it.formula } + listOf(
+            "z", "-z", "z^2", "z + c", "z^2 + c", "sqr(sqr(z))", "(z + c) * (z - c)",
+            "z^2^2"
+            // NOT "z^z^z": a right-associative tower of three needs eight values at its
+            // peak and the interpreter's machine holds four, so it reports "unreadable"
+            // for a reason that has nothing to do with the stack it hands the compiled
+            // path. The compiler reads it; this test is about the array size, not about
+            // which formulas the interpreter happens to survive.
+        )).forEach { formula ->
+            val program = OeaFractalProgram.compile(formula) ?: return@forEach
+            val scratch = DoubleArray(program.maxDepth + 2)
+            // Either it runs, or it is a pole / declares itself unreadable - but it must
+            // never index outside [scratch], which is exactly what an under-reported
+            // maxDepth would do. A throw here fails the test by itself.
+            runCatching {
+                program.step(scratch, 0.3, -0.4, -0.75, 0.11, -0.7, 0.27, out)
+            }.onFailure { fault ->
+                if (fault !is OeaFractalProgram.Pole) {
+                    throw AssertionError(
+                        "$formula ran outside the stack it reports (maxDepth=${program.maxDepth}, " +
+                            "array=${scratch.size}): $fault",
+                        fault
+                    )
+                }
+            }
+        }
+    }
+
     @Test
     fun theStackDepthIsAccountedFor() {
         // A deeper formula must report a deeper peak, or the caller's scratch array is
         // too small and the step writes past it.
+        //
+        // "Deeper" has to mean more values live at once, which is what peak counts.
+        // Nested *function calls* are applied in place - `sqr(sqr(sqr(z)))` pushes one
+        // value and never a second - so that shape was the wrong choice here and made
+        // this assertion compare 2 with 2. Right-nested addition is the shape that
+        // actually stacks operands up: `z + (z + (z + z))` pushes four before the
+        // first `+` reduces them.
         val shallow = OeaFractalProgram.compile("z")!!
-        val deep = OeaFractalProgram.compile("sqr(sqr(sqr(sqr(sqr(z)))))")!!
+        val deep = OeaFractalProgram.compile("z + (z + (z + z))")!!
         assertTrue("deep ${deep.maxDepth} should exceed shallow ${shallow.maxDepth}",
             deep.maxDepth > shallow.maxDepth)
         // And it must actually run in an array of exactly that size.

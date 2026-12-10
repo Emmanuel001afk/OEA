@@ -46,7 +46,17 @@ import kotlin.math.sqrt
  */
 internal class OeaFractalProgram private constructor(
     private val code: DoubleArray,
-    /** Highest stack index this program can reach, so the caller can size the array. */
+    /**
+     * Highest **array index** this program can reach, so the caller can size the array.
+     *
+     * This is in `DoubleArray` elements, not in values: every value on the stack occupies
+     * two of them (real and imaginary). It used to be the peak *value* count, which is
+     * half the size actually written - `sqr(abs(re(z)) + abs(im(z))*i) + c` peaks at
+     * three values, so it writes index 5 of a 5-element array. The engine sized the
+     * array as `maxDepth + 2` and every formula deeper than two values threw
+     * ArrayIndexOutOfBoundsException out of a render thread, which is the class of fault
+     * the diagnostics log reported for miniapp:calculator.
+     */
     val maxDepth: Int
 ) {
 
@@ -58,8 +68,10 @@ internal class OeaFractalProgram private constructor(
     /**
      * One step of the formula.
      *
-     * [stack] must hold at least [maxDepth] entries and is scribbled on. Returns the
-     * stack top as the new `z` in [out] (`out[0]` real, `out[1]` imaginary).
+     * [stack] must hold at least [maxDepth] entries and is scribbled on — that figure is
+     * in array elements, so a caller can pass `DoubleArray(program.maxDepth + 2)` and be
+     * safe. Returns the stack top as the new `z` in [out] (`out[0]` real, `out[1]`
+     * imaginary).
      */
     fun step(
         stack: DoubleArray,
@@ -74,12 +86,40 @@ internal class OeaFractalProgram private constructor(
         var sp = 0
         var i = 0
         while (i < code.size) {
+            // Every branch below reads the value stack at sp-2 or sp-1. A program whose
+            // stack accounting is wrong - an opcode emitted without accounting for its
+            // operands - reaches one of those with sp at 0 and throws
+            // ArrayIndexOutOfBoundsException out of a *render thread* on the phone,
+            // which is how miniapp:calculator ended up in the diagnostics log with
+            // "length=4; index=-1": index -1 is stack[sp - 1] with sp == 0, and length 4
+            // is maxDepth + 2 for a program whose peak is 2.
+            //
+            // A malformed program is an unreadable formula, not a crash. Coming out here
+            // with false makes the renderer draw nothing and say so, which is what it
+            // already does for a formula it cannot read, and it keeps the fault on the
+            // side of the code that is allowed to report it.
+            if (sp < 2) {
+                when (code[i].toInt()) {
+                    NEGATE, ADD, SUB, MUL, DIV, POW -> return false
+                }
+            }
+            // Refuse before writing rather than after: a caller that passes no room at
+            // all must get "unreadable", not ArrayIndexOutOfBoundsException. The check
+            // after the write only catches a push that overflowed part-way.
+            if (sp + 2 > stack.size) return false
             when (code[i].toInt()) {
                 VAR_Z -> { stack[sp++] = zr; stack[sp++] = zi }
                 VAR_C -> { stack[sp++] = cr; stack[sp++] = ci }
                 VAR_P -> { stack[sp++] = pr; stack[sp++] = pi }
                 VAR_I -> { stack[sp++] = 0.0; stack[sp++] = 1.0 }
-                PUSH_RE -> stack[sp++] = code[i + 1]
+                // A value is *two* doubles, real then imaginary - every opcode below
+                // depends on that. PUSH_RE used to write the real part alone, which
+                // left the stack one double out of step per bare constant: `z*2`
+                // compiled to VAR_Z, PUSH_RE, MUL, and MUL's `sp -= 2` then read
+                // stack[-1] - the diagnostics log's "length=4; index=-1" for
+                // miniapp:calculator. PUSH_IM already wrote a whole value, which is
+                // what made the bug look asymmetric.
+                PUSH_RE -> { stack[sp++] = code[i + 1]; stack[sp++] = 0.0 }
                 PUSH_IM -> { stack[sp++] = 0.0; stack[sp++] = code[i + 1] }
                 NEGATE -> {
                     stack[sp - 2] = -stack[sp - 2]
@@ -117,6 +157,10 @@ internal class OeaFractalProgram private constructor(
                     apply(code[i].toInt(), stack, sp)
                 }
             }
+            // A push may not run past the caller's array either: the whole point of
+            // [maxDepth] is that the caller can size it correctly, and a program that
+            // exceeds its own figure would otherwise corrupt memory silently.
+            if (sp > stack.size) return false
             i += 2
         }
         if (sp != 2) return false
@@ -353,7 +397,9 @@ internal class OeaFractalProgram private constructor(
         fun compile(): OeaFractalProgram? = try {
             expression()
             skip()
-            if (at != text.length || depth != 1) null else OeaFractalProgram(out.toDoubleArray(), peak)
+            // peak is a count of values; the array is indexed in doubles.
+            if (at != text.length || depth != 1) null
+            else OeaFractalProgram(out.toDoubleArray(), peak * 2)
         } catch (_: Unsupported) {
             null
         }
@@ -454,10 +500,13 @@ internal class OeaFractalProgram private constructor(
                 at++
                 return
             }
-            // `|z|` is the modulus; a bare `|` is not an operator here.
+            // `|z|` is the modulus; a bare `|` is not an operator here. What is inside
+            // the bars is a whole expression - `|z + c|` is the modulus of the sum - so
+            // it must be compiled the same way the interpreter reads it. Both used to
+            // take a single primary, which rejected `|z + c|` in both halves.
             if (c == '|') {
                 at++
-                primary()
+                expression()
                 emit(F_CABS)
                 skip()
                 if (peek() != '|') throw Unsupported()
@@ -483,6 +532,9 @@ internal class OeaFractalProgram private constructor(
                 c == 'c' -> { at++; emit(VAR_C); push() }
                 c == 'p' -> { at++; emit(VAR_P); push() }
                 c == 'i' -> { at++; emit(VAR_I); push() }
+                // A constant is a real value, so it is emitted as PUSH_RE and counts
+                // on the stack exactly like `z` does. The two used to disagree: the
+                // opcode pushed one double while `push()` counted a whole value.
                 c == 'e' -> { at++; emitValue(PUSH_RE, kotlin.math.E); push() }
                 c == 'π' -> { at++; emitValue(PUSH_RE, PI); push() }
                 c.isDigit() || c == '.' -> {

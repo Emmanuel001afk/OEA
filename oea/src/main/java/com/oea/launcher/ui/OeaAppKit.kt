@@ -89,9 +89,15 @@ class OeaAppKit(context: Context, palette: OeaPalette) : OeaKit(context, palette
 
     /** Changes a grid's column count in place, keeping the scroll position. */
     fun setSpan(recycler: RecyclerView, span: Int) {
+        val columns = span.coerceAtLeast(1)
         val first = (recycler.layoutManager as? LinearLayoutManager)?.findFirstVisibleItemPosition() ?: 0
-        (recycler.layoutManager as? GridLayoutManager)?.spanCount = span.coerceAtLeast(1)
-        (recycler.tag as? OeaSpacingDecoration)?.setSpanCount(span.coerceAtLeast(1))
+        val manager = recycler.layoutManager as? GridLayoutManager
+        manager?.spanCount = columns
+        // The lookup is the half that was forgotten: it kept reporting the column
+        // count it was built with, so a header still claimed three spans on a
+        // two-column grid and GridLayoutManager threw on the next layout pass.
+        (manager?.spanSizeLookup as? OeaSpanLookup)?.span = columns
+        (recycler.tag as? OeaSpacingDecoration)?.setSpanCount(columns)
         recycler.invalidateItemDecorations()
         if (first > 0) (recycler.layoutManager as? LinearLayoutManager)?.scrollToPositionWithOffset(first, dp(4))
     }
@@ -1368,7 +1374,23 @@ class OeaRailSpacingDecoration(private val spacing: Int) : RecyclerView.ItemDeco
  * column, a tile takes exactly one. Without this, "grouped by day" would mean an
  * outer ScrollView around a nested grid, which is the layout that janks.
  */
-class OeaSpanLookup(private val span: Int) : GridLayoutManager.SpanSizeLookup() {
+class OeaSpanLookup(span: Int) : GridLayoutManager.SpanSizeLookup() {
+
+    /**
+     * How many columns the grid currently has.
+     *
+     * This must follow the layout manager, and it is why it is writable. A lookup
+     * built for three columns and left at three while the grid was changed to two
+     * reports a span size of three for every header, and `GridLayoutManager` throws
+     * "Item at position 0 requires 3 spans but GridLayoutManager has only 2 spans" —
+     * which is exactly what `miniapp:image` was putting in the diagnostics log, on the
+     * UI thread, so the process restarted every time the columns chip was tapped.
+     */
+    var span: Int = span.coerceAtLeast(1)
+        set(value) {
+            field = value.coerceAtLeast(1)
+            invalidateSpanIndexCache()
+        }
 
     /** Which view type each position has, so a header can span the whole row. */
     var typeAt: ((Int) -> Int)? = null
@@ -1379,7 +1401,19 @@ class OeaSpanLookup(private val span: Int) : GridLayoutManager.SpanSizeLookup() 
 
     private fun isHeader(position: Int): Boolean = typeAt?.invoke(position) == headerType
 
-    override fun getSpanSize(position: Int): Int = if (isHeader(position)) span else 1
+    /**
+     * Never more columns than the grid actually has.
+     *
+     * Belt and braces next to [span]: even if a caller changes the column count by
+     * some path that does not come through `setSpan`, a tile can only ever be one
+     * column and a header can only ever be all of them.
+     */
+    fun spanSizeFor(position: Int, spanCount: Int): Int {
+        val columns = spanCount.coerceAtLeast(1)
+        return if (isHeader(position)) columns.coerceAtMost(span) else 1
+    }
+
+    override fun getSpanSize(position: Int): Int = spanSizeFor(position, span)
 
     override fun getSpanIndex(position: Int, spanCount: Int): Int {
         if (isHeader(position)) return 0
