@@ -303,6 +303,12 @@ object OeaHnsStore {
         runCatching {
             File(File(context.applicationContext.filesDir, CLONE_ROOT_DIR), cloneId).deleteRecursively()
         }
+        // The clone is an installed app, not a row. Deleting the row alone left the
+        // package on the phone, and the next attempt to clone the same app collided
+        // with the copy OEA had just forgotten — Android refusing to install over a
+        // package signed with a different key, and H&S meanwhile listing the app as
+        // "Not installed yet".
+        removed?.let { OeaHnsCloneInstall.uninstall(context, OeaHnsCloneInstall.clonePackageOf(it)) }
         if (removed?.visibleOnLauncher == true) notifyLauncherCatalogue(context)
     }
 

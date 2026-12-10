@@ -396,10 +396,15 @@ object OeaHnsApp {
     private fun cloneRow(
         host: Activity,
         kit: OeaAppKit,
-        clone: OeaHnsStore.CloneRecord,
+        record: OeaHnsStore.CloneRecord,
         onToast: (String) -> Unit,
         onReload: () -> Unit
     ): View {
+        // Ask the phone before describing the clone. The record alone used to say
+        // "Not installed yet" for an app Android did have installed, which sent the
+        // user to install something that was already there — and made the install
+        // refusal that followed look like Android contradicting itself.
+        val clone = OeaHnsCloneInstall.reconcile(host, record)
         val modeBadge = when {
             clone.secret -> "Hidden in the Secret Vault"
             clone.showInLauncher -> "Visible on OEA Home"
@@ -966,7 +971,8 @@ object OeaHnsApp {
                 dialog.dismiss()
                 kit.confirm(
                     "Delete ${clone.displayLabel}?",
-                    "Removes this H&S clone and its isolated workspace data.",
+                    "Removes this H&S clone, the installed copy of the app, and its " +
+                        "isolated workspace data.",
                     "Delete",
                     destructive = true
                 ) {

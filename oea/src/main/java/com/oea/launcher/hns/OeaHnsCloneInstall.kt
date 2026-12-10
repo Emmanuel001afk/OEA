@@ -4,6 +4,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
 import android.os.Build
 import com.oea.launcher.R
 import java.io.File
@@ -165,6 +166,151 @@ internal object OeaHnsCloneInstall {
             context,
             current.copy(installedPackage = clonePackage, importedApkPath = "")
         )
+    }
+
+    /** The package a clone of [record]'s source app always gets. */
+    fun clonePackageOf(record: OeaHnsStore.CloneRecord): String =
+        OeaAxmlPatcher.suggestedClonePackage(record.sourcePackage)
+
+    /**
+     * True when [packageName] is installed and signed with OEA's own clone key.
+     *
+     * The name alone is not proof. Nothing but OEA installs into
+     * `com.oea.hns.`, but a package there carrying some other key would mean
+     * pointing a clone record at an app OEA did not build — and then launching it.
+     */
+    fun isOurClone(context: Context, packageName: String): Boolean {
+        if (!packageName.startsWith(OeaAxmlPatcher.CLONE_PACKAGE_ROOT)) return false
+        val info = runCatching {
+            @Suppress("DEPRECATION")
+            context.packageManager.getPackageInfo(packageName, PackageManager.GET_SIGNATURES)
+        }.getOrNull() ?: return false
+        @Suppress("DEPRECATION")
+        val signatures = info.signatures ?: return false
+        if (signatures.isEmpty()) return false
+        val identity = OeaHnsSigningIdentity.loadOrCreate(
+            File(context.applicationContext.filesDir, "hns_signing")
+        )
+        val ours = OeaApkV2Signer.sha1(identity.certificate.encoded)
+        return signatures.any { OeaApkV2Signer.sha1(it.toByteArray()) == ours }
+    }
+
+    /**
+     * This clone's package, when it is already on the phone and it is OEA's own.
+     *
+     * The record is only OEA's memory of an install, and that memory is wrong
+     * often enough to matter: removing a clone used to delete the record and leave
+     * the installed app behind, and an install whose result never came back left
+     * the package on the phone with the record still blank. Either way the next
+     * attempt collided with a package OEA had already forgotten — and told the user
+     * a clone existed when H&S was showing "Not installed yet" for it.
+     */
+    fun installedClonePackage(context: Context, record: OeaHnsStore.CloneRecord): String? {
+        val pkg = record.installedPackage.ifBlank { clonePackageOf(record) }
+        return pkg.takeIf { isOurClone(context, it) }
+    }
+
+    /**
+     * A package squatting on this clone's name that OEA did not sign.
+     *
+     * This is what an install conflict actually is: the name is taken, but by
+     * something built with a different key — a clone from an older OEA, before the
+     * signing identity was kept. Android will refuse to install over it, and
+     * telling the user to go and uninstall it by hand is one step more than
+     * OEA needs, because OEA is the thing that put it there.
+     */
+    fun foreignClonePackage(context: Context, record: OeaHnsStore.CloneRecord): String? {
+        val pkg = clonePackageOf(record)
+        if (!pkg.startsWith(OeaAxmlPatcher.CLONE_PACKAGE_ROOT)) return null
+        val present = runCatching {
+            context.packageManager.getPackageInfo(pkg, 0)
+            true
+        }.getOrDefault(false)
+        if (!present) return null
+        return if (isOurClone(context, pkg)) null else pkg
+    }
+
+    /**
+     * What a clone record should say, given what the phone reports.
+     *
+     * Kept free of Android so the rule itself can be tested. Both directions drift:
+     * a clone can be recorded as installed and since removed from Settings, and it
+     * can equally be installed while the record still says otherwise. Android is the
+     * authority in both cases.
+     *
+     * [signedByUs] is what stops the second case from trusting a stranger: a package
+     * under the clone's name that some other key signed is not this clone, however
+     * much its name fits, and marking it installed would make OEA launch an app it
+     * did not build.
+     */
+    internal fun reconcileRecord(
+        record: OeaHnsStore.CloneRecord,
+        phoneHasClonePackage: Boolean,
+        signedByUs: Boolean
+    ): OeaHnsStore.CloneRecord {
+        // OEA's own apps need no install, so there is nothing to reconcile.
+        if (record.ownApp) return record
+        if (record.installed) {
+            // Recorded as installed. The record is only worth keeping when the phone
+            // still has it and it is still ours: a package that is gone, or one that
+            // is there under our name but signed by someone else, is not this clone.
+            val keep = phoneHasClonePackage && signedByUs
+            return if (keep) record else record.copy(installedPackage = "")
+        }
+        if (!phoneHasClonePackage || !signedByUs) return record
+        return record.copy(
+            installedPackage = record.installedPackage.ifBlank { clonePackageOf(record) },
+            importedApkPath = ""
+        )
+    }
+
+    /** Brings a clone record in line with what the phone actually has. */
+    fun reconcile(context: Context, record: OeaHnsStore.CloneRecord): OeaHnsStore.CloneRecord {
+        val pkg = record.installedPackage.ifBlank { clonePackageOf(record) }
+        val phoneHas = runCatching {
+            context.packageManager.getPackageInfo(pkg, 0)
+            true
+        }.getOrDefault(false)
+        val updated = reconcileRecord(record, phoneHas, phoneHas && isOurClone(context, pkg))
+        if (updated != record) OeaHnsStore.update(context, updated)
+        return updated
+    }
+
+    /**
+     * Removes a clone's package from the phone.
+     *
+     * Only a name under [OeaAxmlPatcher.CLONE_PACKAGE_ROOT] is ever passed here,
+     * and nothing but OEA installs into that root, so this cannot take an app the
+     * user installed themselves with it.
+     */
+    fun uninstall(context: Context, packageName: String, result: PendingIntent? = null) {
+        if (!packageName.startsWith(OeaAxmlPatcher.CLONE_PACKAGE_ROOT)) return
+        val installer = runCatching { context.packageManager.packageInstaller }.getOrNull() ?: return
+        runCatching { installer.uninstall(packageName, result?.intentSender) }
+            .onFailure {
+                android.util.Log.w("OeaHns", "Could not remove $packageName", it)
+            }
+    }
+
+    /**
+     * The result Android reports a stale-package removal into, so the clone can be
+     * attempted again once the name is free.
+     */
+    fun staleRemovalIntent(context: Context, cloneId: String, thenFloat: Boolean): PendingIntent {
+        val intent = Intent(context.applicationContext, OeaHnsCloneInstallActivity::class.java)
+            .setAction(OeaHnsCloneInstallActivity.ACTION_STALE_REMOVED)
+            // Carried so the clone is attempted at most once after a removal: without
+            // it, a package Android reports as removed but still has would loop.
+            .putExtra(OeaHnsCloneInstallActivity.EXTRA_STALE_REMOVED, true)
+            .putExtra(OeaHnsCloneInstallActivity.EXTRA_CLONE_ID, cloneId)
+            .putExtra(OeaHnsCloneInstallActivity.EXTRA_THEN_FLOAT, thenFloat)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        val flags = if (Build.VERSION.SDK_INT >= 31) {
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+        } else {
+            PendingIntent.FLAG_UPDATE_CURRENT
+        }
+        return PendingIntent.getActivity(context.applicationContext, cloneId.hashCode(), intent, flags)
     }
 
     /** Appends Android's own explanation when it gave one. */

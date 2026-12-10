@@ -1674,6 +1674,26 @@ jobs:
           # The walker must accept a genuine aapt2 manifest, or its verdict on the
           # patcher's output means nothing.
           python3 tools/axml-walk.py oea/src/test/resources/axml/base-manifest.axml
+          # A clone record is OEA's memory of an install; Android is the authority.
+          # The record used to be trusted on its own, so a clone whose package was
+          # still on the phone showed "Not installed yet", and the next attempt
+          # collided with the copy OEA had forgotten instead of replacing it.
+          HCI=oea/src/main/java/com/oea/launcher/hns/OeaHnsCloneInstall.kt
+          HCA=oea/src/main/java/com/oea/launcher/hns/OeaHnsCloneInstallActivity.kt
+          HCS=oea/src/main/java/com/oea/launcher/hns/OeaHnsStore.kt
+          RCT=oea/src/test/java/com/oea/launcher/hns/OeaHnsCloneReconcileTest.kt
+          grep -Fq 'fun reconcile(context: Context, record: OeaHnsStore.CloneRecord)' "$HCI"
+          grep -Fq 'internal fun reconcileRecord(' "$HCI"
+          grep -Fq 'fun foreignClonePackage(' "$HCI"
+          grep -Fq 'fun isOurClone(context: Context, packageName: String): Boolean' "$HCI"
+          grep -Fq 'fun uninstall(context: Context, packageName: String, result: PendingIntent? = null)' "$HCI"
+          grep -Fq 'ACTION_STALE_REMOVED' "$HCA"
+          # Deleting a clone has to delete the app, not just the row.
+          grep -Fq 'OeaHnsCloneInstall.uninstall(context, OeaHnsCloneInstall.clonePackageOf(it))' "$HCS"
+          # H&S asks the phone before describing a clone.
+          grep -Fq 'val clone = OeaHnsCloneInstall.reconcile(host, record)' oea/src/main/java/com/oea/launcher/hns/OeaHnsApp.kt
+          grep -Fq 'fun aCloneThePhoneHasButTheRecordForgotBecomesInstalled' "$RCT"
+          grep -Fq 'fun aRecordedCloneThatIsNoLongerOursIsClearedRatherThanKept' "$RCT"
           # The signature check on an imported .apk reads the file in chunks. It used
           # to load the whole APK in order to hash it, so a large one ran out of
           # memory before it could be checked at all. And its record parser read a
@@ -1731,6 +1751,22 @@ jobs:
           # the alignment rule AOSP enforces, across every residue class.
           if ! ./gradlew :oea:testDebugUnitTest --tests 'com.oea.launcher.hns.OeaAxmlPatcherTest' --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle-axml.log"; then
             { grep -E '^e: |FAILED|AssertionError|Exception:|What went wrong' "$RUNNER_TEMP/gradle-axml.log" || true; } | head -60 | while IFS= read -r line; do
+              printf '::error::%s\n' "${line//%/%25}"
+            done
+            exit 1
+          fi
+      - name: Clone record reconciliation tests
+        run: |
+          set -o pipefail
+          # H&S and Android have to agree about whether a clone is installed. They did
+          # not: a clone removed from H&S left its package on the phone, and an install
+          # whose result never came back left the package there with the record still
+          # blank. H&S then said "Not installed yet" while Android refused to install
+          # over the copy it still had -- "An app with this clone's package is already
+          # installed and was signed differently" -- which reads as Android
+          # contradicting itself about a clone the user had just deleted.
+          if ! ./gradlew :oea:testDebugUnitTest --tests 'com.oea.launcher.hns.OeaHnsCloneReconcileTest' --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle-reconcile.log"; then
+            { grep -E '^e: |FAILED|AssertionError|Exception:|What went wrong' "$RUNNER_TEMP/gradle-reconcile.log" || true; } | head -60 | while IFS= read -r line; do
               printf '::error::%s\n' "${line//%/%25}"
             done
             exit 1

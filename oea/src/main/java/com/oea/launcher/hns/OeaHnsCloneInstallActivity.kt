@@ -141,6 +141,47 @@ class OeaHnsCloneInstallActivity : Activity() {
             return
         }
 
+        // Android is the authority on what is installed, not the record. A clone
+        // can be on the phone while H&S still shows "Not installed yet" for it —
+        // because the install result never came back, or because the clone was
+        // removed from H&S and its package was left behind. Trusting the record
+        // then produced the worst of both: H&S saying nothing was installed while
+        // Android refused to install over the copy that was.
+        val reconciled = OeaHnsCloneInstall.reconcile(this, record)
+        if (reconciled.installed) {
+            status.text = "${reconciled.displayLabel} is already installed."
+            detail.text = "Android already has this clone, so there is nothing to install."
+            progress.visibility = View.GONE
+            actions.visibility = View.GONE
+            if (intent.getBooleanExtra(EXTRA_THEN_FLOAT, false)) {
+                OeaHnsFloatManager.openFloating(this, reconciled)
+            }
+            finish()
+            return
+        }
+
+        // A package under the clone's name that OEA did not sign: Android will not
+        // install over it, and it is OEA's own leftover. Remove it and come back
+        // here, rather than sending the user to Settings to do it by hand.
+        if (!intent.getBooleanExtra(EXTRA_STALE_REMOVED, false)) {
+            val stale = OeaHnsCloneInstall.foreignClonePackage(this, reconciled)
+            if (stale != null) {
+                status.text = "Removing an old copy of ${reconciled.displayLabel}…"
+                detail.text = "A copy of this app from an earlier clone is still installed and was " +
+                    "signed with a different key. Android would refuse to install over it, so OEA " +
+                    "is removing it first. Your new clone replaces it."
+                progress.visibility = View.VISIBLE
+                actions.visibility = View.GONE
+                OeaHnsCloneInstall.uninstall(
+                    this, stale,
+                    OeaHnsCloneInstall.staleRemovalIntent(
+                        this, cloneId, intent.getBooleanExtra(EXTRA_THEN_FLOAT, false)
+                    )
+                )
+                return
+            }
+        }
+
         status.text = "Cloning ${record.displayLabel}…"
         detail.text = "Reading the APK, rewriting its manifest and signing it. Nothing is installed yet."
         progress.visibility = View.VISIBLE
@@ -174,7 +215,27 @@ class OeaHnsCloneInstallActivity : Activity() {
      * when the intent was a result, so the caller knows not to start a fresh clone.
      */
     private fun handleResult(intent: Intent?): Boolean {
-        if (intent?.action != ACTION_INSTALL_RESULT) return false
+        if (intent == null) return false
+
+        // Android has finished removing a stale copy. Success means the name is free
+        // and the clone can be attempted for real; anything else is worth reading,
+        // because it is the only reason the clone could not be replaced.
+        if (intent.action == ACTION_STALE_REMOVED) {
+            val removed = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
+            if (removed == PackageInstaller.STATUS_SUCCESS) {
+                setIntent(intent)
+                start()
+            } else {
+                fail("Android would not remove the old copy of this clone, so the new one " +
+                    "cannot be installed. You can remove it yourself in Settings › Apps, " +
+                    "then clone again. " + OeaHnsCloneInstall.describeStatus(
+                        removed, intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
+                    ))
+            }
+            return true
+        }
+
+        if (intent.action != ACTION_INSTALL_RESULT) return false
         val cloneId = intent.getStringExtra(EXTRA_CLONE_ID).orEmpty()
         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
         val message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
@@ -254,5 +315,9 @@ class OeaHnsCloneInstallActivity : Activity() {
         const val EXTRA_CLONE_PACKAGE = "com.oea.launcher.hns.CLONE_PACKAGE"
         const val EXTRA_THEN_FLOAT = "com.oea.launcher.hns.THEN_FLOAT"
         const val ACTION_INSTALL_RESULT = "com.oea.launcher.hns.INSTALL_RESULT"
+        /** Android reports the removal of a stale clone package into this. */
+        const val ACTION_STALE_REMOVED = "com.oea.launcher.hns.STALE_REMOVED"
+        /** True on an intent that has already had the stale copy removed for it. */
+        const val EXTRA_STALE_REMOVED = "com.oea.launcher.hns.STALE_REMOVED"
     }
 }
