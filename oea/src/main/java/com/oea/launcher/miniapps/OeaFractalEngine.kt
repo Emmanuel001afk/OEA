@@ -466,9 +466,14 @@ internal object OeaFractalEngine {
                 return
             }
             // `|z|` is the modulus; `|` on its own is not an operator here.
+            //
+            // Inside the bars is a full expression, not a single primary: `|z + c|` is
+            // the modulus of the sum, and reading only a primary made the interpreter
+            // reject it after `z` and give up on the `+`. The bars are their own
+            // delimiter, so the expression stops at the closing `|` by itself.
             if (c == '|') {
                 tape.take()
-                primary(tape)
+                expression(tape)
                 val r = values[0][depth]; val i = values[1][depth]
                 values[0][depth] = sqrt(r * r + i * i)
                 values[1][depth] = 0.0

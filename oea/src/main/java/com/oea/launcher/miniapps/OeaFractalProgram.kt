@@ -500,10 +500,13 @@ internal class OeaFractalProgram private constructor(
                 at++
                 return
             }
-            // `|z|` is the modulus; a bare `|` is not an operator here.
+            // `|z|` is the modulus; a bare `|` is not an operator here. What is inside
+            // the bars is a whole expression - `|z + c|` is the modulus of the sum - so
+            // it must be compiled the same way the interpreter reads it. Both used to
+            // take a single primary, which rejected `|z + c|` in both halves.
             if (c == '|') {
                 at++
-                primary()
+                expression()
                 emit(F_CABS)
                 skip()
                 if (peek() != '|') throw Unsupported()
