@@ -1282,6 +1282,17 @@ jobs:
           FLI=oea/src/main/java/com/oea/launcher/miniapps/OeaFileList.kt
           BRW=oea/src/main/java/com/oea/launcher/miniapps/OeaFilesBrowse.kt
           CAT=oea/src/main/java/com/oea/launcher/miniapps/OeaFileCategory.kt
+          # A download is recognised from the provider's document id, not from a
+          # display label. The index used to pass the folder's *label* ("Internal
+          # storage"), so no download ever matched and the tile read Empty.
+          grep -Fq 'rootPath = OeaStorage.documentIdOf(start) ?: root.label' \
+            oea/src/main/java/com/oea/launcher/miniapps/OeaFileIndex.kt
+          grep -Fq 'category = OeaFileCategory.of(child.name, child.mime, folderPath)' \
+            oea/src/main/java/com/oea/launcher/miniapps/OeaFileIndex.kt
+          # `primary:Download` has no slash in it at all, which is why the single
+          # segment form never matched before.
+          grep -Fq "substringAfter(':', trimmed)" "$CAT"
+          grep -Fq 'segments.last()' "$CAT"
           grep -Fq 'internal object OeaFileList' "$FLI"
           grep -Fq 'bytes < 0 -> "size not reported"' "$FLI"
           grep -Fq 'fun kindLabel(name: String, mime: String? = null): String' "$FLI"
@@ -1440,7 +1451,20 @@ jobs:
           grep -Fq 'OeaProtectionState.record(context, report, trigger)' "$RCH"
           grep -Fq 'private fun showAutomaticCheck(host: Activity, kit: OeaAppKit)' "$CSL"
           grep -Fq 'OeaProtectionState.last(host)' "$CSL"
-          grep -Fq 'guard?.headline() ?: "Not checked yet"' "$CSL"
+          # The card counts the apps it can actually show. The headline alone named
+          # one severity, so a report of 1 high and 15 to review printed "1 app needs
+          # attention" above "15 to review" and nothing said which app either number
+          # was about. summary() reads the stored findings; the list below it shows
+          # exactly those, and each row opens the app.
+          grep -Fq 'guard?.summary() ?: "Not checked yet"' "$CSL"
+          grep -Fq 'fun summary(): String' "$PSA"
+          grep -Fq 'val named: Int get()' "$PSA"
+          grep -Fq 'guard.findings.forEach' "$CSL"
+          grep -Fq 'showStoredFinding(host, kit, flagged)' "$CSL"
+          # Counts with no names was the defect: the record must carry the apps.
+          grep -Fq 'val findings: List<Flagged> = emptyList()' "$PSA"
+          grep -Fq 'KEY_FINDINGS' "$PSA"
+          grep -Fq 'readFindings(' "$PSA"
           # A check the user did not press says so.
           grep -Fq 'triggerNote(' "$PSA"
           # The installed-app result feeds the card, so it cannot go stale after an install.
