@@ -1,0 +1,142 @@
+package com.oea.launcher.hns
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * The clone manifest must be a file Android's own parser accepts.
+ *
+ * The patcher used to emit a string pool whose chunk size was not a multiple of
+ * four. That is invisible to every reader in this repository -- including the
+ * patcher itself, which round-trips its own output happily -- because nothing
+ * here checks alignment. Android does: `validate_chunk` in `ResourceTypes.cpp`
+ * rejects any chunk whose headerSize or size is not 4-aligned, so
+ * `ResXMLTree::setTo` fails with BAD_TYPE and the installer reports
+ *
+ *     INSTALL_PARSE_FAILED_UNEXPECTED_EXCEPTION: Failed to parse .../split0:
+ *     Corrupt XML binary file.
+ *
+ * which is exactly what a device said when installing a cloned split APK.
+ *
+ * The pool's size depends on the length of the package name written into it, so
+ * the alignment defect only appears for some package names and hides for others.
+ * The tests therefore sweep name lengths across all four residue classes rather
+ * than trusting a single fixture to land on a bad one.
+ */
+class OeaAxmlPatcherTest {
+
+    private fun fixture(): ByteArray {
+        val stream = javaClass.getResourceAsStream("/axml/base-manifest.axml")
+        assertNotNull("the aapt2 fixture is missing from src/test/resources", stream)
+        return stream.use { it.readBytes() }
+    }
+
+    /** Chunk headers as (type, headerSize, size), walked from the file header. */
+    private fun chunks(data: ByteArray): List<Triple<Int, Int, Int>> {
+        val out = ArrayList<Triple<Int, Int, Int>>()
+        var at = u16(data, 2)
+        while (at + 8 <= data.size) {
+            val type = u16(data, at)
+            val headerSize = u16(data, at + 2)
+            val size = u32(data, at + 4)
+            out += Triple(type, headerSize, size)
+            if (size < 8 || at + size > data.size) break
+            at += size
+        }
+        return out
+    }
+
+    private fun u16(d: ByteArray, at: Int) =
+        (d[at].toInt() and 0xFF) or ((d[at + 1].toInt() and 0xFF) shl 8)
+
+    private fun u32(d: ByteArray, at: Int): Int {
+        var v = 0
+        for (i in 3 downTo 0) v = (v shl 8) or (d[at + i].toInt() and 0xFF)
+        return v
+    }
+
+    /** Names of every length, so the pool body hits every residue mod 4. */
+    private fun packageNames(): List<String> =
+        (0..7).map { "com.oea.hns.clone" + "x".repeat(it) }
+
+    @Test
+    fun everyChunkThePatcherWritesIsFourByteAlignedForEveryPackageNameLength() {
+        val manifest = fixture()
+        for (name in packageNames()) {
+            val patched = OeaAxmlPatcher.patch(manifest, name)
+            assertNotNull("the patcher refused a plain aapt2 manifest for $name", patched)
+
+            val walked = chunks(patched!!.bytes)
+            assertTrue("no chunks found in the patched manifest for $name", walked.isNotEmpty())
+            val misaligned = walked.filter { (_, headerSize, size) ->
+                headerSize % 4 != 0 || size % 4 != 0
+            }
+            assertTrue(
+                "Android rejects unaligned chunks (Corrupt XML binary file) " +
+                    "for package $name: $misaligned",
+                misaligned.isEmpty()
+            )
+        }
+    }
+
+    @Test
+    fun theSweepActuallyVariesTheStringPool() {
+        // Guard the guard: the alignment test above only means something if the
+        // package name really flows into the pool. Each extra character lengthens
+        // the pool body by exactly one byte, so a sweep that produces a single pool
+        // size throughout cannot have visited more than one residue class -- and
+        // would pass against the broken encoder. After padding the sizes quantize
+        // to multiples of four, so two distinct sizes is the proof that at least
+        // two residues were reached, and therefore that at least one of them
+        // needed padding.
+        val manifest = fixture()
+        val poolSizes = packageNames().map { name ->
+            val patched = OeaAxmlPatcher.patch(manifest, name)!!
+            chunks(patched.bytes).first { it.first == 0x0001 }.third
+        }
+        assertTrue(
+            "the sweep never changed the string pool ($poolSizes); it cannot catch the defect",
+            poolSizes.distinct().size >= 2
+        )
+    }
+
+    @Test
+    fun thePatchedFileHeaderIsFourByteAlignedToo() {
+        val patched = OeaAxmlPatcher.patch(fixture(), "com.oea.hns.clone")!!
+        assertEquals(
+            "the declared file size must be a multiple of four",
+            0,
+            u32(patched.bytes, 4) % 4
+        )
+        assertEquals(
+            "the declared size must match the bytes written",
+            patched.bytes.size,
+            u32(patched.bytes, 4)
+        )
+    }
+
+    @Test
+    fun thePackageIsStillRenamedAfterPatching() {
+        val patched = OeaAxmlPatcher.patch(fixture(), "com.oea.hns.clone")
+        assertNotNull(patched)
+        assertEquals("com.oea.hns.clone", OeaAxmlPatcher.packageName(patched!!.bytes))
+    }
+
+    @Test
+    fun theResourceMapAndTheElementsStayAligned() {
+        val patched = OeaAxmlPatcher.patch(fixture(), "com.oea.hns.clone")!!
+        val walked = chunks(patched.bytes)
+        assertTrue("expected a string pool", walked.any { it.first == 0x0001 })
+        assertTrue("expected a resource map", walked.any { it.first == 0x0180 })
+        assertTrue(
+            "expected at least one element",
+            walked.any { it.first == 0x0102 || it.first == 0x0103 }
+        )
+        for ((type, headerSize, size) in walked) {
+            assertEquals("chunk 0x${Integer.toHexString(type)} headerSize", 0, headerSize % 4)
+            assertEquals("chunk 0x${Integer.toHexString(type)} size", 0, size % 4)
+        }
+    }
+}

@@ -1650,6 +1650,30 @@ jobs:
           # The independent walk of a signed block, transcribed from AOSP, is kept
           # because the tests can only check what this repository believes.
           test -f tools/apk-signature-walk.py
+          # The clone manifest is binary XML that Android's own parser has to accept.
+          # The patcher used to write a string pool whose chunk size was not a
+          # multiple of four. Nothing in this repository reads alignment -- the
+          # patcher round-trips its own output perfectly -- so the defect was
+          # invisible here while Android rejected the clone outright:
+          #   INSTALL_PARSE_FAILED_UNEXPECTED_EXCEPTION: Failed to parse .../split0:
+          #   Corrupt XML binary file.
+          # AOSP's validate_chunk() requires (headerSize|size) % 4 == 0. Three things
+          # hold the line: the patcher pads the pool, the independent walker refuses
+          # an unaligned chunk, and a test sweeps package-name lengths so all four
+          # residues are actually exercised instead of one lucky fixture.
+          AXP=oea/src/main/java/com/oea/launcher/hns/OeaAxmlPatcher.kt
+          AXT=oea/src/test/java/com/oea/launcher/hns/OeaAxmlPatcherTest.kt
+          grep -Fq 'val size = (unpadded + 3) and 3.inv()' "$AXP"
+          grep -Fq 'for (i in 0 until (size - unpadded)) out.write(0)' "$AXP"
+          grep -Fq 'validate_chunk() rejects any chunk whose headerSize or size' "$AXP"
+          grep -Fq 'fun everyChunkThePatcherWritesIsFourByteAlignedForEveryPackageNameLength' "$AXT"
+          grep -Fq 'fun theSweepActuallyVariesTheStringPool' "$AXT"
+          test -f oea/src/test/resources/axml/base-manifest.axml
+          grep -Fq '4-byte aligned size (AOSP validate_chunk)' tools/axml-walk.py
+          grep -Fq '4-byte aligned headerSize (AOSP validate_chunk)' tools/axml-walk.py
+          # The walker must accept a genuine aapt2 manifest, or its verdict on the
+          # patcher's output means nothing.
+          python3 tools/axml-walk.py oea/src/test/resources/axml/base-manifest.axml
           # The signature check on an imported .apk reads the file in chunks. It used
           # to load the whole APK in order to hash it, so a large one ran out of
           # memory before it could be checked at all. And its record parser read a
@@ -1698,6 +1722,19 @@ jobs:
           grep -Fq 'R.drawable.oic_drive_file_move' "$HNS"
           grep -Fq '"Pocket (${pocket.size}) · made by multitasking"' "$HNS"
           grep -Fq 'section = OeaHnsStore.Section.POCKET' "$SPL"
+      - name: Clone manifest binary-XML tests
+        run: |
+          set -o pipefail
+          # The clone manifest is the one file Android parses before anything else,
+          # and a chunk size off by a single byte makes it refuse the whole install
+          # with "Corrupt XML binary file". These tests hold the patcher's output to
+          # the alignment rule AOSP enforces, across every residue class.
+          if ! ./gradlew :oea:testDebugUnitTest --tests 'com.oea.launcher.hns.OeaAxmlPatcherTest' --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle-axml.log"; then
+            { grep -E '^e: |FAILED|AssertionError|Exception:|What went wrong' "$RUNNER_TEMP/gradle-axml.log" || true; } | head -60 | while IFS= read -r line; do
+              printf '::error::%s\n' "${line//%/%25}"
+            done
+            exit 1
+          fi
       - name: EMAGE detail tests
         run: |
           set -o pipefail
