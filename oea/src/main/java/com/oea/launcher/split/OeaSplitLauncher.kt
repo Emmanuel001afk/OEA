@@ -149,8 +149,17 @@ object OeaSplitLauncher {
                 // The same component twice means two copies of one app, which is a
                 // legitimate thing to ask for — but it needs a second clone, not the
                 // same record in both panes.
+                // Splitting the same app twice is still multitasking making a clone,
+                // so it is filed in the Pocket with everything else multitasking made
+                // rather than in the unlimited shelf the user curates by hand.
                 val secondRecord = if (c1.id == c2.id) {
-                    OeaHnsStore.createClone(context, second.packageName, second.className, second.label)
+                    OeaHnsStore.createClone(
+                        context = context,
+                        packageName = second.packageName,
+                        className = second.className,
+                        label = second.label,
+                        section = OeaHnsStore.Section.POCKET
+                    )
                 } else c2
                 OeaHnsSplitActivity.open(context, c1.id, secondRecord.id)
                 return Result(true, "Opened OEA Split Screen.")

@@ -1607,6 +1607,23 @@ jobs:
           grep -Fq 'OeaImageApp.EXTRA_OPEN_URI' "$FLC"
           grep -Fq 'fun everyPresetIsAFormulaTheEngineCanRead()' "$FTST"
           grep -Fq 'fun thePrincipalSquareRootOfMinusOneIsI()' "$FTST"
+          # H&S keeps one set of clones in two areas, and the Pocket is the reason
+          # auto-cloning stays out of the user's way: a clone that multitasking made
+          # by floating or splitting is filed there, not in the shelf the user
+          # curates by hand. Moving between the two is a filing change only.
+          HNS=oea/src/main/java/com/oea/launcher/hns/OeaHnsApp.kt
+          HST=oea/src/main/java/com/oea/launcher/hns/OeaHnsStore.kt
+          SPL=oea/src/main/java/com/oea/launcher/split/OeaSplitLauncher.kt
+          grep -Fq 'enum class Section' "$HST"
+          grep -Fq 'POCKET,' "$HST"
+          grep -Fq 'section: Section = Section.POCKET' "$HST"
+          grep -Fq 'fun moveToSection(context: Context, cloneId: String, section: Section): CloneRecord?' "$HST"
+          grep -Fq 'return clone.copy(section = section).also { update(context, it) }' "$HST"
+          grep -Fq 'if (inPocket) "Move to Clones" else "Move to Pocket"' "$HNS"
+          grep -Fq 'OeaHnsStore.moveToSection(host, clone.id, target)' "$HNS"
+          grep -Fq 'R.drawable.oic_drive_file_move' "$HNS"
+          grep -Fq '"Pocket (${pocket.size}) · made by multitasking"' "$HNS"
+          grep -Fq 'section = OeaHnsStore.Section.POCKET' "$SPL"
       - name: EMAGE detail tests
         run: |
           set -o pipefail
