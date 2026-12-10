@@ -1737,6 +1737,7 @@ jobs:
             --tests 'com.oea.launcher.miniapps.OeaFileListTest' \
             --tests 'com.oea.launcher.miniapps.OeaFileIndexSeedTest' \
             --tests 'com.oea.launcher.fault.OeaStallPolicyTest' \
+            --tests 'com.oea.launcher.fault.OeaStallFramesTest' \
             --tests 'com.oea.launcher.miniapps.OeaFractalSurfaceTest' \
             --tests 'com.oea.launcher.icons.OeaAppIconVariantsTest' \
             --tests 'com.oea.launcher.icons.OeaIconStylesTest' \

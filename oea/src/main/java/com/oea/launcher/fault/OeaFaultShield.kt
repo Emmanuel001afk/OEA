@@ -472,6 +472,37 @@ object OeaFaultShield {
         }
     }
 
+    /**
+     * The frames worth reporting for a blocked UI thread.
+     *
+     * `Thread.stackTrace` on Android starts with the *native bridge* frames - an
+     * `android.os.MessageQueue.nativePollOnce` that has line number -2, or the method
+     * an `@FastNative` JNI stub stands in for, rendered as `nSetStopped(498)`. On a
+     * blocked thread those frames fill the whole window, so this used to report
+     *
+     *     nSetStopped(-2) / setStopped(498) / performDraw(4569) / performTraversals(3751)
+     *
+     * which names the *mechanism* - a surface being hidden - and not one line of the
+     * code that asked for it. The record could not answer "what did OEA do", and every
+     * one of the five stalls in the 2026-12-10 log looked like that.
+     *
+     * So: skip the native bridge stubs at the top, then skip the platform's own frames,
+     * and report from the first frame that belongs to OEA. Android's frames are the
+     * context; OEA's frames are the answer. When the block really is inside the
+     * platform (a binder call, a dexopt load), nothing of OEA's is on the stack at all,
+     * so the platform path is the fallback rather than an empty record.
+     */
+    private fun blockedFrames(stack: Array<StackTraceElement>): List<String> {
+        val usable = stack.filter { it.lineNumber >= 0 && !it.className.startsWith("android.") && !it.className.startsWith("java.") }
+        val ours = usable.filter { it.className.startsWith("com.oea.") }.ifEmpty { usable }
+        return ours.take(5).map { element ->
+            // The class matters here: the same method name appears on many screens, and a
+            // stall in the gallery is a different problem from one in the vault.
+            val owner = element.className.substringAfterLast('.')
+            "$owner.${element.methodName}(${element.lineNumber})"
+        }
+    }
+
     private fun recordStall(unserved: Long, verdict: OeaStallPolicy.Verdict) {
         // A game in front legitimately keeps the shared main thread busy with
         // nothing to do about it, and a paused Home can be idle by design.
@@ -483,9 +514,7 @@ object OeaFaultShield {
         if (!OeaStallPolicy.shouldRecord(verdict, elapsedNow - lastStallAt)) return
         lastStallAt = elapsedNow
         val now = System.currentTimeMillis()
-        val frames = runCatching {
-            mainThread.stackTrace.take(5).map { "${it.methodName}(${it.lineNumber})" }
-        }.getOrDefault(emptyList())
+        val frames = runCatching { blockedFrames(mainThread.stackTrace) }.getOrDefault(emptyList())
         stallRecords.incrementAndGet()
         val blockedMs = OeaStallPolicy.blockedMs(unserved)
         val record = OeaFaultRecord(

@@ -5,6 +5,8 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import com.oea.launcher.fault.OeaFaultShield
 import com.oea.launcher.gameboost.OeaGameBoost
 import com.oea.launcher.privilege.OeaPrivileges
@@ -28,6 +30,24 @@ import com.oea.launcher.workspace.OeaDynamicIslandOverlayService
  *   surface instead of ending the launcher.
  */
 class OeaLauncherActivity : Activity() {
+
+    /** Posts the delayed optional work onto the UI thread. */
+    private val optionalUi = Handler(Looper.getMainLooper())
+
+    /**
+     * Runs the optional resume work off the UI thread.
+     *
+     * One thread, replaced on destroy: these calls are cheap but they block, and a
+     * launcher that will not draw because a sensor service is being registered is the
+     * defect this exists to remove.
+     */
+    private var optional: java.util.concurrent.ExecutorService? = null
+
+    private fun optionalWork(): java.util.concurrent.ExecutorService =
+        optional ?: java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "oea-home-optional").apply { isDaemon = true }
+        }.also { optional = it }
+
     companion object {
         /** Lets OEA Settings ask Home to open one of its own panels (e.g. "widgets"). */
         const val EXTRA_HOME_ACTION = "oea_home_action"
@@ -198,11 +218,34 @@ class OeaLauncherActivity : Activity() {
         } else {
             buildHome()
         }
-        OeaFaultShield.guard("home:boost-resume") { OeaGameBoost.onHomeResumed(this) }
-        OeaFaultShield.guard("home:island-resume") { OeaDynamicIslandOverlayService.ensureRunning(this) }
-        OeaFaultShield.guard("home:wake-resume") {
-            com.oea.launcher.power.OeaPower.restoreIfNeeded(this)
-            com.oea.launcher.power.OeaPower.syncWakeService(this)
+        // Everything below is optional: a boost hook, an overlay and the wake service.
+        // None of it is needed to show Home, and all of it makes a synchronous binder
+        // call. `syncWakeService` reaches SensorManager.registerListener, which is a
+        // binder transaction, and `ensureRunning` starts a service - both were being
+        // awaited on the UI thread before Home had even settled, which is the 6-second
+        // "Home's UI thread did not respond" in the 2026-12-10 log, whose stack ended
+        // at transactNative / transact / startListening.
+        //
+        // They now run after the frame that draws Home, and off the UI thread entirely
+        // where they are safe to (each of these is a self-contained call that touches no
+        // view). A stall in an optional subsystem must not be a stall in the launcher.
+        // These two stay on the UI thread but stop blocking the frame that draws Home:
+        // both touch live state (a handler's callbacks, a service started for an
+        // overlay), and moving them to a worker would trade a stall for a race.
+        optionalUi.post {
+            OeaFaultShield.guard("home:island-resume") { OeaDynamicIslandOverlayService.ensureRunning(this) }
+            OeaFaultShield.guard("home:boost-resume") { OeaGameBoost.onHomeResumed(this) }
+        }
+        // This is the one that was actually blocking: syncWakeService reaches
+        // SensorManager.registerListener, a synchronous binder transaction. It reads
+        // settings and starts or stops a service, and it touches no view, so it is safe
+        // to run off the UI thread - which is where the 6-second stall in the
+        // 2026-12-10 log came from.
+        optionalWork().execute {
+            OeaFaultShield.guard("home:wake-resume") {
+                com.oea.launcher.power.OeaPower.restoreIfNeeded(this)
+                com.oea.launcher.power.OeaPower.syncWakeService(this)
+            }
         }
     }
 
@@ -249,6 +292,11 @@ class OeaLauncherActivity : Activity() {
         }
         OeaPrivileges.stopObserving(this)
         OeaFaultShield.setRecovery(null)
+        // Drop anything still queued for the optional work: it is about to be nobody's
+        // job, and a task that runs after the activity is gone would touch a dead view.
+        optionalUi.removeCallbacksAndMessages(null)
+        optional?.shutdownNow()
+        optional = null
         OeaFaultShield.guard("home:destroy") { home?.onDestroy() }
         home = null
         super.onDestroy()
