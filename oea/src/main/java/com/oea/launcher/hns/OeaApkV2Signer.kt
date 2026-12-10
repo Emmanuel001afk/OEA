@@ -317,7 +317,13 @@ internal object OeaApkV2Signer {
         contentDigest: ByteArray,
         certificate: X509Certificate
     ): ByteArray {
-        val digests = prefixed(algorithmId, contentDigest)
+        // Three levels for the digests, and the middle one is the one that is easy to
+        // drop: the field is a length-prefixed sequence of length-prefixed records, and
+        // each record is an algorithm id followed by a length-prefixed digest. Writing
+        // the sequence around an unwrapped record produces a block Android refuses with
+        // "does not start with a length-prefixed field".
+        val digestRecord = prefixed(algorithmId, contentDigest)
+        val digests = prefixed(digestRecord)
         val certificates = prefixed(certificate.encoded)
         val attributes = ByteArray(0)
 
@@ -334,12 +340,15 @@ internal object OeaApkV2Signer {
         signature: ByteArray,
         identity: Identity
     ): ByteArray {
-        val signatureBlob = prefixed(algorithmId, signature)
+        // Same shape as the digests: a length-prefixed sequence of length-prefixed
+        // records, each record being an algorithm id plus a length-prefixed signature.
+        val signatureRecord = prefixed(algorithmId, signature)
+        val signatures = prefixed(signatureRecord)
         val publicKey = identity.certificate.publicKey.encoded
 
         val signer = ByteArrayOutputStream()
         writePrefixed(signer, signedData)
-        writePrefixed(signer, signatureBlob)
+        writePrefixed(signer, signatures)
         writePrefixed(signer, publicKey)
 
         // Two levels, not one: the value is a length-prefixed *sequence of*
