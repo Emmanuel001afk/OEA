@@ -167,7 +167,11 @@ internal object OeaVaultCrypto {
                         DataInputStream(raw).readFully(marker)
                         return sealCheck(key, nonce, index, marker).isEmpty()
                     }
-                    val want = if (remaining > CHUNK_BYTES + TAG_BYTES) {
+                    // A chunk is full only when there is a whole chunk *plus* the end
+                    // marker still to come. Comparing against one chunk's worth alone
+                    // gets this wrong for a file one byte short of the boundary: it
+                    // would read a byte of the end marker as though it were data.
+                    val want = if (remaining >= CHUNK_BYTES + 2 * TAG_BYTES) {
                         CHUNK_BYTES + TAG_BYTES
                     } else {
                         (remaining - TAG_BYTES).toInt()
