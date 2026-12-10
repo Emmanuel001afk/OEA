@@ -194,6 +194,160 @@ class OeaCameraOpticsTest {
         assertFalse(OeaCameraOptics.bufferMatchesRequest(4f / 3f, 0f, 90))
     }
 
+    /**
+     * The sideways viewfinder.
+     *
+     * Reported from two screenshots of the same scene taken on the same phone in
+     * the same portrait hold: the reference camera showed the supply strip running
+     * across the frame, OEA showed it running up the screen with the bottom of the
+     * frame moved to the left edge. Content cannot move from one edge to another
+     * by cropping, so the buffer was being turned and drawn as delivered.
+     *
+     * Two things had to be true at once for that. `deviceRotationDegrees()`
+     * returned a hard 0 whenever the activity was locked to portrait — the window
+     * does not rotate, but the *correction* is about how the phone is held, and a
+     * constant 0 is only right when it is held upright. And the container was sized
+     * from the aspect chip in the window's orientation, so a 4:3 buffer was turned
+     * inside a 3:4 hole and most of the frame was cropped away.
+     */
+    @Test fun theContainerIsTheUprightShapeOfTheBufferNotOfTheChip() {
+        // A 4:3 landscape buffer on a portrait phone: the container must be 3:4,
+        // which a 4:3 chip already gives — the disagreement was the *rotation*.
+        assertEquals(3f / 4f, OeaCameraOptics.previewContainerAspect(4f / 3f, 90, true), 0.001f)
+        // A 16:9 buffer on a portrait phone: 9:16, not the 3:4 a 4:3 chip would ask
+        // for. Sized from the buffer, the cover-fit hides nothing.
+        assertEquals(9f / 16f, OeaCameraOptics.previewContainerAspect(16f / 9f, 90, true), 0.001f)
+        // Landscape window, same buffer: 16:9, untouched by a 90° turn.
+        assertEquals(16f / 9f, OeaCameraOptics.previewContainerAspect(16f / 9f, 90, false), 0.001f)
+        // A buffer already upright needs no translation of shape.
+        assertEquals(3f / 4f, OeaCameraOptics.previewContainerAspect(3f / 4f, 0, true), 0.001f)
+        assertEquals(0f, OeaCameraOptics.previewContainerAspect(0f, 90, true), 0.001f)
+    }
+
+    /**
+     * The turn the preview needs, decided by measuring the buffer.
+     *
+     * This is the fix for the sideways viewfinder that was reported from two
+     * screenshots of the same scene on the same phone. The turn was derived from
+     * the sensor's mounting and the window's config, both of which are assumptions
+     * about how frames are delivered. The buffer's own shape is a measurement: a
+     * landscape frame in a portrait window needs a quarter turn, and a frame that
+     * already matches the window needs none — whatever the sensor says.
+     */
+    @Test fun thePreviewTurnIsDecidedByTheBufferThatArrived() {
+        // The assumed case: landscape sensor frame, portrait window.
+        assertEquals(90, OeaCameraOptics.previewRotation(4f / 3f, 90, portraitWindow = true))
+        assertEquals(270, OeaCameraOptics.previewRotation(4f / 3f, 270, portraitWindow = true))
+        // A device that delivered frames already turned: the sensor rotation must
+        // not be applied a second time. This is the sideways picture.
+        assertEquals(0, OeaCameraOptics.previewRotation(3f / 4f, 90, portraitWindow = true))
+        assertEquals(0, OeaCameraOptics.previewRotation(9f / 16f, 270, portraitWindow = true))
+        // Landscape window: a landscape frame needs no turn at all.
+        assertEquals(0, OeaCameraOptics.previewRotation(4f / 3f, 90, portraitWindow = false))
+        assertEquals(90, OeaCameraOptics.previewRotation(3f / 4f, 90, portraitWindow = false))
+        // No buffer size yet: fall back to the sensor, never to a hard zero.
+        assertEquals(270, OeaCameraOptics.previewRotation(0f, 270, portraitWindow = true))
+    }
+
+    /**
+     * The coverage figure, which is what the viewfinder now says out loud.
+     *
+     * A cover-fit crops the edges to fill the panel. When the panel was a 3:4 hole
+     * and the buffer a 4:3 frame, barely half the width could be seen and nothing
+     * on screen said so — the user composed a picture against edges that were not
+     * in it.
+     */
+    @Test fun coverageReportsHowMuchOfTheFrameIsActuallyVisible() {
+        // A 4:3 buffer turned 90 degrees *is* 3:4, so it fills a 3:4 panel exactly.
+        // Rotation happens before the fit; getting that order wrong is what made
+        // this figure look like a crop when it was really a mismatch.
+        assertEquals(1f, OeaCameraOptics.visibleFraction(1080f, 1440f, 1440f, 1080f, 90), 0.001f)
+        assertEquals(1f, OeaCameraOptics.visibleFraction(1080f, 1440f, 1080f, 1440f, 0), 0.001f)
+        assertEquals(1f, OeaCameraOptics.visibleFraction(1080f, 1920f, 1920f, 1080f, 90), 0.001f)
+        // The real mismatch, and the one the old container created: a 16:9 buffer
+        // (upright 9:16) shown in the 3:4 panel a 4:3 chip asked for. A quarter of
+        // the frame's area is thrown away by the cover-fit and was never mentioned.
+        val aQuarterHidden = OeaCameraOptics.visibleFraction(1080f, 1440f, 1920f, 1080f, 90)
+        assertEquals(0.75f, aQuarterHidden, 0.01f)
+        // Rubbish in, "everything visible" out — never a scary number from no data.
+        assertEquals(1f, OeaCameraOptics.visibleFraction(0f, 0f, 0f, 0f, 90), 0.001f)
+        // And the note is silent when there is nothing to admit.
+        assertNull(OeaCameraOptics.coverageNote(1f))
+        assertEquals("Showing 75% of the frame", OeaCameraOptics.coverageNote(0.75f))
+    }
+
+    /**
+     * The preview matrix maps buffer corners into the view.
+     *
+     * This is the mapping that was wrong: with a 90° turn the buffer's left edge
+     * must land on the view's *top*, which is how a sideways frame becomes upright.
+     */
+    @Test fun thePreviewMatrixTurnsTheBufferUpright() {
+        val matrix = OeaCameraOptics.previewMatrix(
+            viewWidth = 1080f, viewHeight = 1440f,
+            bufferWidth = 1440f, bufferHeight = 1080f,
+            rotationDegrees = 90, frontFacing = false
+        )
+        // The view's centre must map to the buffer's centre. This is the assertion
+        // the old matrix failed: it listed the placing steps in the mapping
+        // direction, so the centre landed 1/8 of the width and 1/6 of the height
+        // away and the cover-fit showed a corner of the frame, not the middle.
+        val (centreX, centreY) = OeaCameraOptics.applyMatrix(matrix, 540f, 720f)
+        assertEquals(720f, centreX, 1f)
+        assertEquals(540f, centreY, 1f)
+        // A 90 degree turn is really a turn: the view's top-left reads the buffer's
+        // bottom-left edge, which is why a sideways frame becomes upright.
+        val (x0, y0) = OeaCameraOptics.applyMatrix(matrix, 0f, 0f)
+        assertEquals(0f, x0, 1f)
+        assertEquals(1080f, y0, 1f)
+        // No rotation, no turn: the view's top-left is the buffer's top-left.
+        val straight = OeaCameraOptics.previewMatrix(1080f, 1440f, 1080f, 1440f, 0, false)
+        val (sx, sy) = OeaCameraOptics.applyMatrix(straight, 0f, 0f)
+        assertEquals(0f, sx, 1f)
+        assertEquals(0f, sy, 1f)
+    }
+
+    /**
+     * A front camera's preview is mirrored, and the mirror is about the view's own
+     * centre line so the mapping stays inside the view.
+     */
+    @Test fun aSelfiePreviewIsMirroredInsideTheView() {
+        // Mapping buffer into view, a mirrored preview puts the buffer's top-left at
+        // the view's right edge. Here the matrix runs the other way, so the check is
+        // that the view's left edge reads the buffer's right-hand side.
+        val front = OeaCameraOptics.previewMatrix(1080f, 1440f, 1080f, 1440f, 0, frontFacing = true)
+        val (frontX, frontY) = OeaCameraOptics.applyMatrix(front, 0f, 0f)
+        assertEquals(1080f, frontX, 1f)
+        assertEquals(0f, frontY, 1f)
+        // Without the mirror the same corner reads the buffer's left.
+        val back = OeaCameraOptics.previewMatrix(1080f, 1440f, 1080f, 1440f, 0, frontFacing = false)
+        assertEquals(0f, OeaCameraOptics.applyMatrix(back, 0f, 0f).first, 1f)
+        // Mirrored or not, the centre is the centre.
+        assertEquals(540f, OeaCameraOptics.applyMatrix(front, 540f, 720f).first, 1f)
+    }
+
+    /**
+     * Which rear lens to open. Taking the first id the service lists is how a "1x"
+     * viewfinder ends up on an ultra-wide, which is one of the differences seen
+     * against the reference camera on the same phone.
+     */
+    @Test fun theMainRearLensBeatsTheUltraWideAndTheTelephoto() {
+        // focal length (mm), physical sensor width (mm), pixels
+        val main = OeaCameraOptics.mainLensRank(4.8f, 5.6f, 12_000_000L)
+        // An ultra-wide: shorter glass but a much smaller sensor.
+        val ultraWide = OeaCameraOptics.mainLensRank(2.2f, 3.6f, 8_000_000L)
+        // A telephoto: long glass, small sensor.
+        val telephoto = OeaCameraOptics.mainLensRank(12f, 4.0f, 8_000_000L)
+        // A macro that reports almost nothing.
+        val macro = OeaCameraOptics.mainLensRank(3.5f, 1.2f, 2_000_000L)
+        assertTrue(main > ultraWide)
+        assertTrue(main > telephoto)
+        assertTrue(main > macro)
+        // A lens that reports nothing never beats one that does.
+        assertEquals(0.0, OeaCameraOptics.mainLensRank(0f, 0f, 0L), 0.0001)
+        assertTrue(main > 0.0)
+    }
+
     @Test fun aspectHelpersSurviveRubbish() {
         assertTrue(OeaCameraOptics.matchesAspect(1280, 720, 0f))
         assertEquals(1f, OeaCameraOptics.aspectOf(0, 0), 0.0001f)

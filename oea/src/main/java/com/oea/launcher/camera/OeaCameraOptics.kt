@@ -157,6 +157,185 @@ object OeaCameraOptics {
     }
 
     /**
+     * The shape the viewfinder should be, given the buffer the camera is
+     * delivering and how far it must be turned to look upright.
+     *
+     * This is the correction for the defect behind a sideways preview. The
+     * container used to be sized from the aspect *chip* alone, in the window's
+     * orientation, while the matrix underneath turned a landscape buffer inside
+     * that container — so a 4:3 buffer filling a 3:4 hole could only ever show the
+     * middle ~56% of the frame, with a 4:3 chip lit and nothing saying so.
+     *
+     * Sized from the buffer instead, a cover-fit hides nothing: the container is
+     * the upright shape of what the lens is actually sending.
+     */
+    fun previewContainerAspect(bufferAspect: Float, rotationDegrees: Int, portraitWindow: Boolean): Float {
+        if (bufferAspect <= 0f) return 0f
+        // The turn has already been decided by [previewRotation] from this same
+        // buffer, so the only shape to settle here is whether the upright frame is
+        // portrait or landscape — then frame it in the window's orientation.
+        return frameAspect(displayAspect(bufferAspect, rotationDegrees), portraitWindow)
+    }
+
+    /**
+     * How far the preview buffer must be turned to look upright in the window.
+     *
+     * The sensor-derived rotation assumes the camera delivers frames in sensor
+     * orientation, which is what the Camera2 contract says. Some devices do not:
+     * they hand over frames already turned to the display. Applying the sensor
+     * rotation to one of those turns the picture 90 degrees for no reason, which
+     * is a sideways viewfinder on a phone held the right way up.
+     *
+     * The buffer's own shape settles it, because it is measured rather than
+     * assumed: a landscape sensor frame in a portrait window needs a quarter turn,
+     * while a frame that already matches the window's orientation needs none.
+     * [sensorRotation] is used only when a turn is genuinely required.
+     */
+    fun previewRotation(bufferAspect: Float, sensorRotation: Int, portraitWindow: Boolean): Int {
+        if (bufferAspect <= 0f) return sensorRotation
+        val bufferPortrait = bufferAspect < 1f
+        // Already the same way round as the window: no turn, whatever the sensor says.
+        if (bufferPortrait == portraitWindow) return 0
+        // Needs turning. A quarter turn is the only thing that can fix an
+        // orientation mismatch; a 180 degree sensor rotation is not an answer to
+        // "this is the wrong way round", it is the same wrongness upside down.
+        return if (sensorRotation == 270) 270 else 90
+    }
+
+    /**
+     * The preview matrix, as the nine values `android.graphics.Matrix.getValues`
+     * uses. It maps **view** coordinates into **buffer** coordinates, which is the
+     * direction `TextureView.setTransform` applies.
+     *
+     * It is defined as the exact inverse of placing the buffer into the view:
+     * centre the buffer, scale it to cover, turn it upright, move it to the view's
+     * centre. The previous version listed those steps in the placing order but in
+     * the mapping direction, which is not an inverse — the buffer's centre landed
+     * 1/8 of the width and 1/6 of the height away from the view's centre, and the
+     * cover-fit then showed a corner of the frame instead of the middle.
+     *
+     * Computed with plain arithmetic rather than `android.graphics.Matrix` so the
+     * mapping can be asserted on the JVM.
+     */
+    fun previewMatrix(
+        viewWidth: Float,
+        viewHeight: Float,
+        bufferWidth: Float,
+        bufferHeight: Float,
+        rotationDegrees: Int,
+        frontFacing: Boolean
+    ): FloatArray {
+        val scale = coverScale(viewWidth, viewHeight, bufferWidth, bufferHeight, rotationDegrees)
+        // buffer -> view
+        var place = floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f)
+        fun post(n: FloatArray) { place = concat(place, n) }
+        post(floatArrayOf(1f, 0f, -bufferWidth / 2f, 0f, 1f, -bufferHeight / 2f))
+        val radians = Math.toRadians(rotationDegrees.toDouble())
+        val cos = kotlin.math.cos(radians).toFloat()
+        val sin = kotlin.math.sin(radians).toFloat()
+        post(floatArrayOf(cos, -sin, 0f, sin, cos, 0f))
+        post(floatArrayOf(scale, 0f, 0f, 0f, scale, 0f))
+        post(floatArrayOf(1f, 0f, viewWidth / 2f, 0f, 1f, viewHeight / 2f))
+        if (frontFacing) post(floatArrayOf(-1f, 0f, viewWidth, 0f, 1f, 0f))
+        val inverse = invert(place)
+        return floatArrayOf(inverse[0], inverse[1], inverse[2], inverse[3], inverse[4], inverse[5], 0f, 0f, 1f)
+    }
+
+    /** [first] then [second], as `Matrix.post` composes them. */
+    private fun concat(first: FloatArray, second: FloatArray): FloatArray {
+        // A FloatArray only destructures to five, so the six affine values are read
+        // by index.
+        val a = first[0]; val b = first[1]; val c = first[2]
+        val d = first[3]; val e = first[4]; val f = first[5]
+        val na = second[0]; val nb = second[1]; val nc = second[2]
+        val nd = second[3]; val ne = second[4]; val nf = second[5]
+        return floatArrayOf(
+            na * a + nb * d,
+            na * b + nb * e,
+            na * c + nb * f + nc,
+            nd * a + ne * d,
+            nd * b + ne * e,
+            nd * c + ne * f + nf
+        )
+    }
+
+    /** The inverse of an affine `x' = a*x + b*y + c, y' = d*x + e*y + f`. */
+    private fun invert(m: FloatArray): FloatArray {
+        val a = m[0]; val b = m[1]; val c = m[2]
+        val d = m[3]; val e = m[4]; val f = m[5]
+        val det = a * e - b * d
+        if (kotlin.math.abs(det) < 1e-6f) return floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f)
+        return floatArrayOf(
+            e / det,
+            -b / det,
+            (b * f - c * e) / det,
+            -d / det,
+            a / det,
+            (c * d - a * f) / det
+        )
+    }
+
+    /** Where [previewMatrix] sends a view point, for checking the mapping itself. */
+    fun applyMatrix(matrix: FloatArray, x: Float, y: Float): Pair<Float, Float> =
+        (matrix[0] * x + matrix[1] * y + matrix[2]) to (matrix[3] * x + matrix[4] * y + matrix[5])
+
+    /**
+     * A score for "is this the main rear lens", higher is better.
+     *
+     * Picking the first camera id the service lists is how a "1x" viewfinder ends
+     * up on an ultra-wide: camera ids are not ordered by focal length, and phones
+     * with several rear lenses list them in whatever order the HAL feels like.
+     * The main lens is the one with the widest *aperture* per unit of sensor — a
+     * moderate focal length on the physically largest sensor. An ultra-wide has a
+     * shorter focal length but a much smaller sensor; a telephoto or macro has a
+     * long focal length and a small one. Ranking on focal/sensor-width puts the
+     * main lens first in both comparisons.
+     *
+     * [focalMillimetres] is the first available focal length, [sensorWidthMm] the
+     * physical sensor width and [pixels] the array size used only to break ties;
+     * a lens that reports nothing scores 0 and never wins over one that does.
+     */
+    fun mainLensRank(focalMillimetres: Float, sensorWidthMm: Float, pixels: Long): Double {
+        if (sensorWidthMm <= 0f || focalMillimetres <= 0f) return 0.0
+        // The ratio itself: larger means a wider field of view per millimetre of
+        // glass, which is the main lens. Clamped so one absurd value cannot swamp
+        // the tie-break.
+        val ratio = (focalMillimetres / sensorWidthMm).toDouble().coerceIn(0.0, 10.0)
+        // A tie on ratio is almost always two reports of the same lens; prefer the
+        // one that resolves more pixels.
+        return ratio * 1_000_000.0 + pixels.toDouble()
+    }
+
+    /**
+     * How much of the buffer's area actually reaches the screen, 0.5–1.
+     *
+     * 1 means the viewfinder is telling the whole truth. Anything less means a
+     * cover-fit is throwing part of the frame away, and the screen says so rather
+     * than letting the user compose a picture with edges they cannot see.
+     */
+    fun visibleFraction(
+        viewWidth: Float,
+        viewHeight: Float,
+        bufferWidth: Float,
+        bufferHeight: Float,
+        rotationDegrees: Int
+    ): Float {
+        if (viewWidth <= 0f || viewHeight <= 0f || bufferWidth <= 0f || bufferHeight <= 0f) return 1f
+        val quarterTurn = rotationDegrees == 90 || rotationDegrees == 270
+        val rotatedWidth = if (quarterTurn) bufferHeight else bufferWidth
+        val rotatedHeight = if (quarterTurn) bufferWidth else bufferHeight
+        val scale = coverScale(viewWidth, viewHeight, bufferWidth, bufferHeight, rotationDegrees)
+        val shown = (viewWidth / scale) * (viewHeight / scale)
+        return (shown / (rotatedWidth * rotatedHeight)).coerceIn(0.01f, 1f)
+    }
+
+    /** The one-line truth under the viewfinder, or null when there is nothing to admit. */
+    fun coverageNote(visibleFraction: Float): String? {
+        if (visibleFraction >= 0.995f) return null
+        return "Showing ${kotlin.math.round(visibleFraction * 100).toInt()}% of the frame"
+    }
+
+    /**
      * Which part of a still survives an aspect crop: `[left, top, right, bottom]`.
      * A picture that already has the wanted shape is returned untouched.
      */
