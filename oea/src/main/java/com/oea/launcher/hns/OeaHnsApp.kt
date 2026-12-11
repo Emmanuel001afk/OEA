@@ -51,6 +51,19 @@ import java.util.zip.ZipFile
  */
 object OeaHnsApp {
 
+    /**
+     * How many Pocket clones are listed before the list asks to be opened.
+     *
+     * The Pocket fills up silently: every float or split files a clone there. Left
+     * unbounded, H&S grew a row per app the user had ever tried to multitask, and
+     * finding one clone meant scrolling past all of them. The count stays visible
+     * in the section title, so nothing is hidden — only folded.
+     */
+    private const val POCKET_PREVIEW = 4
+
+    /** Whether the Pocket is currently listing everything or only the preview. */
+    private var pocketExpanded = false
+
     const val REQ_IMPORT_APK = 0x4841
     const val REQ_IMPORT_VAULT = 0x4842
 
@@ -368,7 +381,22 @@ object OeaHnsApp {
                 "These appeared because you floated or split the app. They stay until you remove them."
             )
             val pocketGroup = kit.group(body)
-            pocket.forEach { clone -> pocketGroup.addView(cloneRow(host, kit, clone, onToast, onReload)) }
+            // Most recently used first, so the clone being reached for is never the
+            // one at the bottom of the list.
+            val orderedPocket = pocket.sortedByDescending { it.lastOpenedAt }
+            val listed = if (pocketExpanded) orderedPocket else orderedPocket.take(POCKET_PREVIEW)
+            listed.forEach { clone -> pocketGroup.addView(cloneRow(host, kit, clone, onToast, onReload)) }
+            if (orderedPocket.size > POCKET_PREVIEW) {
+                pocketGroup.addView(
+                    kit.quietButton(
+                        if (pocketExpanded) "Show less" else "Show all ${orderedPocket.size}",
+                        0
+                    ) {
+                        pocketExpanded = !pocketExpanded
+                        onReload()
+                    }
+                )
+            }
         }
 
         kit.sectionTitle(
@@ -435,6 +463,11 @@ object OeaHnsApp {
                             "Grant OEA permission once so ${clone.displayLabel} can float over any app on your phone.",
                             "Grant"
                         ) { OeaHnsFloatManager.openOverlayPermissionSetup(host) }
+                    } else if (!out.success) {
+                        // A float that cannot happen stays on screen. A toast was the
+                        // wrong shape for it: gone in two seconds, with the one sentence
+                        // that named the blocker.
+                        kit.confirm("Could not float ${clone.displayLabel}", out.message, "OK") { }
                     } else {
                         onToast(out.message)
                     }
@@ -581,6 +614,9 @@ object OeaHnsApp {
                     val res = OeaHnsFloatManager.openFloating(host, clone)
                     if (res.needsOverlayPermission) {
                         OeaHnsFloatManager.openOverlayPermissionSetup(host)
+                    } else if (!res.success) {
+                        kit.confirm("Could not float ${clone.displayLabel}", res.message, "OK") { }
+                        onReload()
                     } else {
                         onToast(res.message)
                         onReload()
@@ -681,6 +717,9 @@ object OeaHnsApp {
                             onFloatTap = {
                                 val out = OeaHnsFloatManager.openFloating(host, clone)
                                 if (out.needsOverlayPermission) OeaHnsFloatManager.openOverlayPermissionSetup(host)
+                                else if (!out.success) kit.confirm(
+                                    "Could not float ${clone.displayLabel}", out.message, "OK"
+                                ) { }
                                 else onToast(out.message)
                             },
                             onMoreTap = { showCloneOptionsSheet(host, kit, clone, onToast, onReload) }
@@ -844,6 +883,9 @@ object OeaHnsApp {
                 dialog.dismiss()
                 val res = OeaHnsFloatManager.openFloating(host, clone)
                 if (res.needsOverlayPermission) OeaHnsFloatManager.openOverlayPermissionSetup(host)
+                else if (!res.success) kit.confirm(
+                    "Could not float ${clone.displayLabel}", res.message, "OK"
+                ) { }
                 else onToast(res.message)
             }
             if (!clone.secret) {
