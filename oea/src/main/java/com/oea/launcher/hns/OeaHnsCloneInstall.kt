@@ -1,10 +1,12 @@
 package com.oea.launcher.hns
 
+import android.app.Activity
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import com.oea.launcher.R
 import java.io.File
@@ -345,6 +347,47 @@ internal object OeaHnsCloneInstall {
             .onFailure {
                 android.util.Log.w("OeaHns", "Could not remove $packageName", it)
             }
+    }
+
+    /**
+     * Request code Android's own uninstall confirmation answers to.
+     *
+     * Chosen to be unlike anything else this activity asks for, because the result
+     * arrives in `onActivityResult` where a collision would be read as some other
+     * operation finishing.
+     */
+    const val REQUEST_SYSTEM_UNINSTALL = 0x5e21
+
+    /**
+     * Removes [packageName] by asking the user through Android's own dialog.
+     *
+     * This is the fallback for the case that made a stale clone unreplaceable.
+     * [uninstall] goes through `PackageInstaller.uninstall()`, which Android only
+     * honours while OEA is still recorded as the package's installer. That holds
+     * right after OEA installs a clone, and stops holding the moment OEA itself is
+     * reinstalled — which is precisely when a copy signed by an older key is left
+     * behind. The session call then fails, and the clone can never be replaced: the
+     * old copy blocks the install and nothing OEA did would clear it.
+     *
+     * The system dialog does not care who installed what. The user confirms,
+     * Android removes the package, and the outcome returns to the activity.
+     *
+     * Returns false only when the device offers no uninstaller to hand the request
+     * to, so the caller can fall back to telling the user where to do it by hand.
+     */
+    fun uninstallThroughSystem(activity: Activity, packageName: String): Boolean {
+        if (!packageName.startsWith(OeaAxmlPatcher.CLONE_PACKAGE_ROOT)) return false
+        val request = Intent(Intent.ACTION_DELETE).apply {
+            data = Uri.parse("package:$packageName")
+            putExtra(Intent.EXTRA_RETURN_RESULT, true)
+        }
+        return runCatching {
+            activity.startActivityForResult(request, REQUEST_SYSTEM_UNINSTALL)
+            true
+        }.getOrElse {
+            android.util.Log.w("OeaHns", "No system uninstaller for $packageName", it)
+            false
+        }
     }
 
     /**
