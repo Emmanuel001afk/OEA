@@ -2138,13 +2138,22 @@ Examples:
             "multitask" -> when (parts.getOrNull(1)?.lowercase()) {
                 "status" -> {
                     val mode = com.oea.launcher.multitask.OeaFloatingWindows.defaultMode(ctx)
-                    val canOverlay = OeaHnsFloatManager.canDrawFloating(ctx)
+                    // Each control reported from its own live reading: the
+                    // combined capability check used to stand in for both, so
+                    // this line could say "Display over other apps: ready"
+                    // while the switch itself was off (float service bound) and
+                    // "Split Screen: 0 permissions needed" while real-app
+                    // splits were refusing to start without OEA Floating Window.
+                    val overlayOk = OeaHnsFloatManager.overlayGranted(ctx)
+                    val floatServiceOn = OeaHnsFloatManager.floatServiceBound()
                     val activeFloats = OeaHnsFloatManager.count()
                     val clones = OeaHnsStore.list(ctx).size
                     val freeform = com.oea.launcher.multitask.OeaMultitaskLauncher.freeformEnabled(ctx)
                     "Selected mode: ${if (mode == com.oea.launcher.multitask.OeaFloatingWindows.MODE_OEA) "OEA Multitask" else "Android Multitask"}\n" +
-                        "OEA Floating Windows (Display over other apps): ${if (canOverlay) "ready ($activeFloats/${OeaHnsFloatManager.MAX_WINDOWS} active)" else "needs overlay permission"}\n" +
-                        "OEA Split Screen (OeaHnsSplitActivity): ready (0 permissions needed)\n" +
+                        "Display over other apps: ${if (overlayOk) "granted" else "not granted"}\n" +
+                        "OEA Floating Window (accessibility): ${if (floatServiceOn) "on" else "off"}\n" +
+                        "OEA Floating Windows: ${if (floatServiceOn || overlayOk) "can attach ($activeFloats/${OeaHnsFloatManager.MAX_WINDOWS} active)" else "cannot attach — grant Display over other apps or turn on OEA Floating Window"}\n" +
+                        "OEA Split Screen: ${if (floatServiceOn) "ready" else "needs OEA Floating Window for real apps (OEA's own apps need nothing)"}\n" +
                         "H&S Workspace Clones: $clones configured\n" +
                         "Android native freeform: ${if (freeform) "enabled" else "disabled on this phone"}"
                 }

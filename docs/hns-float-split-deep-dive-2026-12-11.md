@@ -57,7 +57,7 @@ Entry: `OeaHnsFloatManager.openFloating` (`OeaHnsFloatManager.kt:117`) →
 | # | Gate | Where | How failure surfaces |
 |---|------|-------|----------------------|
 | 0 | Clone not installed | `openFloating` branch on `record.installed` | Install activity opens (visible; was a dead end before the #2/#3 fixes) |
-| 1 | Accessibility service not bound | `OeaHnsFloatManager.kt:121` | Toast "Turn on OEA Assistant…" — visible |
+| 1 | Accessibility service not bound | `OeaHnsFloatManager.kt:121` | Toast "Turn on OEA Floating Window…" — visible (renamed from "OEA Assistant…" on 2026-12-11: the gate is `OeaFloatingWindowService`, whose switch is labelled "OEA Floating Window" — a different service from "OEA Assistant") |
 | 2 | No launchable activity | `OeaMultitaskIntents.resolve` in `OeaLiveWindowManager.start` | Toast — visible |
 | 3 | Target activity lacks `allowEmbedded` | `OeaProjectionPolicy.check`, `OeaLiveWindowManager.kt:122` | Toast with `blockedMessage` — visible. Clones are patched with `allowEmbedded` by `OeaAxmlPatcher.kt:396-422`, so this should not fire for a patched clone |
 | 4 | 3 windows open / a launch in flight | `canStart`, `isLaunching` | Toast — visible |

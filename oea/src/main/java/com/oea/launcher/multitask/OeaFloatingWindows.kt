@@ -156,7 +156,7 @@ object OeaFloatingWindows {
         val service = OeaFloatingWindowService.instance()
             ?: return OeaMultitaskLauncher.Result(
                 false,
-                "Turn on OEA Assistant so OEA can show ${clone.displayLabel} in a window. " +
+                "Turn on OEA Floating Window so OEA can show ${clone.displayLabel} in a window. " +
                     "It is off right now — OEA needs it to reach into an app it does not own."
             )
         val message = OeaLiveWindowManager.start(service, clone.installedPackage, clone.displayLabel)

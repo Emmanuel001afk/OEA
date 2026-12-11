@@ -89,7 +89,7 @@ class OeaCloneSplitActivity : Activity() {
         val problem = when {
             first == null || second == null -> "Those apps are no longer available to split."
             OeaFloatingWindowService.instance() == null ->
-                "Turn on OEA Assistant so OEA can reach into an app it does not own."
+                "Turn on OEA Floating Window so OEA can reach into an app it does not own."
             else -> null
         }
         if (problem != null) {

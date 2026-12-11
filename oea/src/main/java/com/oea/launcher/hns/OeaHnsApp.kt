@@ -490,34 +490,62 @@ object OeaHnsApp {
         onToast: (String) -> Unit,
         onReload: () -> Unit
     ) {
-        val canFloat = OeaHnsFloatManager.canDrawFloating(host)
+        // The two controls are read separately, and each surface that names one
+        // reads that one: the "Display over other apps" row below answers about
+        // Android's switch via overlayGranted — never through the combined
+        // capability check, which is also true whenever the OEA Floating Window
+        // service alone is on, and used to make the screen claim "Granted" with
+        // the switch off.
+        val overlayOk = OeaHnsFloatManager.overlayGranted(host)
+        val floatServiceOn = OeaHnsFloatManager.floatServiceBound()
         val oeaModeSelected = OeaFloatingWindows.defaultMode(host) == OeaFloatingWindows.MODE_OEA
         val activeFloats = OeaHnsFloatManager.activeSessions()
         val clones = OeaHnsStore.list(host).filterNot { it.secret }
 
+        val modeDesc = if (oeaModeSelected) "OEA Multitask is active for Home Float & Split."
+        else "Android Multitask is currently selected in Settings — switch to OEA Multitask below to use OEA windows from Home."
         kit.banner(
             body,
-            if (canFloat) R.drawable.oic_check_circle_fill else R.drawable.oic_warning_fill,
-            if (canFloat) "OEA Multitasking Ready" else "One-Time Setup: Display Over Other Apps",
-            if (canFloat) {
-                val modeDesc = if (oeaModeSelected) "OEA Multitask is active for Home Float & Split."
-                else "Android Multitask is currently selected in Settings — switch to OEA Multitask below to use OEA windows from Home."
-                "Floating Windows (${activeFloats.size}/${OeaHnsFloatManager.MAX_WINDOWS} active) and OEA Split Screen work without Accessibility or ADB. $modeDesc"
-            } else {
-                "OEA Floating Windows only need Android's standard \"Display over other apps\" toggle. OEA Split Screen already works right now with zero permissions."
+            if (floatServiceOn) R.drawable.oic_check_circle_fill else R.drawable.oic_warning_fill,
+            when {
+                floatServiceOn -> "OEA Multitasking Ready"
+                overlayOk -> "OEA Floating Window Needed for Real Apps"
+                else -> "One-Time Setup: Overlay + OEA Floating Window"
             },
-            if (canFloat) OeaKit.Tone.SUCCESS else OeaKit.Tone.WARNING
+            when {
+                floatServiceOn ->
+                    "Floating Windows (${activeFloats.size}/${OeaHnsFloatManager.MAX_WINDOWS} active) and OEA Split Screen run through OEA Floating Window. $modeDesc"
+                overlayOk ->
+                    "\"Display over other apps\" is granted, so OEA's own tools already float. " +
+                        "Turn on OEA Floating Window to float or split installed apps — Android does not " +
+                        "let OEA reach into an app it does not own without it."
+                else ->
+                    "Grant \"Display over other apps\" for OEA's own floating windows, then turn on " +
+                        "OEA Floating Window — floats and splits of installed apps go through it. " +
+                        "Both are one-time switches."
+            },
+            if (floatServiceOn) OeaKit.Tone.SUCCESS else OeaKit.Tone.WARNING
         )
 
         val setupGroup = kit.group(body)
-        if (!canFloat) {
+        if (!overlayOk) {
             kit.row(
                 setupGroup,
                 R.drawable.oic_layers,
                 "Grant Display over other apps",
-                "Required once so OEA floating windows stay above other apps"
+                "Android's own switch, read live — required once so OEA's floating windows stay above other apps"
             ) {
                 OeaHnsFloatManager.openOverlayPermissionSetup(host)
+            }
+        }
+        if (!floatServiceOn) {
+            kit.row(
+                setupGroup,
+                R.drawable.oic_accessibility_new,
+                "Turn on OEA Floating Window",
+                "The Accessibility switch of that name — needed to float or split installed apps"
+            ) {
+                OeaFloatingWindows.openSetup(host)
             }
         }
         kit.switchRow(
