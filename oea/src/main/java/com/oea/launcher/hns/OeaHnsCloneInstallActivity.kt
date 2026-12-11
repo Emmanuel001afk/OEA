@@ -69,6 +69,24 @@ class OeaHnsCloneInstallActivity : Activity() {
      */
     private var systemUninstallTried = false
 
+    /**
+     * Set when the user backs out of this screen. The clone thread runs
+     * detached from the activity — patching a large APK takes a while — so
+     * without this flag it kept working after the user cancelled and fired
+     * the system install prompt later, carrying the user back to an interface
+     * they had already left.
+     */
+    @Volatile private var cancelled = false
+    private var cloneThread: Thread? = null
+
+    override fun onDestroy() {
+        if (isFinishing) {
+            cancelled = true
+            cloneThread?.interrupt()
+        }
+        super.onDestroy()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         OeaFaultShield.guard("hns.clone-install") {
@@ -247,10 +265,16 @@ class OeaHnsCloneInstallActivity : Activity() {
         progress.visibility = View.VISIBLE
         actions.visibility = View.GONE
 
-        thread(name = "hns-clone") {
+        cloneThread = thread(name = "hns-clone") {
             try {
                 val prepared = OeaHnsCloneInstall.gather(this, record)
+                // The user may have left while a large APK was being patched.
+                // A cancelled request stays cancelled: no install session, no
+                // system prompt appearing later over whatever the user moved
+                // on to.
+                if (cancelled) return@thread
                 runOnUiThread {
+                    if (cancelled) return@runOnUiThread
                     status.text = "Installing ${record.displayLabel}…"
                     detail.text = "Android will ask you to confirm. That prompt is the system's, " +
                         "and OEA cannot skip it."
@@ -259,13 +283,16 @@ class OeaHnsCloneInstallActivity : Activity() {
                     this, cloneId, prepared.report.clonePackage,
                     thenFloat = intent.getBooleanExtra(EXTRA_THEN_FLOAT, false)
                 )
+                if (cancelled) return@thread
                 OeaHnsCloneInstall.install(this, prepared, pending)
                 runOnUiThread {
+                    if (cancelled) return@runOnUiThread
                     progress.visibility = View.GONE
                     detail.text = "Waiting for Android…"
                 }
             } catch (t: Throwable) {
-                runOnUiThread { fail(t.message ?: "The clone could not be built.") }
+                if (cancelled) return@thread
+                runOnUiThread { if (!cancelled) fail(t.message ?: "The clone could not be built.") }
             }
         }
     }

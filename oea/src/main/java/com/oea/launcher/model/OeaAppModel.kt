@@ -8,6 +8,7 @@ import android.content.pm.ResolveInfo
 import android.os.Build
 import android.util.Log
 import com.oea.launcher.OeaLauncherActivity
+import com.oea.launcher.hns.OeaHnsCloneInstall
 import com.oea.launcher.hns.OeaHnsStore
 import org.json.JSONArray
 import org.json.JSONObject
@@ -99,10 +100,24 @@ class OeaAppModel(private val context: Context) {
         val pm = context.packageManager
         val intent = Intent(Intent.ACTION_MAIN).apply { addCategory(Intent.CATEGORY_LAUNCHER) }
         val collator = Collator.getInstance().apply { strength = Collator.PRIMARY }
+        // Installed clones are real launcher apps, so PackageManager lists them
+        // like any other app — which put Pocket clones (hidden by design) and
+        // even Secret Vault clones straight onto Home, bypassing the record's
+        // visibility flag entirely. Clone packages never appear as raw apps:
+        // their record's virtual entry is the single, bookkeeping-aware Home
+        // presence, shown only when the record allows it.
+        val clonePackages = runCatching {
+            OeaHnsStore.list(context).mapNotNull { record ->
+                record.installedPackage.ifBlank {
+                    runCatching { OeaHnsCloneInstall.clonePackageOf(record) }.getOrNull()
+                }
+            }.toSet()
+        }.getOrDefault(emptySet())
         val realApps = pm.queryIntentActivities(intent, 0)
             .mapNotNull { info: ResolveInfo -> toAppInfo(info, pm) }
             .distinctBy { ComponentName(it.packageName, it.className) }
             .filterNot { it.packageName == context.packageName && it.className == OeaLauncherActivity::class.java.name }
+            .filterNot { it.packageName in clonePackages }
 
         val visibleClones = runCatching {
             OeaHnsStore.list(context)
