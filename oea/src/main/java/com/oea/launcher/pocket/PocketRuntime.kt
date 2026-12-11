@@ -103,14 +103,23 @@ internal object PocketRuntime {
     ): dalvik.system.BaseDexClassLoader {
         val parent = PocketRuntime::class.java.classLoader
         // BaseDexClassLoader, not PathClassLoader: PathClassLoader is final.
+        // Four arguments, because that is the constructor this SDK's stubs
+        // publish; the optimizedDirectory slot must be null on modern Android
+        // (the directory has not been used since O — ART handles it) and a
+        // non-null value throws at runtime.
         return object : dalvik.system.BaseDexClassLoader(
             PocketClassLoaderPolicy.dexPath(base, splits),
+            null,
             libDir?.absolutePath,
             parent
         ) {
             override fun loadClass(name: String, resolve: Boolean): Class<*> {
                 if (PocketClassLoaderPolicy.delegationFor(name) == Delegation.APP) {
-                    synchronized(getClassLoadingLock(name)) {
+                    // One lock per loader instance, not per class: this SDK's
+                    // ClassLoader stub does not publish getClassLoadingLock.
+                    // Safe against lock-order cycles because the parent loader
+                    // never calls back into this one while holding its locks.
+                    synchronized(this) {
                         try {
                             val loaded = findLoadedClass(name) ?: findClass(name)
                             if (resolve) resolveClass(loaded)
@@ -137,9 +146,18 @@ internal object PocketRuntime {
         hostApk: File,
         hostResources: android.content.res.Resources
     ): android.content.res.Resources {
-        val assets = android.content.res.AssetManager()
+        // AssetManager's constructor is package-private and addAssetPath has
+        // left the public stubs; both exist at runtime and are what every
+        // plugin-style loader uses, so reflection is the way through that
+        // still compiles against this SDK. Slice 4 validates this on a real
+        // device, where ResourcesLoader (API 30+) is the sanctioned swap-in.
+        val assetClass = Class.forName("android.content.res.AssetManager")
+        val assets = assetClass.getDeclaredConstructor()
+            .apply { isAccessible = true }
+            .newInstance() as android.content.res.AssetManager
+        val addAssetPath = assetClass.getMethod("addAssetPath", String::class.java)
         for (apk in PocketClassLoaderPolicy.assetPaths(base, splits) + hostApk) {
-            assets.addAssetPath(apk.absolutePath)
+            addAssetPath.invoke(assets, apk.absolutePath)
         }
         return android.content.res.Resources(
             assets, hostResources.displayMetrics, hostResources.configuration
