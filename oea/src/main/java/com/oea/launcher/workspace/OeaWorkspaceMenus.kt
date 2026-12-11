@@ -830,7 +830,14 @@ internal class OeaWorkspaceMenus(private val w: OeaWorkspace) {
         if (selectedMode == OeaFloatingWindows.MODE_OEA) {
             // Strictly obey OEA Multitask mode: NEVER check Android freeformEnabled() and
             // NEVER show false warnings claiming floating windows are off on the device!
-            if (!OeaHnsFloatManager.canDrawFloating(context)) {
+            //
+            // The overlay sheet is offered only for OEA's own apps, whose Views
+            // really do float through the "Display over other apps" switch.
+            // Any other app's window runs through the OEA Floating Window
+            // service (or gets cloned first), so for those the sheet's promise —
+            // "allow once and floats will open immediately" — was one this
+            // switch could not keep. launchDefault states what each case needs.
+            if (!OeaHnsFloatManager.canDrawFloating(context) && app.packageName == context.packageName) {
                 val k = activityKit()
                 if (k != null) {
                     k.sheet(

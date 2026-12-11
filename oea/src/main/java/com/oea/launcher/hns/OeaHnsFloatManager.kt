@@ -68,14 +68,36 @@ object OeaHnsFloatManager {
     fun count(): Int = synchronized(sessions) { sessions.size }
 
     /**
-     * Checks whether OEA has permission to draw floating windows above other apps.
-     * Requires ONLY "Display over other apps" (`Settings.canDrawOverlays`) — or the
-     * optional `OeaFloatingWindowService` accessibility overlay if already active.
+     * True when Android's own "Display over other apps" control is really ON for
+     * OEA. Reads the system setting itself, because every surface that *names*
+     * that control has to answer about the control — not about whether some
+     * other gate happens to make floating work anyway.
      */
-    fun canDrawFloating(context: Context): Boolean {
-        if (OeaFloatingWindowService.instance() != null) return true
-        return Build.VERSION.SDK_INT >= 26 && Settings.canDrawOverlays(context.applicationContext)
-    }
+    fun overlayGranted(context: Context): Boolean =
+        Build.VERSION.SDK_INT >= 26 && Settings.canDrawOverlays(context.applicationContext)
+
+    /**
+     * True while the "OEA Floating Window" accessibility service is bound — the
+     * gate for live app windows and real-app splits, the paths that reach into
+     * an app OEA does not own and therefore cannot draw with the overlay alone.
+     *
+     * This is NOT the service named "OEA Assistant" (lock, freezer, Android
+     * split toggle): two separate switches, and naming this one "OEA Assistant"
+     * at the gate sent users to enable the wrong service and stay blocked.
+     */
+    fun floatServiceBound(): Boolean = OeaFloatingWindowService.instance() != null
+
+    /**
+     * Whether an in-process floating window can attach at all: the overlay
+     * control, or the assistant's accessibility overlay while it is bound.
+     *
+     * This is a capability check, NOT a statement about the "Display over other
+     * apps" control. A screen that shows those words must read [overlayGranted]:
+     * through this function it could claim "Granted / Ready" while the system
+     * toggle was off, whenever only the assistant happened to be on.
+     */
+    fun canDrawFloating(context: Context): Boolean =
+        floatServiceBound() || overlayGranted(context)
 
     fun openOverlayPermissionSetup(context: Context) {
         val app = context.applicationContext
@@ -121,7 +143,7 @@ object OeaHnsFloatManager {
             val service = OeaFloatingWindowService.instance()
                 ?: return FloatOutcome(
                     false,
-                    "Turn on OEA Assistant so OEA can show ${record.displayLabel} in a window. " +
+                    "Turn on OEA Floating Window so OEA can show ${record.displayLabel} in a window. " +
                         "It is off right now — OEA needs it to reach into an app it does not own."
                 )
             val message = OeaLiveWindowManager.start(service, record.installedPackage, record.displayLabel)
