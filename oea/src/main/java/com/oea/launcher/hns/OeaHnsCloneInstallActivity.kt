@@ -70,6 +70,30 @@ class OeaHnsCloneInstallActivity : Activity() {
     private var systemUninstallTried = false
 
     /**
+     * Stage clock for the honest timing line. Clone felt slow with no number
+     * anywhere: patch+sign, the session write, the wait for the user's
+     * confirmation and Android's own post-install optimization all ran inside
+     * one silent "Cloning…". These fields split that wall into its parts, for
+     * the completion log, the success toast and logcat.
+     */
+    @Volatile private var stageStartedAt = 0L
+    @Volatile private var stageGatherMs = 0L
+    @Volatile private var stageCommitMs = 0L
+    @Volatile private var stagePromptShownAt = 0L
+
+    /** "patch+sign 4.2s · install 38.1s · your confirmation 6.0s · total 74.3s" */
+    private fun timingBreakdown(): String {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val total = if (stageStartedAt > 0) now - stageStartedAt else 0L
+        val promptWait = if (stagePromptShownAt > 0) now - stagePromptShownAt else 0L
+        val androidMs = (total - stageGatherMs - stageCommitMs - promptWait).coerceAtLeast(0L)
+        fun s(ms: Long) = String.format(java.util.Locale.US, "%.1fs", ms / 1000.0)
+        return "patch+sign ${s(stageGatherMs)} · install ${s(stageCommitMs)}" +
+            (if (promptWait > 0) " · your confirmation ${s(promptWait)}" else "") +
+            " · Android finalize ${s(androidMs)} · total ${s(total)}"
+    }
+
+    /**
      * Set when the user backs out of this screen. The clone thread runs
      * detached from the activity — patching a large APK takes a while — so
      * without this flag it kept working after the user cancelled and fired
@@ -193,6 +217,12 @@ class OeaHnsCloneInstallActivity : Activity() {
     }
 
     private fun start() {
+        // A stale-removal round re-enters this method; the new attempt's clock
+        // starts here, not at the first, doomed, one.
+        stageStartedAt = 0L
+        stageGatherMs = 0L
+        stageCommitMs = 0L
+        stagePromptShownAt = 0L
         val cloneId = intent.getStringExtra(EXTRA_CLONE_ID).orEmpty()
         val record = OeaHnsStore.byId(this, cloneId)
         if (record == null) {
@@ -267,7 +297,9 @@ class OeaHnsCloneInstallActivity : Activity() {
 
         cloneThread = thread(name = "hns-clone") {
             try {
+                stageStartedAt = android.os.SystemClock.elapsedRealtime()
                 val prepared = OeaHnsCloneInstall.gather(this, record)
+                stageGatherMs = android.os.SystemClock.elapsedRealtime() - stageStartedAt
                 // The user may have left while a large APK was being patched.
                 // A cancelled request stays cancelled: no install session, no
                 // system prompt appearing later over whatever the user moved
@@ -285,6 +317,14 @@ class OeaHnsCloneInstallActivity : Activity() {
                 )
                 if (cancelled) return@thread
                 OeaHnsCloneInstall.install(this, prepared, pending)
+                stageCommitMs = android.os.SystemClock.elapsedRealtime() -
+                    stageStartedAt - stageGatherMs
+                android.util.Log.i(
+                    "OeaHns",
+                    "clone ${record.displayLabel}: patch+sign=${stageGatherMs}ms " +
+                        "install=${stageCommitMs}ms (waiting for confirmation and Android's " +
+                        "finalize follow)"
+                )
                 runOnUiThread {
                     if (cancelled) return@runOnUiThread
                     progress.visibility = View.GONE
@@ -380,7 +420,10 @@ class OeaHnsCloneInstallActivity : Activity() {
                 // Android wants the user to confirm. Hand the dialog over and stay
                 // alive; the real result arrives in a later intent.
                 val confirm = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
-                if (confirm != null) runCatching { startActivity(confirm) }
+                if (confirm != null) {
+                    stagePromptShownAt = android.os.SystemClock.elapsedRealtime()
+                    runCatching { startActivity(confirm) }
+                }
                 return true
             }
             PackageInstaller.STATUS_SUCCESS -> {
@@ -441,9 +484,23 @@ class OeaHnsCloneInstallActivity : Activity() {
                     return true
                 }
                 OeaHnsCloneInstall.markInstalled(this, cloneId, clonePackage)
+                // The whole complaint about cloning was "minutes, and no idea
+                // where they went": the split goes to logcat, and the total to
+                // the toast the user is already looking at.
+                android.util.Log.i(
+                    "OeaHns",
+                    "clone ${record?.displayLabel ?: clonePackage} installed: ${timingBreakdown()}"
+                )
+                val totalSec = if (stageStartedAt > 0) {
+                    (android.os.SystemClock.elapsedRealtime() - stageStartedAt) / 1000
+                } else 0L
                 Toast.makeText(
                     this,
-                    "${record?.displayLabel ?: "The clone"} is installed.",
+                    if (totalSec > 0) {
+                        "${record?.displayLabel ?: "The clone"} is installed in ${totalSec}s."
+                    } else {
+                        "${record?.displayLabel ?: "The clone"} is installed."
+                    },
                     Toast.LENGTH_SHORT
                 ).show()
                 // The user asked to float this app, not to install it. Finishing

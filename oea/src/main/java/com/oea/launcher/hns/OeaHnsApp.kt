@@ -293,6 +293,16 @@ object OeaHnsApp {
                     }
                     kit.switchRow(
                         g,
+                        R.drawable.oic_apps,
+                        "Badge cloned app icons",
+                        "Two-square corner mark on clone icons across OEA Home, search and all-apps",
+                        OeaHnsStore.badgeClones(host)
+                    ) { checked ->
+                        OeaHnsStore.setBadgeClones(host, checked)
+                        OeaIconController.shared(host.applicationContext).invalidate()
+                    }
+                    kit.switchRow(
+                        g,
                         R.drawable.oic_bolt_fill,
                         "Auto-prepare on Home Float / Split",
                         "Automatically bind an H&S workspace instance when floating or splitting from Home in OEA Multitask mode",
@@ -424,12 +434,124 @@ object OeaHnsApp {
             "Clones (${general.size} · $homeShown on Home)"
         )
 
-        val group = kit.group(body)
-        general.forEach { clone -> group.addView(cloneRow(host, kit, clone, onToast, onReload)) }
-        // The executor belongs to the vault tab; keeping a reference here stops the
-        // parameter from looking unused without threading it through every row.
-        val unusedWorker = worker
-        unusedWorker.hashCode()
+        // The shelf is drawn as lines, not one long list: line 1 holds every
+        // app's first clone, line 2 every app's second, and so on — the same
+        // app never appears twice on one line, which is what keeps four
+        // WhatsApp accounts four lines instead of one crowded row. Each line
+        // ends in its own "+", offering exactly the apps that would join it.
+        val lineOf = OeaHnsStore.shelfLinesOf(general)
+        val lines = ArrayList<MutableList<OeaHnsStore.CloneRecord>>()
+        general.sortedBy { it.createdAt }.forEach { clone ->
+            val line = lineOf[clone.id] ?: 0
+            while (lines.size <= line) lines.add(ArrayList())
+            lines[line].add(clone)
+        }
+        lines.forEachIndexed { index, records ->
+            val scroll = android.widget.HorizontalScrollView(host).apply {
+                isHorizontalScrollBarEnabled = false
+            }
+            val row = LinearLayout(host).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, kit.dp(4), 0, kit.dp(4))
+            }
+            records
+                .sortedBy { it.displayLabel.lowercase(Locale.US) }
+                .forEach { clone -> row.addView(cloneTile(host, kit, clone, onToast, onReload)) }
+            row.addView(shelfAddTile(host, kit) {
+                showAddClonePicker(
+                    host = host,
+                    kit = kit,
+                    worker = worker,
+                    secret = false,
+                    shelfLine = index,
+                    onDone = onReload,
+                    onToast = onToast
+                )
+            })
+            scroll.addView(row)
+            body.addView(scroll, LinearLayout.LayoutParams(-1, -2))
+        }
+    }
+
+    /** One tile in a shelf line: tap opens the clone, hold opens its options. */
+    private fun cloneTile(
+        host: Activity,
+        kit: OeaAppKit,
+        record: OeaHnsStore.CloneRecord,
+        onToast: (String) -> Unit,
+        onReload: () -> Unit
+    ): View {
+        // Ask the phone before showing the tile, same as the rows do elsewhere:
+        // a stale record must not look like an installed app.
+        val clone = OeaHnsCloneInstall.reconcile(host, record)
+        val palette = kit.palette
+        val cell = LinearLayout(host).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(kit.dp(6), kit.dp(6), kit.dp(6), kit.dp(6))
+            isClickable = true
+            isFocusable = true
+            background = kit.ripple(null, 12)
+            setOnClickListener { OeaHnsCloneLauncher.open(host, clone) }
+            setOnLongClickListener {
+                showCloneOptionsSheet(host, kit, clone, onToast, onReload)
+                true
+            }
+        }
+        cell.addView(
+            ImageView(host).apply {
+                val icons = OeaIconController.shared(host.applicationContext)
+                val d = icons.peek(clone.sourcePackage, clone.sourceClass.ifBlank { null })
+                if (d != null) setImageDrawable(d) else {
+                    setImageDrawable(icons.placeholder())
+                    icons.request(clone.sourcePackage, clone.sourceClass.ifBlank { null }) { ready ->
+                        post { setImageDrawable(ready) }
+                    }
+                }
+                scaleType = ImageView.ScaleType.FIT_CENTER
+            },
+            LinearLayout.LayoutParams(kit.dp(46), kit.dp(46))
+        )
+        cell.addView(
+            kit.text(clone.displayLabel, 11f, palette.text).apply {
+                maxLines = 1
+                gravity = Gravity.CENTER
+                ellipsize = TextUtils.TruncateAt.END
+            },
+            LinearLayout.LayoutParams(kit.dp(74), -2)
+        )
+        return cell
+    }
+
+    /** The trailing "+" of a shelf line: adds an app to exactly this line. */
+    private fun shelfAddTile(host: Activity, kit: OeaAppKit, onPick: () -> Unit): View {
+        val palette = kit.palette
+        val cell = LinearLayout(host).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(kit.dp(6), kit.dp(6), kit.dp(6), kit.dp(6))
+            isClickable = true
+            isFocusable = true
+            background = kit.ripple(null, 12)
+            setOnClickListener { onPick() }
+        }
+        cell.addView(
+            ImageView(host).apply {
+                setImageResource(R.drawable.oic_add)
+                setColorFilter(palette.textSecondary)
+                scaleType = ImageView.ScaleType.CENTER_INSIDE
+            },
+            LinearLayout.LayoutParams(kit.dp(46), kit.dp(46))
+        )
+        cell.addView(
+            kit.text("Add", 11f, palette.textSecondary).apply {
+                maxLines = 1
+                gravity = Gravity.CENTER
+            },
+            LinearLayout.LayoutParams(kit.dp(74), -2)
+        )
+        return cell
     }
 
     /**
@@ -1142,6 +1264,7 @@ object OeaHnsApp {
         kit: OeaAppKit,
         worker: java.util.concurrent.ExecutorService,
         secret: Boolean,
+        shelfLine: Int = -1,
         onPickApk: (() -> Unit)? = null,
         onDone: () -> Unit,
         onToast: (String) -> Unit
@@ -1152,6 +1275,18 @@ object OeaHnsApp {
                     .filterNot { OeaHnsStore.isVirtualCloneClass(it.className) }
                     .filterNot { it.className.endsWith("OeaVoiceActivity") }
             }.getOrDefault(emptyList())
+            // A line's own "+" offers exactly the apps that would join that
+            // line: everything on the phone except a source already sitting
+            // on it — the same app never appears twice on one line.
+            val alreadyOnLine = if (shelfLine >= 0) {
+                val all = OeaHnsStore.list(host).filter {
+                    it.section == OeaHnsStore.Section.GENERAL && !it.secret
+                }
+                val lineOf = OeaHnsStore.shelfLinesOf(all)
+                all.filter { (lineOf[it.id] ?: 0) == shelfLine }
+                    .map { it.sourcePackage }
+                    .toSet()
+            } else emptySet()
 
             host.runOnUiThread {
                 if (host.isDestroyed) return@runOnUiThread
@@ -1179,11 +1314,20 @@ object OeaHnsApp {
                         listBox.removeAllViews()
                         val q = query.trim().lowercase(Locale.US)
                         val matches = installed.filter {
-                            q.isEmpty() || it.label.lowercase(Locale.US).contains(q) || it.packageName.lowercase(Locale.US).contains(q)
+                            (q.isEmpty() || it.label.lowercase(Locale.US).contains(q) || it.packageName.lowercase(Locale.US).contains(q)) &&
+                                it.packageName !in alreadyOnLine
                         }.take(45)
 
                         if (matches.isEmpty()) {
-                            kit.note(listBox, "No matching apps found.")
+                            kit.note(
+                                listBox,
+                                if (alreadyOnLine.isNotEmpty() && q.isEmpty()) {
+                                    "Every app on this phone is already on this line. " +
+                                        "Use \"+ Clone App\" above to start the next line."
+                                } else {
+                                    "No matching apps found."
+                                }
+                            )
                             return
                         }
                         val grp = kit.group(listBox)
@@ -1196,7 +1340,8 @@ object OeaHnsApp {
                                     packageName = app.packageName,
                                     className = app.className,
                                     label = app.label,
-                                    secret = secret
+                                    secret = secret,
+                                    shelfLine = shelfLine
                                 )
                                 onToast("Cloned ${created.displayLabel} into H&S.")
                                 onDone()

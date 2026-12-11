@@ -24,6 +24,7 @@ object OeaHnsStore {
     private const val KEY_CLONES = "clones_v1"
     private const val KEY_AUTO_CLONE_ON_MULTITASK = "auto_clone_on_multitask"
     private const val KEY_LOCK_CLONES_TOO = "lock_clones_behind_pin"
+    private const val KEY_BADGE_CLONES = "badge_clone_icons"
     private const val CLONE_ROOT_DIR = "hns_clones"
 
     /** Virtual class prefix recognised by OeaAppModel, OeaIconController and OeaWorkspace. */
@@ -81,6 +82,14 @@ object OeaHnsStore {
          * second WhatsApp they deliberately set up.
          */
         val section: Section = Section.GENERAL,
+        /**
+         * Which shelf line this clone sits on in the Clones tab, or -1 for
+         * "auto": the next line its app is not on yet (its rank among the
+         * app's auto-placed clones, in creation order). An explicit line is
+         * what a line's own "+" writes — the clone joins the line the user
+         * pressed, and the same app never appears twice on one line.
+         */
+        val shelfLine: Int = -1,
         /**
          * True for OEA's own mini-apps.
          *
@@ -143,8 +152,44 @@ object OeaHnsStore {
         prefs(context).edit().putBoolean(KEY_LOCK_CLONES_TOO, enabled).apply()
     }
 
+    /**
+     * When true (default), every clone icon carries the corner two-square mark,
+     * so a clone is tellable from the original on OEA Home, in search and in
+     * all-apps. The mark is baked into the rendered icon, so flipping this
+     * invalidates the icon cache through [com.oea.launcher.icons.OeaIconController].
+     */
+    fun badgeClones(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_BADGE_CLONES, true)
+
+    fun setBadgeClones(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_BADGE_CLONES, enabled).apply()
+    }
+
     fun isVirtualCloneClass(className: String?): Boolean =
         className != null && className.startsWith(VIRTUAL_CLASS_PREFIX)
+
+    /**
+     * The line a clone renders on in the Clones tab: its explicit
+     * [CloneRecord.shelfLine] when it has one, otherwise its rank among the
+     * same app's auto-placed clones — the first line that app is missing
+     * from, in creation order.
+     */
+    fun effectiveShelfLine(context: Context, record: CloneRecord): Int =
+        shelfLinesOf(list(context))[record.id] ?: 0
+
+    /** [effectiveShelfLine] for a whole shelf in one pass. */
+    fun shelfLinesOf(records: List<CloneRecord>): Map<String, Int> {
+        val out = HashMap<String, Int>(records.size)
+        records.filter { it.shelfLine < 0 }
+            .groupBy { it.sourcePackage }
+            .forEach { (_, siblings) ->
+                siblings.sortedBy { it.createdAt }.forEachIndexed { i, r -> out[r.id] = i }
+            }
+        records.forEach { r ->
+            if (r.shelfLine >= 0) out[r.id] = r.shelfLine
+        }
+        return out
+    }
 
     fun cloneIdFromClass(className: String?): String? =
         if (isVirtualCloneClass(className)) className!!.removePrefix(VIRTUAL_CLASS_PREFIX).takeIf { it.isNotBlank() }
@@ -170,6 +215,7 @@ object OeaHnsStore {
                     secret = o.optBoolean("secret", false),
                     importedApkPath = o.optString("apkPath", ""),
                     section = Section.from(o.optString("section", "general")),
+                    shelfLine = o.optInt("shelfLine", -1),
                     ownApp = o.optBoolean("ownApp", false),
                     createdAt = o.optLong("createdAt", 0L),
                     lastOpenedAt = o.optLong("lastOpenedAt", 0L)
@@ -263,7 +309,8 @@ object OeaHnsStore {
         showInLauncher: Boolean = false,
         secret: Boolean = false,
         importedApkPath: String = "",
-        section: Section = Section.GENERAL
+        section: Section = Section.GENERAL,
+        shelfLine: Int = -1
     ): CloneRecord {
         val current = list(context).toMutableList()
         val cleanId = "c" + System.currentTimeMillis().toString(36) + "_" + (100..999).random()
@@ -290,6 +337,7 @@ object OeaHnsStore {
             secret = secret,
             importedApkPath = importedApkPath,
             section = section,
+            shelfLine = shelfLine,
             createdAt = System.currentTimeMillis()
         )
         cloneDataRoot(context, record.id)
@@ -375,6 +423,7 @@ object OeaHnsStore {
         records.forEach { r ->
             arr.put(JSONObject().apply {
                 put("section", r.section.key)
+                put("shelfLine", r.shelfLine)
                 put("ownApp", r.ownApp)
                 put("id", r.id)
                 put("pkg", r.sourcePackage)
