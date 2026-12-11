@@ -253,7 +253,10 @@ class OeaIconController(private val context: Context) {
             override.startsWith("image:") -> "|ov:$override@${OeaIconOverrides.imageStamp(context, override)}"
             else -> "|ov:$override"
         }
-        return style.key + "|" + packageName + "/" + className.orEmpty() + overrideKey
+        val cloneBadge = if (
+            OeaHnsStore.isVirtualCloneClass(className) && OeaHnsStore.badgeClones(context)
+        ) "|cb" else ""
+        return style.key + "|" + packageName + "/" + className.orEmpty() + overrideKey + cloneBadge
     }
 
     /**
@@ -506,7 +509,13 @@ class OeaIconController(private val context: Context) {
             val src = baseRaw?.drawable
                 ?: context.getDrawable(R.drawable.ic_oea_hns)
                 ?: return null
-            return Raw(badgeCloneIcon(src), baseRaw?.fromPack == true)
+            // The corner mark is what tells a clone apart from the original on
+            // Home, search and all-apps — unless the user has turned it off in
+            // H&S Settings, in which case the icon is the plain source icon.
+            return Raw(
+                if (OeaHnsStore.badgeClones(context)) badgeCloneIcon(src) else src,
+                baseRaw?.fromPack == true
+            )
         }
 
         val override = OeaIconOverrides.spec(context, packageName, className)
