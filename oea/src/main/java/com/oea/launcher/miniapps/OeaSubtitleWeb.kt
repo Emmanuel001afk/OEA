@@ -79,8 +79,13 @@ object OeaSubtitleWeb {
      * work until you change something", and the sheet offers a different button for
      * each.
      */
-    class Failure(val message: String, val retryable: Boolean = false, val needsKey: Boolean = false) :
-        Exception(message)
+    class Failure(
+        // `message` is Throwable's own; overriding it is what lets a caller read
+        // `failure.message` without knowing this type.
+        override val message: String,
+        val retryable: Boolean = false,
+        val needsKey: Boolean = false
+    ) : Exception(message)
 
     // ------------------------------------------------------------------ the search
 

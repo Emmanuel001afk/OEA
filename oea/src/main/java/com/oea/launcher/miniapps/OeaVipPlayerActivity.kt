@@ -2713,13 +2713,15 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
                 "Save" to {
                     val key = field.text.toString().trim()
                     if (key.isEmpty()) {
+                        // Said in the sheet rather than closing it: a key that saved
+                        // nothing must not look like one that did.
                         status.text = "An empty key cannot search anything. Paste the key OpenSubtitles gave you."
-                        return@buttons
+                    } else {
+                        OeaSubtitleWeb.setApiKey(this, key)
+                        panel.dismiss()
+                        toast("Key saved")
+                        if (after != null) showSubtitleSearchSheet()
                     }
-                    OeaSubtitleWeb.setApiKey(this, key)
-                    panel.dismiss()
-                    toast("Key saved")
-                    if (after != null) showSubtitleSearchSheet()
                 },
                 "Remove" to {
                     OeaSubtitleWeb.setApiKey(this, "")
