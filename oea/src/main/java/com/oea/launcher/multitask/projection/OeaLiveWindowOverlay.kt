@@ -458,12 +458,22 @@ class OeaLiveWindowOverlay(
         })
 
         // ---- status line -------------------------------------------------
+        // Failure headlines are long (they name the refused route, the
+        // platform rule and where the full evidence lives). Two plain lines
+        // over live content cut them mid-sentence — the XOS projection-refusal
+        // message was unreadable in the window — so give the line a solid
+        // chip to read against and room for the whole verdict.
         val line = TextView(service).apply {
             text = "Starting…"
             setTextColor(0xFF9FB4CC.toInt())
             textSize = 10f
-            maxLines = 2
-            setPadding(dp(10), dp(2), dp(10), dp(2))
+            maxLines = 6
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            background = GradientDrawable().apply {
+                setColor(0xCC101B2E.toInt())
+                cornerRadius = dp(10).toFloat()
+            }
         }
         rootLayout.addView(
             line,
