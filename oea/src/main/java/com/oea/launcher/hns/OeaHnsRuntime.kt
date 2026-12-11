@@ -73,11 +73,19 @@ object OeaHnsRuntime {
      *                        floating window, or inside a split pane.
      *  - [Hosted.NOT_INSTALLED] No package on the phone yet. The only honest content is
      *                        the notice and the button that installs it.
+     *  - [Hosted.VIRTUAL]   A pocket-engine record ([OeaHnsStore.Engine.VIRTUAL]).
+     *                        There is no package by design — the app runs inside
+     *                        OEA from its instance data — so neither the install
+     *                        notice nor the live-window opener is the right
+     *                        answer. This branch is checked before both, which
+     *                        is what keeps a virtual record off every install
+     *                        path no matter what its package fields say.
      */
-    enum class Hosted { OEA_VIEW, LIVE_WINDOW, NOT_INSTALLED }
+    enum class Hosted { OEA_VIEW, LIVE_WINDOW, NOT_INSTALLED, VIRTUAL }
 
     fun howToShow(record: OeaHnsStore.CloneRecord): Hosted = when {
         record.ownApp -> Hosted.OEA_VIEW
+        record.virtual -> Hosted.VIRTUAL
         record.installed -> Hosted.LIVE_WINDOW
         else -> Hosted.NOT_INSTALLED
     }
@@ -160,10 +168,65 @@ object OeaHnsRuntime {
         // that made it look like it worked was that the install activity saw it was
         // already there, said so, and floated it instead. Anyone opening the clone
         // through the H&S host (or a second Float) got the notice and nothing else.
+        // A pocket record: no package exists or should exist, so the install
+        // notice (with its button) and the live-window opener below are both
+        // wrong doors. This branch comes first so neither is reachable.
+        if (howToShow(record) == Hosted.VIRTUAL) {
+            return buildVirtualNotice(themedCtx, appCtx, record, palette)
+        }
         if (howToShow(record) == Hosted.NOT_INSTALLED) {
             return buildNotInstalledNotice(themedCtx, record, palette, onInstallRequested, hostActivity)
         }
         return buildInstalledCloneNotice(themedCtx, record, palette, hostActivity)
+    }
+
+    /**
+     * What a pocket-engine record shows when asked to draw inside an OEA host.
+     *
+     * The honest state, and nothing else: the app runs inside OEA from its own
+     * instance data with no package on the phone, so this screen offers no
+     * install button (there is nothing to install) and no live-window opener
+     * (there is no package to open). The pocket switch being off is said
+     * plainly rather than hidden — a record the user cannot open should say
+     * why in one sentence.
+     *
+     * Slice 4 replaces this notice with the real session; until then it is a
+     * door that tells the truth, which is the same standard the not-installed
+     * notice is held to.
+     */
+    private fun buildVirtualNotice(
+        themedCtx: Context,
+        appCtx: Context,
+        record: OeaHnsStore.CloneRecord,
+        palette: OeaPalette
+    ): InnerMount {
+        val kit = OeaKit(themedCtx, palette)
+        val box = LinearLayout(themedCtx).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            val p = kit.dp(20)
+            setPadding(p, p, p, p)
+            setBackgroundColor(palette.background)
+        }
+        box.addView(kit.text(record.displayLabel, 18f, palette.text, OeaType.medium))
+        val enabled = OeaHnsStore.virtualEngineEnabled(appCtx)
+        val body = if (enabled) {
+            "${record.displayLabel} runs inside OEA from its own data — nothing is " +
+                "installed on the phone, and nothing needs to be. It is ready to " +
+                "open as a pocket window."
+        } else {
+            "${record.displayLabel} runs inside OEA from its own data — nothing is " +
+                "installed on the phone. Pocket apps are switched off right now; " +
+                "turn them on in H&S Settings to open it."
+        }
+        box.addView(
+            kit.text(body, 13f, palette.textSecondary).apply {
+                setPadding(0, kit.dp(8), 0, kit.dp(16))
+            }
+        )
+        return object : InnerMount {
+            override val view: View = box
+        }
     }
 
     /**
