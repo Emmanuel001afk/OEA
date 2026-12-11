@@ -1819,8 +1819,20 @@ jobs:
           # can only check what this repository believes about the bytes it wrote;
           # this walks the bytes themselves, so it runs on the patcher's real output
           # and not on an untouched fixture.
-          test -f oea/build/axml/patched-manifest.axml
-          python3 tools/axml-walk.py oea/build/axml/patched-manifest.axml
+          # The file is written by the test above, whose working directory is the
+          # `oea` module, so it lands under oea/build/axml. Search the tree for it
+          # rather than pinning one path: a missing file here means the test that
+          # writes it did not run, and saying which of the two failed is the whole
+          # point of this step. Before, a `test -f` with no message looked identical
+          # to a manifest the validator rejected.
+          manifest="$(find . -path '*build/axml/patched-manifest.axml' -print -quit)"
+          if [ -z "$manifest" ]; then
+            echo "::error::the patched manifest was not written, so the validator had nothing to walk"
+            find . -name 'build' -maxdepth 3 -type d 2>/dev/null | head -20
+            exit 1
+          fi
+          echo "walking $manifest"
+          python3 tools/axml-walk.py "$manifest"
       - name: Clone record reconciliation tests
         run: |
           set -o pipefail
