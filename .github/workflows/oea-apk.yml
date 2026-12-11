@@ -425,6 +425,19 @@ jobs:
           # The container is the upright shape of the buffer, not of the chip.
           grep -Fq 'fun previewContainerAspect(' "$OPTICS"
           grep -Fq 'previewBufferAspect' "$CAMERA"
+          # The crop guide compares the still's shape to the panel it is drawn over,
+          # which is the buffer's panel — not the chip's shape, which made every
+          # guide agree with its own input and shade nothing on a 1:1 still.
+          grep -Fq 'fun keptArea(' "$OPTICS"
+          grep -Fq 'fun keptAreaPixels(' "$OPTICS"
+          grep -Fq 'fun stillAspect(' "$OPTICS"
+          grep -Fq 'OeaCameraOptics.keptAreaPixels(' "$CAMERA"
+          grep -Fq 'OeaCameraOptics.stillAspect(' "$CAMERA"
+          ! grep -Fq 'gridOverlay.setAspect(OeaCameraOptics.previewContainerAspect' "$CAMERA"
+          # Grid guides stay inside the kept area, and the label never sits on it.
+          grep -Fq 'fun guideLabelPosition(' "$OPTICS"
+          grep -Fq 'OeaCameraOptics.guideLabelPosition(' "$CAMERA"
+          grep -Fq 'canvas.clipRect(crop)' "$CAMERA"
           # A rear lens is chosen on its optics, not on the order the HAL lists ids.
           grep -Fq 'fun mainLensRank(' "$OPTICS"
           grep -Fq 'OeaCameraOptics.mainLensRank(' "$CAMERA"
