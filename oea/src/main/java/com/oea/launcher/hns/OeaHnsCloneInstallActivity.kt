@@ -285,32 +285,61 @@ class OeaHnsCloneInstallActivity : Activity() {
             if (removed == PackageInstaller.STATUS_SUCCESS) {
                 setIntent(intent)
                 start()
-            } else {
-                // The session route failed. That is the expected outcome once OEA is no
-                // longer recorded as the installer, so ask the user through Android's own
-                // dialog before giving up: it is the one route that does not depend on
-                // who installed the old copy. Without it this screen was a dead end —
-                // the old copy blocked the install and nothing removed it.
-                val staleId = intent.getStringExtra(EXTRA_CLONE_ID).orEmpty()
-                val staleRecord = OeaHnsStore.byId(this, staleId)
-                val stillThere = staleRecord?.let {
-                    OeaHnsCloneInstall.clonePackageOnPhone(this, it)
-                }
-                if (stillThere != null && !systemUninstallTried &&
-                    OeaHnsCloneInstall.uninstallThroughSystem(this, stillThere)
-                ) {
-                    systemUninstallTried = true
-                    statusView.text = "Asking Android to remove the old copy…"
-                    detailView.text = "Android will ask you to confirm removing the old copy of " +
-                        "this clone. Confirm it and the new one installs in its place."
+                return true
+            }
+            // OEA holds only REQUEST_DELETE_PACKAGES, and the copy being removed is
+            // signed with a key OEA no longer has — so OEA is not the app that owns
+            // it, and Android requires the user to confirm the removal. That request
+            // arrives as STATUS_PENDING_USER_ACTION (−1) with the confirmation
+            // activity in EXTRA_INTENT, exactly like the install prompt handled
+            // below. Treating it as a hard failure is what produced "Android would
+            // not remove the old copy … (status -1)": the prompt was never launched,
+            // so no result other than refusal could ever arrive.
+            if (removed == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+                val confirm = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
+                if (confirm != null) {
+                    statusView.text = "Confirm the removal of the old copy…"
+                    detailView.text = "Android is asking you to confirm. The old copy is signed " +
+                        "with a key OEA no longer has, so the system will not let OEA remove it " +
+                        "silently. Once it is gone, the new clone installs straight away."
+                    progress.visibility = View.VISIBLE
+                    actions.removeAllViews()
+                    actions.visibility = View.GONE
+                    runCatching { startActivity(confirm) }.onFailure { t ->
+                        fail("Android asked you to confirm the removal but OEA could not show " +
+                            "the prompt: ${t.message ?: t.javaClass.simpleName}")
+                    }
+                    // The real removal result comes back to this activity through the
+                    // same PendingIntent once the user answers the prompt.
                     return true
                 }
-                fail("Android would not remove the old copy of this clone, so the new one " +
-                    "cannot be installed. You can remove it yourself in Settings › Apps, " +
-                    "then clone again. " + OeaHnsCloneInstall.describeStatus(
-                        removed, intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
-                    ))
+                // No prompt came with it, so no result other than the refusal below
+                // can arrive: fall through rather than wait forever.
             }
+            // The session route itself failed — the expected outcome once OEA is no
+            // longer recorded as the installer. Ask the user through Android's own
+            // dialog before giving up: it is the one route that does not depend on
+            // who installed the old copy. Without it this screen was a dead end —
+            // the old copy blocked the install and nothing removed it.
+            val staleId = intent.getStringExtra(EXTRA_CLONE_ID).orEmpty()
+            val staleRecord = OeaHnsStore.byId(this, staleId)
+            val stillThere = staleRecord?.let {
+                OeaHnsCloneInstall.clonePackageOnPhone(this, it)
+            }
+            if (stillThere != null && !systemUninstallTried &&
+                OeaHnsCloneInstall.uninstallThroughSystem(this, stillThere)
+            ) {
+                systemUninstallTried = true
+                statusView.text = "Asking Android to remove the old copy…"
+                detailView.text = "Android will ask you to confirm removing the old copy of " +
+                    "this clone. Confirm it and the new one installs in its place."
+                return true
+            }
+            fail("Android would not remove the old copy of this clone, so the new one " +
+                "cannot be installed. You can remove it yourself in Settings › Apps, " +
+                "then clone again. " + OeaHnsCloneInstall.describeStatus(
+                    removed, intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
+                ))
             return true
         }
 
@@ -360,9 +389,26 @@ class OeaHnsCloneInstallActivity : Activity() {
                     actions.visibility = View.VISIBLE
                     if (stale != null) {
                         actionButton("Uninstall the old copy", 1) {
+                            actions.removeAllViews()
                             actions.visibility = View.GONE
-                            OeaHnsCloneInstall.uninstall(this, stale)
-                            finish()
+                            statusView.text = "Removing the old copy of " +
+                                "${record?.displayLabel ?: "this clone"}…"
+                            detailView.text = "Android may ask you to confirm — the old copy is " +
+                                "signed with a key OEA no longer has, so the system will not let " +
+                                "OEA remove it silently. The install continues as soon as it is gone."
+                            progress.visibility = View.VISIBLE
+                            // The result has to come back to this activity: a bare uninstall()
+                            // hands the status to a broadcast receiver nothing handles, so the
+                            // confirmation prompt was never launched and the button did
+                            // nothing at all. staleRemovalIntent routes it here, where the
+                            // ACTION_STALE_REMOVED branch above runs the removal to the end
+                            // and re-enters start() once the name is free.
+                            OeaHnsCloneInstall.uninstall(
+                                this, stale,
+                                OeaHnsCloneInstall.staleRemovalIntent(
+                                    this, cloneId, intent.getBooleanExtra(EXTRA_THEN_FLOAT, false)
+                                )
+                            )
                         }
                     }
                     return true

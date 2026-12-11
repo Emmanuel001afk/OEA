@@ -178,11 +178,28 @@ internal object OeaHnsCloneInstall {
         OeaAxmlPatcher.suggestedClonePackage(record.sourcePackage)
 
     /**
-     * True when [packageName] is installed and signed with OEA's own clone key.
+     * True when [packageName] is installed and is a clone OEA built.
      *
      * The name alone is not proof. Nothing but OEA installs into
      * `com.oea.hns.`, but a package there carrying some other key would mean
      * pointing a clone record at an app OEA did not build — and then launching it.
+     *
+     * There are two proofs that OEA built it, and the second exists because the
+     * first one is not durable:
+     *
+     *  1. **The signature matches OEA's current clone key.** The key lives in
+     *     app-private storage, so clearing OEA's data or reinstalling OEA
+     *     regenerates it — and every clone ever installed then fails this check,
+     *     is treated as a stranger, and gets torn down and rebuilt on every
+     *     Float/Split attempt, colliding with itself each time.
+     *  2. **The system says OEA's own install session put it there.** The
+     *     installer is metadata the system holds, not OEA, so it survives data
+     *     clears and reinstalls. A package under the clone root whose install
+     *     session OEA created was built and signed by OEA with a key this
+     *     install of OEA simply no longer holds. A squatter cannot set this —
+     *     the system records who ran the session — so it is provenance, not
+     *     trust-by-name, and [reconcileRecord]'s "never launch an app OEA did
+     *     not build" invariant still holds.
      */
     fun isOurClone(context: Context, packageName: String): Boolean {
         if (!packageName.startsWith(OeaAxmlPatcher.CLONE_PACKAGE_ROOT)) return false
@@ -197,7 +214,31 @@ internal object OeaHnsCloneInstall {
             File(context.applicationContext.filesDir, "hns_signing")
         )
         val ours = OeaApkV2Signer.sha1(identity.certificate.encoded)
-        return signatures.any { OeaApkV2Signer.sha1(it.toByteArray()) == ours }
+        if (signatures.any { OeaApkV2Signer.sha1(it.toByteArray()) == ours }) return true
+        // Not signed with the key we hold now: either it is a stranger's app on
+        // OEA's namespace, or it is OEA's own clone from before the identity
+        // changed. The installer says which, and it is the system's answer to
+        // give.
+        return installedByOea(context, packageName)
+    }
+
+    /**
+     * True when the system records OEA's own install session as the installer of
+     * [packageName].
+     *
+     * Read-only package metadata: no permission beyond the query OEA already
+     * makes, and nothing on the phone changes.
+     */
+    private fun installedByOea(context: Context, packageName: String): Boolean {
+        val installer = runCatching {
+            if (Build.VERSION.SDK_INT >= 30) {
+                context.packageManager.getInstallSourceInfo(packageName).installingPackageName
+            } else {
+                @Suppress("DEPRECATION")
+                context.packageManager.getInstallerPackageName(packageName)
+            }
+        }.getOrNull()
+        return installer != null && installer == context.packageName
     }
 
     /**
@@ -222,13 +263,17 @@ internal object OeaHnsCloneInstall {
     }
 
     /**
-     * A package squatting on this clone's name that OEA did not sign.
+     * A package squatting on this clone's name that OEA did not build.
      *
-     * This is what an install conflict actually is: the name is taken, but by
-     * something built with a different key — a clone from an older OEA, before the
-     * signing identity was kept. Android will refuse to install over it, and
-     * telling the user to go and uninstall it by hand is one step more than
-     * OEA needs, because OEA is the thing that put it there.
+     * This is what an install conflict actually is: the name is taken, but not
+     * by anything OEA installed — a stranger's app wearing a clone's package
+     * name, or a copy from an environment where OEA's installer attribution
+     * does not apply. OEA's own older clones, signed with an identity OEA no
+     * longer holds, answer true in [isOurClone] via their installer and are
+     * never reported here. Android will refuse to install over a genuine
+     * foreign package, and telling the user to go and uninstall it by hand is
+     * one step more than OEA needs when OEA can hand the removal to the system
+     * instead.
      */
     fun foreignClonePackage(context: Context, record: OeaHnsStore.CloneRecord): String? {
         val pkg = clonePackageOnPhone(context, record) ?: return null
@@ -411,6 +456,16 @@ internal object OeaHnsCloneInstall {
         }
         PackageInstaller.STATUS_FAILURE_STORAGE ->
             "There is not enough storage to install this clone."
+        PackageInstaller.STATUS_FAILURE_ABORTED ->
+            "The request was cancelled before Android carried it out, so nothing on " +
+                "the phone changed."
+        // Not a terminal status: it means Android is waiting for the user to answer
+        // a system prompt. Callers are expected to launch EXTRA_INTENT and wait —
+        // reaching this sentence means that prompt was never shown, and "refused
+        // (status -1)" was the misleading word for it.
+        PackageInstaller.STATUS_PENDING_USER_ACTION ->
+            "Android is waiting for you to confirm this on screen. Check for a system " +
+                "dialog and answer it, then try again."
         else -> message?.takeIf { it.isNotBlank() }?.let { "Android said: $it" }
             ?: "Android refused the install (status $status)."
     }
