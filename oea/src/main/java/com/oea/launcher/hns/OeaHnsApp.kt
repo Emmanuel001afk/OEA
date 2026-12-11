@@ -127,6 +127,32 @@ object OeaHnsApp {
             val body = activeShell.body
             body.removeAllViews()
             when (activeShell.nav?.selected ?: "clones") {
+                "pocket" -> {
+                    activeShell.bar.setSubtitle("Apps for floating & split screen")
+                    // Pocket sits behind the same PIN as Clones: it holds the apps
+                    // multitasking reached for, and it lives only inside H&S.
+                    if (OeaHnsStore.lockClonesTab(host) && OeaAppLockStore.hasPin(host) && !clonesGateUnlocked) {
+                        renderPinPromptCard(
+                            host = host,
+                            kit = kit,
+                            body = body,
+                            heading = "Pocket Locked",
+                            caption = "Enter your H&S PIN to open Pocket.",
+                            onSuccess = { typed ->
+                                clonesGateUnlocked = true
+                                unlockedPin = typed
+                                renderActive()
+                            },
+                            onSetupDone = { typed ->
+                                clonesGateUnlocked = true
+                                unlockedPin = typed
+                                renderActive()
+                            }
+                        )
+                    } else {
+                        renderPocketTab(host, kit, body, ::toast, renderActive)
+                    }
+                }
                 "multitask" -> {
                     activeShell.bar.setSubtitle("OEA Floating Windows & Split Screen")
                     renderMultitaskTab(host, kit, body, ::toast, renderActive)
@@ -232,6 +258,7 @@ object OeaHnsApp {
             subtitle = "Isolated apps inside OEA",
             navItems = listOf(
                 OeaAppKit.NavItem("clones", "Clones", R.drawable.oic_layers),
+                OeaAppKit.NavItem("pocket", "Pocket", R.drawable.oic_grid_view),
                 OeaAppKit.NavItem("multitask", "Multitask", R.drawable.oic_select_window),
                 OeaAppKit.NavItem("secret", "Secret", R.drawable.oic_lock)
             ),
@@ -247,7 +274,7 @@ object OeaHnsApp {
                     kit.switchRow(
                         g,
                         R.drawable.oic_lock,
-                        "Lock Clones tab with PIN",
+                        "Lock Clones & Pocket tabs with PIN",
                         "Require your PIN immediately when opening H&S",
                         OeaHnsStore.lockClonesTab(host)
                     ) { checked ->
@@ -349,10 +376,13 @@ object OeaHnsApp {
         onToast: (String) -> Unit,
         onReload: () -> Unit
     ) {
-        val visibleClones = OeaHnsStore.list(host).filterNot { it.secret }
-        val pocket = visibleClones.filter { it.section == OeaHnsStore.Section.POCKET }
-        val general = visibleClones.filter { it.section == OeaHnsStore.Section.GENERAL }
-        val homeShown = visibleClones.count { it.showInLauncher }
+        // The Clones shelf holds user-made clones only. Pocket entries — the
+        // originals multitasking reached for — have their own tab; showing them
+        // here made the original look like it was sitting in the clone list.
+        val general = OeaHnsStore.list(host)
+            .filterNot { it.secret }
+            .filter { it.section == OeaHnsStore.Section.GENERAL }
+        val homeShown = general.count { it.showInLauncher }
 
         kit.banner(
             body,
@@ -378,57 +408,21 @@ object OeaHnsApp {
         )
         body.addView(btnRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = kit.dp(10) })
 
-        if (visibleClones.isEmpty()) {
+        if (general.isEmpty()) {
             kit.note(
                 body,
                 "No cloned apps yet. Tap \"+ Clone App\" to clone any installed phone app — WhatsApp " +
                     "Companion, a second Google or Instagram account, Telegram, or an OEA tool — or " +
-                    "import a standalone .apk file."
+                    "import a standalone .apk file. This shelf is unlimited: clone the same app " +
+                    "again for a second account and it gets its own name and its own data."
             )
             return
-        }
-
-        // Two areas, and the difference is who asked for the clone.
-        if (pocket.isNotEmpty()) {
-            kit.sectionTitle(
-                body,
-                "Pocket (${pocket.size}) · made by multitasking"
-            )
-            kit.note(
-                body,
-                "These appeared because you floated or split the app. They stay until you remove them."
-            )
-            val pocketGroup = kit.group(body)
-            // Most recently used first, so the clone being reached for is never the
-            // one at the bottom of the list.
-            val orderedPocket = pocket.sortedByDescending { it.lastOpenedAt }
-            val listed = if (pocketExpanded) orderedPocket else orderedPocket.take(POCKET_PREVIEW)
-            listed.forEach { clone -> pocketGroup.addView(cloneRow(host, kit, clone, onToast, onReload)) }
-            if (orderedPocket.size > POCKET_PREVIEW) {
-                pocketGroup.addView(
-                    kit.quietButton(
-                        if (pocketExpanded) "Show less" else "Show all ${orderedPocket.size}",
-                        0
-                    ) {
-                        pocketExpanded = !pocketExpanded
-                        onReload()
-                    }
-                )
-            }
         }
 
         kit.sectionTitle(
             body,
-            if (general.isEmpty()) "Clones" else "Clones (${general.size} · $homeShown on Home)"
+            "Clones (${general.size} · $homeShown on Home)"
         )
-        if (general.isEmpty()) {
-            kit.note(
-                body,
-                "Nothing here yet. This is the unlimited shelf: clone the same app again for a second " +
-                    "account, and it gets its own name and its own data."
-            )
-            return
-        }
 
         val group = kit.group(body)
         general.forEach { clone -> group.addView(cloneRow(host, kit, clone, onToast, onReload)) }
@@ -436,6 +430,64 @@ object OeaHnsApp {
         // parameter from looking unused without threading it through every row.
         val unusedWorker = worker
         unusedWorker.hashCode()
+    }
+
+    /**
+     * TAB 1B: POCKET — the apps floating and split screen reach for.
+     *
+     * Pocket lives only inside H&S (records are never `visibleOnLauncher`, and
+     * `OeaAppModel.query()` keeps clone packages off Home), so a floating
+     * window or a split pane is its front door. One entry per app, whatever
+     * created it; sign-in and full-screen management happen here.
+     */
+    private fun renderPocketTab(
+        host: Activity,
+        kit: OeaAppKit,
+        body: LinearLayout,
+        onToast: (String) -> Unit,
+        onReload: () -> Unit
+    ) {
+        val pocket = OeaHnsStore.list(host)
+            .filterNot { it.secret }
+            .filter { it.section == OeaHnsStore.Section.POCKET }
+
+        kit.banner(
+            body,
+            R.drawable.oic_grid_view,
+            "Pocket · apps you float and split",
+            "One entry per app that multitasking reached for. Pocket stays inside H&S — never on " +
+                "OEA Home, search or the drawer — and a floating window or split screen is how it " +
+                "opens. Interact with an entry here to sign in or manage it.",
+            OeaKit.Tone.INFO
+        )
+
+        if (pocket.isEmpty()) {
+            kit.note(
+                body,
+                "Nothing in Pocket yet. Float or split any app and its Pocket entry appears here " +
+                    "automatically."
+            )
+            return
+        }
+
+        kit.sectionTitle(body, "Pocket (${pocket.size})")
+        // Most recently used first, so the app being reached for is never the
+        // one at the bottom of the list.
+        val ordered = pocket.sortedByDescending { it.lastOpenedAt }
+        val listed = if (pocketExpanded) ordered else ordered.take(POCKET_PREVIEW)
+        val group = kit.group(body)
+        listed.forEach { clone -> group.addView(cloneRow(host, kit, clone, onToast, onReload)) }
+        if (ordered.size > POCKET_PREVIEW) {
+            group.addView(
+                kit.quietButton(
+                    if (pocketExpanded) "Show less" else "Show all ${ordered.size}",
+                    0
+                ) {
+                    pocketExpanded = !pocketExpanded
+                    onReload()
+                }
+            )
+        }
     }
 
     /** One clone row: open it, float it, or change what it is. */
