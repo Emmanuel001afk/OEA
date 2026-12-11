@@ -435,6 +435,20 @@ jobs:
           grep -Fq 'OeaCameraOptics.stillAspect(' "$CAMERA"
           ! grep -Fq 'gridOverlay.setAspect(OeaCameraOptics.previewContainerAspect' "$CAMERA"
           # Grid guides stay inside the kept area, and the label never sits on it.
+          # The camera follows the phone: upright stays upright, a real tilt turns
+          # the window. It used to be locked to portrait, which is why a camera held
+          # level showed a portrait letterbox of a landscape scene.
+          grep -Fq 'fun quarterTurn(' "$OPTICS"
+          grep -Fq 'fun windowShouldBeLandscape(' "$OPTICS"
+          grep -Fq 'override fun followsDeviceRotation(): Boolean = true' \
+            oea/src/main/java/com/oea/launcher/miniapps/OeaMiniAppActivities.kt
+          grep -Fq 'SCREEN_ORIENTATION_FULL_USER' \
+            oea/src/main/java/com/oea/launcher/miniapps/OeaMiniAppActivity.kt
+          ! sed -n '/OeaCameraActivity/,/allowEmbedded/p' oea/src/main/AndroidManifest.xml \
+            | grep -Fq 'android:screenOrientation="portrait"'
+          # A turn of the phone recomputes the transform instead of trusting layout.
+          grep -Fq 'android.view.OrientationEventListener' "$CAMERA"
+          grep -Fq 'fun refreshTransform()' "$CAMERA"
           grep -Fq 'fun guideLabelPosition(' "$OPTICS"
           grep -Fq 'OeaCameraOptics.guideLabelPosition(' "$CAMERA"
           grep -Fq 'canvas.clipRect(crop)' "$CAMERA"

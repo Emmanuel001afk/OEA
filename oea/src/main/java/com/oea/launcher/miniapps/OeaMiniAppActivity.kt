@@ -83,6 +83,11 @@ open class OeaMiniAppActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val created = OeaFaultShield.guard(faultOwner("create")) {
+            // Before the first render, so the window is already the right shape:
+            // a rotating screen that is still locked is the bug this fixes.
+            if (followsDeviceRotation()) {
+                requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_USER
+            }
             palette = OeaTheme.resolve(this)
             kit = OeaKit(this, palette)
             screenId = resolveScreenId()
@@ -101,6 +106,30 @@ open class OeaMiniAppActivity : Activity() {
             renderGuarded(keepScroll = false)
         }
         if (!created) showFatalFallback()
+    }
+
+    /**
+     * Whether this mini-app turns when the phone is turned.
+     *
+     * The camera is the only screen that answers yes. It is declared with no fixed
+     * orientation precisely so this can happen: held upright it stays upright and
+     * the viewfinder is straight, and held sideways the window follows and the
+     * viewfinder fills it, which is what a camera is expected to do. Every other
+     * mini-app keeps the portrait window its layout was written for.
+     *
+     * Done here rather than in the manifest because the camera's entry also serves
+     * Android's IMAGE_CAPTURE / VIDEO_CAPTURE intents, where the calling app's own
+     * orientation is the right answer.
+     */
+    protected open fun followsDeviceRotation(): Boolean = false
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // The window changed shape, so its bars have to be re-applied; a full-bleed
+        // app (the camera) rebuilds itself through its own layout listeners.
+        OeaFaultShield.guard(faultOwner("configuration")) {
+            OeaInsets.edgeToEdge(window, lightBars = !palette.dark)
+        }
     }
 
     private fun resolveScreenId(): String? = appId ?: intent.getStringExtra(EXTRA_APP) ?: resolveAliasId()

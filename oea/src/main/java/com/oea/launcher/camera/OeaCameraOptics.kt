@@ -29,6 +29,27 @@ object OeaCameraOptics {
     }
 
     /**
+     * The window the camera should be: upright when the phone is upright, and turned
+     * with the phone when it is tilted.
+     *
+     * This is answered from the *device's* rotation rather than the display's,
+     * because the interesting case is exactly the one where they disagree — a
+     * rotating window has not re-laid out the instant the phone is turned, and a
+     * camera that waits for the window is a camera showing a sideways scene.
+     *
+     * [deviceRotationDegrees] is the accelerometer's coarse reading (0, 90, 180,
+     * 270); anything in between is rounded to the nearest quarter turn, so a phone
+     * held at 45 degrees is not asked to half-rotate.
+     */
+    fun quarterTurn(deviceRotationDegrees: Int): Int {
+        val degrees = normalize(deviceRotationDegrees)
+        return ((degrees + 45) / 90) % 4
+    }
+
+    /** True when a handheld camera should be showing a landscape window. */
+    fun windowShouldBeLandscape(quarterTurn: Int): Boolean = quarterTurn == 1 || quarterTurn == 3
+
+    /**
      * The EXIF orientation tag (1, 3, 6 or 8) for a still whose pixels are stored
      * exactly as the sensor delivered them. 6 means "rotate 90° clockwise to
      * display", which is the common portrait phone case.

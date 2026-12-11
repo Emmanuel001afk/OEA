@@ -734,16 +734,44 @@ object OeaCameraApp {
             miniApp.resumeHook = { cameraHelper.resumeNow() }
         }
 
+        /**
+         * Turning the phone turns the viewfinder with it.
+         *
+         * The transform is decided from the buffer and the window. On a window that
+         * now rotates, the buffer's shape does not change while the window does — so
+         * it has to be asked again, or the view keeps the turn it was built with and
+         * a landscape window shows a portrait image. It is an orientation listener
+         * rather than a layout listener because a 180 degree turn changes neither
+         * the window's width nor its height and would otherwise be invisible.
+         */
+        var lastReportedQuarter = -1
+        val rotationWatcher = runCatching {
+            object : android.view.OrientationEventListener(host) {
+                override fun onOrientationChanged(orientation: Int) {
+                    if (orientation == ORIENTATION_UNKNOWN) return
+                    // Coarse on purpose: this fires on every degree, while the
+                    // transform only cares about quarter turns.
+                    val quarter = ((orientation + 45) / 90) % 4
+                    if (quarter == lastReportedQuarter) return
+                    lastReportedQuarter = quarter
+                    host.runOnUiThread { runCatching { cameraHelper.refreshTransform() } }
+                }
+            }
+        }.getOrNull()
+
         cameraHelper.start()
+        rotationWatcher?.let { runCatching { it.enable() } }
         root.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(v: View) {
                 cameraHelper.start()
+                rotationWatcher?.let { runCatching { it.enable() } }
                 // The user may have deleted the last photo from EMAGE while the
                 // camera was in the background.
                 refreshLastShot(0)
             }
 
             override fun onViewDetachedFromWindow(v: View) {
+                rotationWatcher?.let { runCatching { it.disable() } }
                 cameraHelper.stop()
             }
         })
@@ -2765,6 +2793,31 @@ object OeaCameraApp {
          * behind the pause's close and the two can no longer overlap.
          */
         fun pauseNow() = release(quitThread = false)
+
+        /**
+         * Recomputes the preview transform after the *device* turned.
+         *
+         * Unlike a resize, this can change while the window keeps its shape (a 180
+         * degree turn) and can change the answer while the buffer stays the same, so
+         * it is a call rather than a side effect of re-layout. It also has to re-ask
+         * the camera for the shape it is really delivering, because a rotated window
+         * can change which preview size the device offers.
+         */
+        fun refreshTransform() {
+            applyPreviewTransform()
+            previewSize?.let { size ->
+                onPreviewBuffer(
+                    OeaCameraOptics.aspectOf(size.width, size.height),
+                    OeaCameraOptics.previewRotation(
+                        bufferAspect = OeaCameraOptics.aspectOf(size.width, size.height),
+                        sensorRotation = OeaCameraOptics.rotationDegrees(
+                            sensorOrientation, deviceRotationDegrees(), front
+                        ),
+                        portraitWindow = textureView.height >= textureView.width
+                    )
+                )
+            }
+        }
 
         fun resumeNow() {
             start()
