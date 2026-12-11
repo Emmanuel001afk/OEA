@@ -2103,6 +2103,35 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
                 }
             )
 
+            panel.heading("From the internet")
+            val online = panel.group()
+            // The one thing VIP could not do: a film nobody transcibed here, with a
+            // subtitle that exists somewhere. It says where the file goes and what
+            // it will be called before anything is downloaded.
+            panel.row(
+                online, R.drawable.oic_public,
+                "Search OpenSubtitles",
+                if (OeaSubtitleWeb.hasKey(this)) {
+                    "For \"${OeaSubtitleSearch.parse(title).title}\" — the file is kept with the film"
+                } else {
+                    "Needs a free API key — tap to add yours"
+                },
+                onClick = {
+                    panel.dismiss()
+                    if (OeaSubtitleWeb.hasKey(this)) showSubtitleSearchSheet() else showApiKeySheet(null)
+                }
+            )
+            panel.row(
+                online, R.drawable.oic_lock,
+                if (OeaSubtitleWeb.hasKey(this)) "OpenSubtitles key" else "OpenSubtitles key — not set",
+                if (OeaSubtitleWeb.hasKey(this)) "Set on this phone • tap to change or remove"
+                else "Searching the internet is off until one is added",
+                onClick = {
+                    panel.dismiss()
+                    showApiKeySheet(null)
+                }
+            )
+
             panel.heading("Load a file")
             val load = panel.group()
             panel.row(
@@ -2453,6 +2482,255 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
         chosenTag = OeaVipStore.captionLanguageTag(this).takeIf { it != OeaVipStore.LANGUAGE_AUTO },
         phoneTag = OeaSubtitleLanguages.deviceDefault()?.tag
     )
+
+    // ------------------------------------------------- searching the internet
+
+    /**
+     * Asks OpenSubtitles what exists for the clip on screen.
+     *
+     * The query is built from the file name — release noise, codec, group and
+     * resolution all removed — because a database has the film's title in it and
+     * nothing else. The language is the one the viewer reads, not the one the film is
+     * spoken in: they are different questions, and this one is about reading.
+     */
+    private fun showSubtitleSearchSheet() {
+        val entry = current() ?: return
+        val parsed = OeaSubtitleSearch.parse(title.ifBlank { entry.title })
+        val wanted = OeaVipStore.subtitleLanguageTag(this)
+            .takeIf { it != OeaVipStore.LANGUAGE_AUTO }
+            ?: OeaSubtitleLanguages.deviceDefault()?.tag
+        // Built, not shown by the helper: the answer has to be able to close this
+        // sheet, and the sheet has to be on screen while the request is in flight.
+        val searching = OeaVipSheet.build(
+            this, OeaTheme.resolve(this), "Search OpenSubtitles",
+            "${parsed.display} • subtitles from the internet"
+        )
+        // `panel` is the sheet's own root view: the builder hands back the sheet, and
+        // its panel is what rows go into.
+        val panel = searching
+        panel.note(
+            "VIP asks OpenSubtitles for the film's own title, not its file name: \"${parsed.title}\" " +
+                (parsed.year?.let { "($it) " } ?: "") +
+                "is what a database has. The file it downloads is saved beside the film and kept, so it opens instantly next time and belongs to you like any file on this phone."
+        )
+
+        if (!OeaSubtitleWeb.hasKey(this)) {
+            panel.row(
+                panel.group(), R.drawable.oic_lock, "Add your OpenSubtitles API key",
+                "Free, from opensubtitles.com — VIP does not ship one", onClick = {
+                    panel.dismiss()
+                    showApiKeySheet(null)
+                }
+            )
+            searching.show()
+            return
+        }
+
+        panel.heading("What to search for")
+        val details = panel.group()
+        panel.row(
+            details, R.drawable.oic_search,
+            parsed.title,
+            listOfNotNull(
+                parsed.year?.toString(),
+                parsed.season?.let { s -> "season $s" },
+                parsed.episode?.let { e -> "episode $e" }
+            ).joinToString(" • ").ifBlank { "Title read from the file" }
+        )
+        panel.row(
+            details, R.drawable.oic_public,
+            wanted?.let { OeaSubtitleLanguages.resolve(it)?.english } ?: "Any language",
+            "Change it in the preferred-language row above",
+            value = wanted?.let { OeaSubtitleLanguages.resolve(it)?.badge } ?: "ALL"
+        )
+
+        panel.status("Asking OpenSubtitles…")
+
+        // Searching starts once the sheet is actually on screen, not while it is
+        // being built: on a slow connection the "asking…" line has to be visible
+        // while it asks, and the answer must land on a sheet that exists.
+        searching.show()
+        OeaSubtitleWeb.searchLater(
+            this,
+            OeaSubtitleWeb.Query(
+                title = title.ifBlank { entry.title },
+                year = parsed.year,
+                season = parsed.season,
+                episode = parsed.episode,
+                language = wanted
+            ),
+            clipName = title.ifBlank { entry.title }
+        ) { outcome ->
+            searching.dismiss()
+            outcome.onSuccess { showSubtitleHitsSheet(it) }
+            outcome.onFailure { showSubtitleSearchFailed(it, parsed) }
+        }
+    }
+
+    /** The results, ranked, with what each one claims to be. */
+    private fun showSubtitleHitsSheet(result: OeaSubtitleSearch.Result) {
+        sheet("Subtitles found", result.note) { panel ->
+            if (result.hits.isEmpty()) {
+                panel.note(result.note)
+                panel.buttons("Search again" to {
+                    panel.dismiss()
+                    showSubtitleSearchSheet()
+                })
+                return@sheet
+            }
+            val languages = OeaSubtitleSearch.languagesIn(result.hits)
+            panel.note(result.note)
+            panel.heading("Closest to this film first")
+            val group = panel.group()
+            result.hits.take(30).forEach { hit ->
+                panel.row(
+                    group,
+                    R.drawable.oic_file_download,
+                    OeaSubtitleLanguages.resolve(hit.language)?.english ?: hit.language.uppercase(Locale.ROOT),
+                    hit.summary(),
+                    value = OeaSubtitleLanguages.resolve(hit.language)?.badge,
+                    onClick = {
+                        panel.dismiss()
+                        downloadSubtitle(hit)
+                    }
+                )
+            }
+            if (languages.size > 1) {
+                panel.note(
+                    "This search came back in ${languages.size} languages. Changing the preferred language makes the next " +
+                        "search ask only for that one, which is faster than reading the list."
+                )
+            }
+        }
+    }
+
+    /** A search that failed, in words that say which thing to fix. */
+    private fun showSubtitleSearchFailed(error: Throwable, parsed: OeaSubtitleSearch.Parsed) {
+        val failure = error as? OeaSubtitleWeb.Failure
+        sheet("The search did not work", parsed.display) { panel ->
+            panel.note(failure?.message ?: (error.message ?: "The search failed and did not say why."))
+            val group = panel.group()
+            if (failure?.needsKey == true) {
+                panel.row(
+                    group, R.drawable.oic_lock, "Add your OpenSubtitles API key",
+                    "opensubtitles.com issues one for free", onClick = {
+                        panel.dismiss()
+                        showApiKeySheet(null)
+                    }
+                )
+            }
+            if (failure?.retryable != false) {
+                panel.row(
+                    group, R.drawable.oic_refresh, "Try again",
+                    "The same search, once more", onClick = {
+                        panel.dismiss()
+                        showSubtitleSearchSheet()
+                    }
+                )
+            }
+            // Always available: the film can still be written from its own sound, or
+            // a file picked by hand. A failed search is not a dead end.
+            panel.row(
+                group, R.drawable.oic_folder, "Pick a subtitle file instead",
+                "A .srt on this phone", onClick = {
+                    panel.dismiss()
+                    pickSubtitleFile()
+                }
+            )
+        }
+    }
+
+    /**
+     * Fetches one hit, saves it, and switches the picture to it.
+     *
+     * The file goes where every other subtitle for this clip goes — beside it when
+     * that folder is writable, otherwise into VIP's own downloaded-subtitles folder —
+     * and the outcome says which. A download that produced a file is reported by its
+     * cue count, read back from the file, not by the fact that the request finished.
+     */
+    private fun downloadSubtitle(hit: OeaSubtitleSearch.Hit) {
+        val entry = current() ?: return
+        val clip = localClipAt(index)
+        val folder = clip?.parentFile?.takeIf { it.isDirectory && it.canWrite() }
+            ?: File(OeaCaptionQueue.folder(this), "internet")
+        val name = clip?.let { file ->
+            // Beside the film, named so every player matches it: Film (2024).fr.srt.
+            OeaCaptionQueue.publicName(file.name, hit.language)
+        } ?: OeaCaptionQueue.publicName(entry.title.ifBlank { hit.fileName }, hit.language)
+        val file = File(folder, name)
+        val progress = OeaVipSheet.build(this, OeaTheme.resolve(this), "Downloading", hit.summary())
+        progress.status("Saving ${file.name}…")
+        progress.show()
+        OeaSubtitleWeb.downloadLater(this, hit, file) { outcome ->
+            progress.dismiss()
+            outcome.onSuccess { cues ->
+                // Re-read from the disk, so what is shown is what the file holds.
+                val track = OeaSubtitles.loadFile(file)
+                if (track == null || track.isEmpty) {
+                    toast("The file was saved but VIP cannot read it as subtitles")
+                    return@onSuccess
+                }
+                applySubtitles(track)
+                OeaVipStore.rememberSubtitle(this, entry.uri, Uri.fromFile(file))
+                OeaVipStore.setSubtitlesOn(this, true)
+                val where = if (file.parentFile == clip?.parentFile) "beside the film" else "in VIP's subtitles folder"
+                toast("${track.count} cues in ${track.language?.english ?: hit.language}$where — ${file.name}")
+            }
+            outcome.onFailure { error ->
+                val failure = error as? OeaSubtitleWeb.Failure
+                sheet("The download did not work", hit.fileName) { panel ->
+                    panel.note(failure?.message ?: (error.message ?: "The download failed and did not say why."))
+                    panel.buttons(
+                        "Try again" to { panel.dismiss(); downloadSubtitle(hit) },
+                        if (failure?.needsKey == true) {
+                            "Add API key" to { panel.dismiss(); showApiKeySheet(null) }
+                        } else {
+                            "Close" to { }
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Where the OpenSubtitles key is entered.
+     *
+     * The key is the user's own, and the note says so plainly: an app that shipped
+     * one would be spending somebody else's quota and would be banned the moment it
+     * became popular.
+     */
+    private fun showApiKeySheet(after: String?) {
+        sheet("OpenSubtitles API key", "Free from opensubtitles.com — one key per person") { panel ->
+            panel.note(
+                "VIP searches OpenSubtitles for the film's title and downloads the file you pick. The key is stored on this " +
+                    "phone and sent only to OpenSubtitles. Sign in there, open API, and copy the key it shows you."
+            )
+            val field = panel.input(panel.panel, "Paste the API key", OeaSubtitleWeb.apiKey(this))
+            val status = panel.status("")
+            status.maxLines = 6
+            panel.buttons(
+                "Save" to {
+                    val key = field.text.toString().trim()
+                    if (key.isEmpty()) {
+                        // Said in the sheet rather than closing it: a key that saved
+                        // nothing must not look like one that did.
+                        status.text = "An empty key cannot search anything. Paste the key OpenSubtitles gave you."
+                    } else {
+                        OeaSubtitleWeb.setApiKey(this, key)
+                        panel.dismiss()
+                        toast("Key saved")
+                        if (after != null) showSubtitleSearchSheet()
+                    }
+                },
+                "Remove" to {
+                    OeaSubtitleWeb.setApiKey(this, "")
+                    status.text = "Key removed. Searching the internet is off; everything else in VIP still works."
+                },
+                "Cancel" to { }
+            )
+        }
+    }
 
     /** What the recognizer is told to listen for. */
     private fun showCaptionLanguageSheet() {

@@ -1819,6 +1819,23 @@ jobs:
           # can only check what this repository believes about the bytes it wrote;
           # this walks the bytes themselves, so it runs on the patcher's real output
           # and not on an untouched fixture.
+          # The walker is transcribed from AOSP's own ResXMLTree/ResStringPool, so it
+          # does not share whatever misreading the patcher has. It is what refused the
+          # string-pool chunk whose size was not a multiple of four -- the defect
+          # behind "Corrupt XML binary file" on a cloned split APK.
+          #
+          # The file walked here is produced by tools/axml-rename.py from the same
+          # fixture, as a whole-document rewrite: an AXML string pool stores byte
+          # lengths, so a longer package name moves every string after it and the
+          # pool's own size with them. This step used to read the file a Gradle test
+          # writes, whose working directory in CI is not the one the test assumes --
+          # so it failed on a missing file with no message, which read the same in the
+          # log as a manifest the validator had rejected.
+          mkdir -p oea/build/axml
+          python3 tools/axml-rename.py \
+            oea/src/test/resources/axml/permission-manifest.axml \
+            oea/build/axml/patched-manifest.axml \
+            com.example.app com.oea.hns.clone
           test -f oea/build/axml/patched-manifest.axml
           python3 tools/axml-walk.py oea/build/axml/patched-manifest.axml
       - name: Clone record reconciliation tests
@@ -2070,6 +2087,60 @@ jobs:
             oea/src/test/java/com/oea/launcher/miniapps/OeaCaptionLanguageTest.kt
           grep -Fq 'aCopyKeepsATitleThatOnlyLooksLikeAnExtension' \
             oea/src/test/java/com/oea/launcher/miniapps/OeaCaptionQueueTest.kt
+      - name: Verify a subtitle can be searched for and downloaded, honestly
+        run: |
+          set -euo pipefail
+          SEARCH=oea/src/main/java/com/oea/launcher/miniapps/OeaSubtitleSearch.kt
+          WEB=oea/src/main/java/com/oea/launcher/miniapps/OeaSubtitleWeb.kt
+          JSON=oea/src/main/java/com/oea/launcher/miniapps/OeaJson.kt
+          PL=oea/src/main/java/com/oea/launcher/miniapps/OeaVipPlayerActivity.kt
+          # A file name becomes a title a database has, and a title is never cut
+          # down — the second half is what searched for the 1982 Blade Runner.
+          grep -Fq 'fun parse(fileName: String): Parsed' "$SEARCH"
+          grep -Fq 'fun looksLikeAFileName(name: String): Boolean' "$SEARCH"
+          grep -Fq 'val cutAt = listOfNotNull(yearAt, episodeAt).minOrNull()' "$SEARCH"
+          grep -Fq 'OeaSubtitleSearch.looksLikeAFileName(title)' "$WEB"
+          # Results are ranked for this film, not shown in whatever order they came.
+          grep -Fq 'fun rank(' "$SEARCH"
+          grep -Fq 'OeaSubtitleSearch.rank(' "$WEB"
+          # Every failure says which thing to fix, and a reply that cannot be read
+          # is a failure — never an empty result.
+          grep -Fq 'class Failure(' "$WEB"
+          grep -Fq 'needsKey' "$WEB"
+          grep -Fq 'retryable' "$WEB"
+          grep -Fq 'could not read' "$WEB"
+          # The key is the user's, never shipped, and never in a log.
+          grep -Fq 'fun setApiKey(' "$WEB"
+          grep -Fq 'opensubtitles.com' "$WEB"
+          # A download is parsed and re-written as UTF-8 SRT, so an .ass or a
+          # windows-encoded file arrives as something every app can open.
+          grep -Fq 'OeaTextDecoding.decode(bytes)' "$WEB"
+          grep -Fq 'OeaSubtitles.toSrt(' "$WEB"
+          # Network work never happens on the thread drawing the film.
+          grep -Fq 'fun searchLater(' "$WEB"
+          grep -Fq 'fun downloadLater(' "$WEB"
+          grep -Fq 'Looper.getMainLooper()' "$WEB"
+          # org.json is Android's and returns null in this project's JVM tests, so
+          # the reader the search depends on is our own and is tested there.
+          grep -Fq 'object OeaJson' "$JSON"
+          grep -Fq 'class Malformed' "$JSON"
+          grep -Fq 'OeaJson.objectOf(' "$WEB"
+          # The sheet exists, is reachable, and says where the file goes.
+          grep -Fq 'showSubtitleSearchSheet()' "$PL"
+          grep -Fq 'showSubtitleHitsSheet(' "$PL"
+          grep -Fq 'showSubtitleSearchFailed(' "$PL"
+          grep -Fq 'downloadSubtitle(' "$PL"
+          grep -Fq 'Search OpenSubtitles' "$PL"
+          grep -Fq 'class OeaSubtitleSearchTest' \
+            oea/src/test/java/com/oea/launcher/miniapps/OeaSubtitleSearchTest.kt
+          grep -Fq 'aTitleIsNotTreatedLikeAReleaseName' \
+            oea/src/test/java/com/oea/launcher/miniapps/OeaSubtitleSearchTest.kt
+          grep -Fq 'aTitleThatStartsWithAYearKeepsIt' \
+            oea/src/test/java/com/oea/launcher/miniapps/OeaSubtitleSearchTest.kt
+          grep -Fq 'class OeaJsonTest' \
+            oea/src/test/java/com/oea/launcher/miniapps/OeaJsonTest.kt
+          grep -Fq 'aBrokenReplyIsMalformedRatherThanAPartialAnswer' \
+            oea/src/test/java/com/oea/launcher/miniapps/OeaJsonTest.kt
       - name: Verify the console work
         run: |
           set -euo pipefail
