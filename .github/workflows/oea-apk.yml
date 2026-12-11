@@ -1806,10 +1806,11 @@ jobs:
           grep -Fq 'if (handleResult(intent)) return@guard' "$CIA"
           ! grep -Fq 'finish = ' "$CIA"
           ! grep -Fq 'Toast.LENGTH_LONG' "$CIA"
-          # H&S keeps one set of clones in two areas, and the Pocket is the reason
-          # auto-cloning stays out of the user's way: a clone that multitasking made
-          # by floating or splitting is filed there, not in the shelf the user
-          # curates by hand. Moving between the two is a filing change only.
+          # H&S keeps one set of clones in two areas — and since Pocket got its own
+          # tab, the separation is structural: the Clones shelf filters to
+          # Section.GENERAL (the original app never sits in the clone list), while
+          # auto-cloning files what multitasking made into Pocket, its own tab.
+          # Moving between the two is a filing change only.
           HNS=oea/src/main/java/com/oea/launcher/hns/OeaHnsApp.kt
           HST=oea/src/main/java/com/oea/launcher/hns/OeaHnsStore.kt
           SPL=oea/src/main/java/com/oea/launcher/split/OeaSplitLauncher.kt
@@ -1821,7 +1822,13 @@ jobs:
           grep -Fq 'if (inPocket) "Move to Clones" else "Move to Pocket"' "$HNS"
           grep -Fq 'OeaHnsStore.moveToSection(host, clone.id, target)' "$HNS"
           grep -Fq 'R.drawable.oic_drive_file_move' "$HNS"
-          grep -Fq '"Pocket (${pocket.size}) · made by multitasking"' "$HNS"
+          # Pocket is its own nav destination with its own renderer...
+          grep -Fq 'NavItem("pocket", "Pocket"' "$HNS"
+          grep -Fq '"pocket" -> {' "$HNS"
+          grep -Fq 'renderPocketTab(host, kit, body, ::toast, renderActive)' "$HNS"
+          grep -Fq '"Pocket (${pocket.size})"' "$HNS"
+          # ...and the Clones shelf lists Section.GENERAL only.
+          grep -Fq '.filter { it.section == OeaHnsStore.Section.GENERAL }' "$HNS"
           grep -Fq 'section = OeaHnsStore.Section.POCKET' "$SPL"
       - name: Clone manifest binary-XML tests
         run: |
