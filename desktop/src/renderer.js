@@ -12,17 +12,39 @@ const ICONS = {
   terminal: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/></svg>',
   monitor: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg>',
   arrow: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>',
+  film: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 5v14M17 5v14M3 9h4M17 9h4M3 15h4M17 15h4"/></svg>',
+  subtitles: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M6 14h5M13 14h5M6 17h3"/></svg>',
+  play: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 5 11 7-11 7z"/></svg>',
+  close: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>',
   warning: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 10 18H2z"/><path d="M12 9v5M12 18h.01"/></svg>',
   empty: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v4M12 17v4M3 12h4M17 12h4"/><path d="m5.6 5.6 2.8 2.8m7.2 7.2 2.8 2.8m0-12.8-2.8 2.8m-7.2 7.2-2.8 2.8"/><circle cx="12" cy="12" r="4"/></svg>',
 };
 
-const QUICK_TOOLS = [
-  { id: 'calculator', name: 'Calculator', detail: 'Quick calculations', icon: 'calculator', tone: 'teal' },
-  { id: 'explorer', name: 'File Explorer', detail: 'Browse your files', icon: 'folder', tone: 'blue' },
-  { id: 'settings', name: 'Settings', detail: 'Windows settings', icon: 'settings', tone: 'violet' },
-  { id: 'terminal', name: 'Terminal', detail: 'Command line', icon: 'terminal', tone: 'amber' },
-  { id: 'taskManager', name: 'Task Manager', detail: 'System activity', icon: 'monitor', tone: 'blue' },
+// The same five tools on every platform, called what the platform calls them.
+// Naming them all "Windows tools" was the thing that made the Mac build feel like
+// a Windows build wearing a different wallpaper.
+const QUICK_TOOL_DEFS = [
+  { id: 'calculator', icon: 'calculator', tone: 'teal', names: { win32: ['Calculator', 'The built-in calculator'], darwin: ['Calculator', 'The built-in calculator'], linux: ['Calculator', 'GNOME Calculator or KCalc'] } },
+  { id: 'explorer', icon: 'folder', tone: 'violet', names: { win32: ['File Explorer', 'Folders and drives'], darwin: ['Finder', 'Folders and drives'], linux: ['Files', 'Your home folder'] } },
+  { id: 'settings', icon: 'settings', tone: 'amber', names: { win32: ['Settings', 'System settings'], darwin: ['System Settings', 'Mac preferences'], linux: ['System Settings', 'The system control panel'] } },
+  { id: 'terminal', icon: 'terminal', tone: 'blue', names: { win32: ['Terminal', 'A command prompt'], darwin: ['Terminal', 'A shell window'], linux: ['Terminal', 'A shell window'] } },
+  { id: 'taskManager', icon: 'monitor', tone: 'rose', names: { win32: ['Task Manager', 'Running processes'], darwin: ['Activity Monitor', 'Running processes'], linux: ['System Monitor', 'Running processes'] } },
 ];
+
+const PLATFORM_KEYS = { Windows: 'win32', macOS: 'darwin', Linux: 'linux', Preview: 'win32' };
+
+function platformKey() {
+  return PLATFORM_KEYS[state.host.os] || 'win32';
+}
+
+function quickTools() {
+  const key = platformKey();
+  return QUICK_TOOL_DEFS.map((tool) => {
+    const [name, detail] = tool.names[key] || tool.names.win32;
+    return { id: tool.id, name, detail, icon: tool.icon, tone: tool.tone };
+  });
+}
+
 
 const PREVIEW_APPS = [
   { id: 'preview:code', name: 'Visual Studio Code', category: 'Work', source: 'Start menu', searchKey: 'Microsoft.Code', kind: 'shortcut' },
@@ -44,6 +66,7 @@ const PAGE_DETAILS = {
   apps: ['OEA / LIBRARY', 'All apps', 'Search and launch the apps installed on this computer.'],
   favorites: ['OEA / PINNED', 'Favorites', 'Your most-used apps, always close at hand.'],
   recent: ['OEA / ACTIVITY', 'Recent apps', 'Pick up where you left off.'],
+  vip: ['OEA / FILMS', 'Films and subtitles', 'Open a film with the subtitle that belongs to it.'],
   settings: ['OEA / PREFERENCES', 'Preferences', 'Make your desktop workspace feel like yours.'],
 };
 
@@ -55,6 +78,7 @@ const dom = {
   eyebrow: document.getElementById('page-eyebrow'),
   search: document.getElementById('app-search'),
   refresh: document.getElementById('refresh-apps'),
+  toolbarAction: document.getElementById('toolbar-action'),
   appCount: document.getElementById('nav-app-count'),
   favoriteCount: document.getElementById('nav-favorite-count'),
   connectionTitle: document.getElementById('connection-title'),
@@ -74,8 +98,13 @@ const state = {
   query: '',
   category: 'All',
   apps: [],
-  host: { os: 'Preview', computer: 'This PC', nativeCatalog: false, appCount: 0, warning: '' },
+  host: { os: 'Preview', computer: 'This PC', nativeCatalog: false, appCount: 0, warning: '', words: null },
   preferences: { version: 1, favorites: [], recent: [], accent: 'teal' },
+  // The film page's own state: the folder the user chose and what was found in it.
+  filmFolder: '',
+  films: [],
+  filmNote: '',
+  filmBusy: false,
   busy: false,
   toastTimer: null,
 };
@@ -102,7 +131,7 @@ const previewApi = {
   async getBootstrap() {
     return {
       version: 'Preview',
-      host: { os: 'Windows preview', computer: 'This PC', nativeCatalog: false, appCount: PREVIEW_APPS.length, warning: '' },
+      host: { os: 'Preview', computer: 'This PC', nativeCatalog: false, appCount: PREVIEW_APPS.length, warning: '' },
       apps: PREVIEW_APPS,
       preferences: previewState(),
     };
@@ -110,11 +139,11 @@ const previewApi = {
   async refreshApps() {
     return {
       apps: PREVIEW_APPS,
-      host: { os: 'Windows preview', computer: 'This PC', nativeCatalog: false, appCount: PREVIEW_APPS.length, warning: '' },
+      host: { os: 'Preview', computer: 'This PC', nativeCatalog: false, appCount: PREVIEW_APPS.length, warning: '' },
     };
   },
   async getIcon() { return ''; },
-  async launchApp() { return { ok: false, error: 'This browser preview cannot launch Windows apps. Use the packaged OEA Desktop executable.' }; },
+  async launchApp() { return { ok: false, error: 'This browser preview cannot launch apps on your computer. Use the packaged OEA Desktop app.' }; },
   async toggleFavorite(id) {
     const prefs = previewState();
     const favorites = new Set(prefs.favorites);
@@ -126,7 +155,10 @@ const previewApi = {
     if (['teal', 'blue', 'violet', 'amber'].includes(accent)) prefs.accent = accent;
     return savePreviewState(prefs);
   },
-  async launchQuickTool() { return { ok: false, error: 'Desktop tools launch from the Windows build, not the browser preview.' }; },
+  async launchQuickTool() { return { ok: false, error: 'Desktop tools launch from the packaged OEA Desktop app, not the browser preview.' }; },
+  async chooseFolder() { return { ok: false, canceled: true }; },
+  async findSubtitles() { return { ok: true, subtitles: [], films: [] }; },
+  async playWithSubtitle() { return { ok: false, error: 'Playing a film with its subtitle works in the packaged OEA Desktop app.' }; },
   async windowAction() { return false; },
 };
 
@@ -351,9 +383,9 @@ function renderHome() {
   mainColumn.append(hero);
 
   const quick = element('section', 'section-card');
-  quick.append(sectionHeading('Quick tools', 'Everyday Windows tools, one click away.'));
+  quick.append(sectionHeading('Quick tools', `Everyday ${(state.host.words && state.host.words.toolsLabel) || 'desktop'} tools, one click away.`));
   const toolGrid = element('div', 'quick-tool-grid');
-  for (const tool of QUICK_TOOLS.slice(0, 3)) toolGrid.append(createQuickTool(tool));
+  for (const tool of quickTools().slice(0, 3)) toolGrid.append(createQuickTool(tool));
   quick.append(toolGrid);
   mainColumn.append(quick);
 
@@ -442,7 +474,7 @@ function renderAppLibrary() {
   label.append(createAppsGrid(
     apps,
     'No matching apps',
-    state.apps.length ? 'Try another search or choose a different category.' : 'Add shortcuts to your Windows Start Menu, then refresh the catalog.',
+    state.apps.length ? 'Try another search or choose a different category.' : ((state.host.words && state.host.words.catalogEmpty) || 'Add apps or launchers to this computer, then refresh the catalog.'),
     state.apps.length ? { label: 'Clear search', action: () => { state.query = ''; dom.search.value = ''; render(); } } : { label: 'Refresh apps', action: refreshApps }
   ));
   wrapper.append(label);
@@ -479,7 +511,143 @@ function renderRecent() {
   dom.content.append(wrapper);
 }
 
+/**
+ * Films and the subtitles that belong to them.
+ *
+ * This is the desktop half of VIP's subtitle work: OEA does not ship a video
+ * decoder, so it does what a desktop launcher should — finds the film, finds the
+ * subtitle beside it, and hands both to a player that can draw them. A player is
+ * asked with the subtitle given explicitly, because a sidecar a player fails to
+ * pick up looks exactly like a subtitle that does not work.
+ */
+function renderFilms() {
+  const wrapper = element('div', 'films-page');
+
+  const explainer = element('section', 'section-card setting-card');
+  explainer.append(element('h2', '', 'Films on this computer'));
+  explainer.append(element('p', '', 'Choose a folder of films. OEA reads the subtitles beside them — .srt, .vtt, .ass and .ssa, including a Subs, Subtitles or Captions folder next to the film — and opens the pair in a player that can draw them. VIP writes subtitles on the phone; on the desktop OEA finds the ones you have and shows them.'));
+  const folderLine = element('div', 'host-row settings-host-row');
+  const folderIcon = element('div', 'host-icon');
+  folderIcon.innerHTML = iconMarkup('folder');
+  const folderCopy = element('div', 'host-copy');
+  folderCopy.append(element('span', 'host-name', state.filmFolder || 'No folder chosen'));
+  folderCopy.append(element('span', 'host-caption', state.filmFolder ? `${state.films.length} film${state.films.length === 1 ? '' : 's'} found` : 'Pick the folder your films are in'));
+  folderLine.append(folderIcon, folderCopy);
+  explainer.append(folderLine);
+  if (state.filmNote) explainer.append(element('div', 'host-footnote settings-footnote', state.filmNote));
+  wrapper.append(explainer);
+
+  if (!state.films.length) {
+    const empty = element('div', 'empty-state');
+    empty.append(element('h3', '', state.filmBusy ? 'Reading the folder…' : 'No films here yet'));
+    empty.append(element('p', '', state.filmBusy
+      ? 'OEA is looking for films and the subtitles that belong to them.'
+      : 'Choose a folder of films and OEA lists each one with its subtitles, ready to open.'));
+    wrapper.append(empty);
+    dom.content.append(wrapper);
+    return;
+  }
+
+  for (const entry of state.films) {
+    const card = element('section', 'section-card film-card');
+    const name = (entry.film.path || '').split(/[\\/]/u).pop();
+    card.append(sectionHeading(name, entry.subtitles.length
+      ? `${entry.subtitles.length} subtitle${entry.subtitles.length === 1 ? '' : 's'} beside it`
+      : 'No subtitle beside this film'));
+
+    if (entry.subtitles.length) {
+      const list = element('div', 'subtitle-list');
+      for (const subtitle of entry.subtitles) {
+        const language = OeaSubtitles.languageOf(subtitle.path);
+        const row = element('button', 'subtitle-row');
+        row.type = 'button';
+        const badge = element('span', 'subtitle-badge', (language || 'CC').toLocaleUpperCase());
+        const copy = element('span', 'subtitle-copy');
+        copy.append(element('span', 'subtitle-name', (subtitle.path || '').split(/[\\/]/u).pop()));
+        copy.append(element('span', 'subtitle-language', language ? `Heard to be read as ${language.toLocaleUpperCase()}` : 'Language not named in the file name'));
+        const action = element('span', 'subtitle-action');
+        action.innerHTML = iconMarkup('play');
+        row.append(badge, copy, action);
+        row.addEventListener('click', () => playFilm(entry.film.path, subtitle.path));
+        list.append(row);
+      }
+      card.append(list);
+    } else {
+      card.append(element('p', 'film-empty', 'Add a subtitle with the film’s name and a language — Movie.fr.srt — then read the folder again. A file the player cannot match is a file the picture never shows.'));
+    }
+    wrapper.append(card);
+  }
+
+  dom.content.append(wrapper);
+}
+
+async function playFilm(video, subtitle) {
+  if (state.filmBusy) return;
+  state.filmBusy = true;
+  try {
+    const result = await api.playWithSubtitle({ video, subtitle });
+    if (result && result.ok) {
+      showToast('Opening the film with its subtitle');
+    } else {
+      showToast((result && result.error) || 'The film could not be opened');
+    }
+  } catch (error) {
+    showToast(`Could not open the film: ${error.message}`);
+  } finally {
+    state.filmBusy = false;
+  }
+}
+
+async function chooseFilmFolder() {
+  if (state.filmBusy) return;
+  if (!window.oea || typeof api.findSubtitles !== 'function') {
+    showToast('Reading a folder works in the packaged OEA Desktop app.');
+    return;
+  }
+  let folder = '';
+  try {
+    // The desktop's own folder dialog, which is the part of a file browser nobody
+    // needs to learn.
+    const chosen = await api.chooseFolder();
+    if (!chosen || !chosen.ok) return;
+    folder = String(chosen.folder || '').trim();
+  } catch (error) {
+    showToast(`The folder could not be chosen: ${error.message}`);
+    return;
+  }
+  if (!folder) return;
+  state.filmFolder = folder;
+  state.filmBusy = true;
+  state.filmNote = '';
+  render();
+  try {
+    const result = await api.findSubtitles(folder);
+    if (!result.ok) {
+      state.films = [];
+      state.filmNote = result.error || 'That folder could not be read.';
+    } else {
+      const films = (result.films || []).map((path) => ({ path }));
+      const subtitles = (result.subtitles || []).map((path) => ({ path }));
+      const paired = OeaSubtitles.pair(films, subtitles);
+      state.films = paired.films;
+      const unattached = paired.unattached.length;
+      state.filmNote = films.length
+        ? `${subtitles.length} subtitle files found${unattached ? `, ${unattached} matching no film in this folder` : ''}.`
+        : 'No films were found in that folder.';
+    }
+  } catch (error) {
+    state.films = [];
+    state.filmNote = `That folder could not be read: ${error.message}`;
+  } finally {
+    state.filmBusy = false;
+    render();
+  }
+}
+
 function renderSettings() {
+  // Every sentence about the host is built from the host's own words, so a Mac
+  // never reads about a Start Menu.
+  const words = state.host.words || { platform: 'desktop', sourceOfApps: 'the apps this computer can open' };
   const wrapper = element('div', 'settings-grid');
   const theme = element('section', 'section-card setting-card');
   theme.append(element('h2', '', 'Accent color'));
@@ -503,7 +671,7 @@ function renderSettings() {
 
   const host = element('section', 'section-card setting-card');
   host.append(element('h2', '', 'This computer'));
-  host.append(element('p', '', 'OEA reads Windows Start Menu shortcuts and registered Store apps. Launching an app uses the normal Windows shell; OEA does not replace your taskbar or change the default desktop.'));
+  host.append(element('p', '', `OEA reads ${words.sourceOfApps}. Launching an app uses the normal ${words.platform} shell; OEA does not replace your taskbar or change the default desktop.`));
   const hostLine = element('div', 'host-row settings-host-row');
   const hostIcon = element('div', 'host-icon'); hostIcon.innerHTML = iconMarkup('monitor');
   const hostCopy = element('div', 'host-copy');
@@ -523,7 +691,7 @@ function renderSettings() {
 
   const privacy = element('section', 'section-card setting-card');
   privacy.append(element('h2', '', 'Privacy and storage'));
-  privacy.append(element('p', '', 'Pinned apps and recent launches are saved to your Windows user profile. OEA does not upload your app list or use an account.'));
+  privacy.append(element('p', '', 'Pinned apps and recent launches are saved to this computer’s user profile. OEA does not upload your app list and does not use an account.'));
   const privacyLine = element('div', 'host-footnote settings-footnote', 'App launch commands are restricted to shortcuts and app IDs discovered on this computer.');
   privacy.append(privacyLine);
 
@@ -543,7 +711,15 @@ function render() {
   else if (state.page === 'apps') renderAppLibrary();
   else if (state.page === 'favorites') renderFavorites();
   else if (state.page === 'recent') renderRecent();
+  else if (state.page === 'vip') renderFilms();
   else if (state.page === 'settings') renderSettings();
+
+  if (state.page === 'vip') {
+    dom.toolbarAction.textContent = state.filmFolder ? 'Change folder' : 'Choose folder';
+    dom.toolbarAction.hidden = false;
+  } else {
+    dom.toolbarAction.hidden = true;
+  }
 
   if (state.query && state.page !== 'apps') {
     state.page = 'apps';
@@ -558,7 +734,9 @@ function updateCounts() {
   dom.appCount.textContent = String(state.apps.length);
   dom.favoriteCount.textContent = String(state.preferences.favorites.length);
   dom.connectionTitle.textContent = state.host.computer || 'This PC';
-  dom.connectionCaption.textContent = state.host.nativeCatalog ? 'Windows apps ready' : 'Desktop workspace';
+  dom.connectionCaption.textContent = state.host.nativeCatalog
+    ? ((state.host.words && state.host.words.catalogReady) || 'Apps ready')
+    : 'Desktop workspace';
   dom.version.textContent = state.host.os === 'Preview' ? 'Preview' : `v${state.version || '0.1.0'}`;
 }
 
@@ -607,8 +785,10 @@ document.querySelectorAll('[data-page]').forEach((button) => {
 document.querySelectorAll('[data-window]').forEach((button) => {
   button.addEventListener('click', () => api.windowAction(button.dataset.window));
 });
+dom.toolbarAction.addEventListener('click', chooseFilmFolder);
+
 document.querySelectorAll('[data-quick-tool]').forEach((button) => {
-  const tool = QUICK_TOOLS.find((item) => item.id === button.dataset.quickTool);
+  const tool = quickTools().find((item) => item.id === button.dataset.quickTool);
   if (tool) button.addEventListener('click', async () => {
     const result = await api.launchQuickTool(tool.id);
     if (result.ok) showToast(`Opening ${tool.name}…`);
