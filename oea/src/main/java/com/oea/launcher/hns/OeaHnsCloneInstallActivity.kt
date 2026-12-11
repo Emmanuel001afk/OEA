@@ -48,6 +48,15 @@ class OeaHnsCloneInstallActivity : Activity() {
 
     private lateinit var status: TextView
     private lateinit var detail: TextView
+    /**
+     * The same two views under names nothing can shadow.
+     *
+     * [onActivityResult] declares a local `status: Int` for the parcelable's status
+     * code, which is the one name in this class guaranteed to collide. New code uses
+     * these so a reference to the view can never resolve to the int.
+     */
+    private val statusView: TextView get() = status
+    private val detailView: TextView get() = detail
     private lateinit var progress: ProgressBar
     private lateinit var actions: LinearLayout
     private lateinit var kit: OeaKit
@@ -336,15 +345,18 @@ class OeaHnsCloneInstallActivity : Activity() {
                 // …signatures do not match…" with only Try again is a dead end that
                 // repeats the same refusal for as long as they are willing to press it.
                 if (stale != null) {
-                    detail.text = detail.text.toString() +
+                    // No local named `status`/`detail` here: `status` is the Int from
+                    // the parcelable extra, and shadowing the views made a later
+                    // reference to them resolve to the wrong thing.
+                    detailView.text = detailView.text.toString() +
                         "\n\nThe copy on the phone is signed with a key OEA no longer has - " +
                         "it was made before OEA was reinstalled or its data was cleared. " +
                         "Removing it is safe: it is an OEA clone, not one of your apps."
                     actions.visibility = View.VISIBLE
                     actionButton("Remove the old copy and install", 1) {
                         actions.visibility = View.GONE
-                        status.text = "Removing the old copy of ${record?.displayLabel ?: "the clone"}…"
-                        detail.text = "Android is removing it now. This screen continues when " +
+                        statusView.text = "Removing the old copy of ${record?.displayLabel ?: "the clone"}…"
+                        detailView.text = "Android is removing it now. This screen continues when " +
                             "it is gone, and installs the new clone straight away."
                         progress.visibility = View.VISIBLE
                         OeaHnsCloneInstall.uninstall(
