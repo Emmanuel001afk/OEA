@@ -53,6 +53,9 @@
           <button class="nav-item" data-page="recent">
             <span class="nav-icon" data-icon="clock"></span><span>Recent</span>
           </button>
+          <button class="nav-item" data-page="vip">
+            <span class="nav-icon" data-icon="film"></span><span>Films</span>
+          </button>
         </nav>
 
         <div class="sidebar-section-label side-tools-label">DESKTOP TOOLS</div>
@@ -92,6 +95,7 @@
                 <kbd>Ctrl K</kbd>
               </label>
               <button class="icon-button refresh-button" id="refresh-apps" aria-label="Refresh apps" title="Refresh app list"><span data-icon="refresh"></span></button>
+              <button class="text-button" id="toolbar-action" hidden>Choose folder</button>
             </div>
           </div>
 
@@ -103,6 +107,7 @@
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
   </div>
   <script src="shared/search.js"></script>
+  <script src="shared/subtitles.js"></script>
   <script src="renderer.js"></script>
 </body>
 </html>

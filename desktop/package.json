@@ -2,18 +2,23 @@
   "name": "oea-desktop",
   "productName": "OEA Desktop",
   "version": "0.1.0",
-  "description": "A native desktop app launcher inspired by OEA.",
+  "description": "A native desktop app launcher inspired by OEA — Windows, macOS and Linux.",
+  "homepage": "https://github.com/Emmanuel001afk/OEA",
   "author": "OEA Project",
   "private": true,
   "main": "src/main.cjs",
   "scripts": {
     "start": "electron .",
     "test": "node --test",
-    "dist:win": "electron-builder --win nsis portable --x64"
+    "dist:win": "electron-builder --win nsis portable --x64",
+    "dist:linux": "electron-builder --linux AppImage deb --x64",
+    "dist:mac": "electron-builder --mac dmg zip --universal",
+    "dist": "electron-builder --win nsis portable --linux AppImage deb --x64"
   },
   "devDependencies": {
     "electron": "45.5.0",
-    "electron-builder": "26.18.0"
+    "electron-builder": "26.18.0",
+    "jsdom": "^31.2.0"
   },
   "overrides": {
     "minimatch@^10.2.5": "^11.0.1",
@@ -34,8 +39,18 @@
     "win": {
       "icon": "resources/oea.ico",
       "target": [
-        { "target": "nsis", "arch": ["x64"] },
-        { "target": "portable", "arch": ["x64"] }
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
       ],
       "artifactName": "OEA-Desktop-${arch}-${version}.${ext}"
     },
@@ -49,6 +64,68 @@
     },
     "portable": {
       "artifactName": "OEA-Desktop-Portable-${arch}-${version}.${ext}"
+    },
+    "linux": {
+      "icon": "resources/oea-512.png",
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "deb",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "category": "Utility",
+      "synopsis": "Find and launch what is on this computer.",
+      "artifactName": "OEA-Desktop-${version}-${arch}.${ext}",
+      "desktop": {
+        "entry": {
+          "Name": "OEA Desktop",
+          "Comment": "Find and launch what is on this computer",
+          "Categories": "Utility;"
+        }
+      },
+      "maintainer": "OEA Project <oea@users.noreply.github.com>",
+      "vendor": "OEA Project"
+    },
+    "mac": {
+      "icon": "resources/icon.png",
+      "category": "public.app-category.utilities",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "universal"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "universal"
+          ]
+        }
+      ],
+      "artifactName": "OEA-Desktop-${version}-${arch}.${ext}",
+      "hardenedRuntime": false
+    },
+    "deb": {
+      "depends": [
+        "libgtk-3-0",
+        "libnotify4",
+        "libnss3",
+        "libxss1",
+        "libxtst6",
+        "xdg-utils",
+        "libatspi2.0-0",
+        "libuuid1",
+        "libsecret-1-0"
+      ]
     }
   }
 }

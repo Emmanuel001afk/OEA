@@ -288,3 +288,18 @@ h1 { margin: 0; font-size: clamp(25px, 2.5vw, 34px); font-weight: 660; letter-sp
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: .01ms !important; animation-duration: .01ms !important; scroll-behavior: auto !important; }
 }
+
+/* ------------------------------------------------------------------ films page */
+.films-page { display: grid; gap: 12px; }
+.film-card { display: grid; gap: 10px; }
+.film-card .section-heading { margin-bottom: 0; }
+.film-empty { margin: 0; color: #748990; font-size: 10px; line-height: 1.65; }
+.subtitle-list { display: grid; gap: 6px; }
+.subtitle-row { display: flex; align-items: center; gap: 11px; width: 100%; padding: 9px 11px; text-align: left; color: #dce8ea; background: rgba(255,255,255,.026); border: 1px solid rgba(200,235,238,.07); border-radius: 11px; cursor: pointer; }
+.subtitle-row:hover, .subtitle-row:focus-visible { background: rgba(84,214,196,.09); border-color: rgba(84,214,196,.3); outline: none; }
+.subtitle-badge { display: grid; place-items: center; min-width: 32px; height: 26px; padding: 0 7px; font-size: 9px; font-weight: 700; letter-spacing: .06em; color: #9fe9dc; background: rgba(84,214,196,.12); border-radius: 7px; }
+.subtitle-copy { display: grid; gap: 2px; min-width: 0; flex: 1; }
+.subtitle-name { font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.subtitle-language { color: #748990; font-size: 9px; }
+.subtitle-action { display: grid; place-items: center; width: 26px; height: 26px; color: #9fe9dc; background: rgba(84,214,196,.12); border-radius: 50%; }
+.subtitle-action svg { width: 12px; height: 12px; fill: currentColor; stroke: none; }
