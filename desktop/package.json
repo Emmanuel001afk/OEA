@@ -3,6 +3,7 @@
   "productName": "OEA Desktop",
   "version": "0.1.0",
   "description": "A native desktop app launcher inspired by OEA — Windows, macOS and Linux.",
+  "homepage": "https://github.com/Emmanuel001afk/OEA",
   "author": "OEA Project",
   "private": true,
   "main": "src/main.cjs",
@@ -89,7 +90,9 @@
           "Comment": "Find and launch what is on this computer",
           "Categories": "Utility;"
         }
-      }
+      },
+      "maintainer": "OEA Project <oea@users.noreply.github.com>",
+      "vendor": "OEA Project"
     },
     "mac": {
       "icon": "resources/icon.png",
