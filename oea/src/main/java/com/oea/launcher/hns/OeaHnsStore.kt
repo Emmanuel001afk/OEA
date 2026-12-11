@@ -93,8 +93,17 @@ object OeaHnsStore {
         val createdAt: Long = System.currentTimeMillis(),
         val lastOpenedAt: Long = 0L
     ) {
-        /** True once the clone is really installed on the device. */
-        val installed: Boolean get() = installedPackage.isNotBlank()
+        /**
+         * True once the clone is really on the device — or when there is
+         * nothing to install because the record IS OEA itself.
+         *
+         * OEA's own apps never get an `installedPackage` (reconcile leaves
+         * them untouched: "OEA's own apps need no install"), so reading this
+         * flag literally sent every gate to the clone installer: H&S offered
+         * "Install Notes" for an app already running inside OEA, and Float
+         * on an own-app row opened the install screen instead of the window.
+         */
+        val installed: Boolean get() = ownApp || installedPackage.isNotBlank()
 
         val displayLabel: String
             get() = customLabel.trim().ifEmpty {

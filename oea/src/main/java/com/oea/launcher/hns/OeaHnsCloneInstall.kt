@@ -52,6 +52,11 @@ internal object OeaHnsCloneInstall {
         record: OeaHnsStore.CloneRecord,
         thenFloat: Boolean = false
     ) {
+        // OEA's own apps need no install: there is no clone package to build,
+        // and running the cloner over OEA's own APK would install a copy of
+        // OEA under the clone namespace. The surfaces route own apps around
+        // this already — this is the backstop for any path that does not.
+        if (record.ownApp) return
         val intent = Intent(context.applicationContext, OeaHnsCloneInstallActivity::class.java)
             .putExtra(OeaHnsCloneInstallActivity.EXTRA_CLONE_ID, record.id)
             .putExtra(OeaHnsCloneInstallActivity.EXTRA_THEN_FLOAT, thenFloat)

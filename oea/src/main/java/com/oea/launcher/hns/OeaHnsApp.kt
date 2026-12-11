@@ -912,9 +912,16 @@ object OeaHnsApp {
             kit.row(
                 g,
                 R.drawable.oic_open_in_full,
-                if (clone.installed) "Open the clone" else "Open inside H&S",
-                if (clone.installed) "Launches the installed app in its own task"
-                else "Not installed yet — shows the install button"
+                when {
+                    clone.ownApp -> "Open the app"
+                    clone.installed -> "Open the clone"
+                    else -> "Open inside H&S"
+                },
+                when {
+                    clone.ownApp -> "OEA's own app — opens directly"
+                    clone.installed -> "Launches the installed app in its own task"
+                    else -> "Not installed yet — shows the install button"
+                }
             ) {
                 dialog.dismiss()
                 OeaHnsCloneLauncher.open(host, clone)
