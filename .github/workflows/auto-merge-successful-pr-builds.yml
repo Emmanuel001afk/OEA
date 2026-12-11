@@ -236,7 +236,8 @@ jobs:
           if gh release view oea-latest --repo "$REPOSITORY" >/dev/null 2>&1; then
             gh release upload oea-latest "${ASSETS[@]}" --repo "$REPOSITORY" --clobber
             gh release edit oea-latest --repo "$REPOSITORY" \
-              --notes "Latest OEA Launcher build from main. Version $VERSION." || true
+              --notes "Latest OEA Launcher build from main. Version $VERSION." \
+              || echo "::warning::could not write the version into the oea-latest release notes; the APK itself still reports $VERSION in Settings > Apps"
           else
             gh release create oea-latest "${ASSETS[@]}" --repo "$REPOSITORY" \
               --title "OEA Latest" \
