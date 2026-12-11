@@ -54,7 +54,7 @@ class PocketRuntimeTest {
     fun theAppsOwnCodeAndBundledLibrariesLoadFromTheApp() {
         val appFirst = listOf(
             "com.whatsapp.Main",
-            "com.whatsapp.R$layout",
+            "com.whatsapp.R\$layout", // the JVM inner-class name — literal '$', not a template
             "androidx.core.content.ContextCompat",
             "kotlin.collections.ArrayList",
             "kotlinx.coroutines.Dispatchers",
