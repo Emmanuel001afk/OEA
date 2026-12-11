@@ -70,7 +70,7 @@ object OeaShellDisplayLaunch {
             if (controller.packageOnDisplay(displayId, packageName)) {
                 return OeaLaunchRouteAttempt(label, null, true, "reached the display")
             }
-            Thread.sleep(120)
+            waitQuiet(120)
         }
         return OeaLaunchRouteAttempt(
             label,
@@ -78,5 +78,16 @@ object OeaShellDisplayLaunch {
             false,
             output
         )
+    }
+
+    /**
+     * vitals: background-thread — the launch ladder runs on a worker, so the
+     * placement poll never blocks a caller's thread.
+     */
+    private fun waitQuiet(ms: Long) {
+        try {
+            Thread.sleep(ms)
+        } catch (_: Throwable) {
+        }
     }
 }
