@@ -940,6 +940,11 @@ object OeaHnsApp {
                     ) { choice ->
                         val onHome = choice == 0
                         OeaHnsStore.update(host, clone.copy(showInLauncher = onHome))
+                        // The record is only OEA's memory; the installed clone's
+                        // component state is what the launcher reads.
+                        OeaHnsCloneInstall.applyLauncherVisibility(
+                            host, clone.copy(showInLauncher = onHome)
+                        )
                         onToast(
                             if (onHome) "${clone.displayLabel} now has an icon on OEA Home."
                             else "${clone.displayLabel} is only reachable from H&S."
