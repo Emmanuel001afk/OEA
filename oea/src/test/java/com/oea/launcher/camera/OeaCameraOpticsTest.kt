@@ -433,6 +433,39 @@ class OeaCameraOpticsTest {
         assertNull(OeaCameraOptics.guideLabelPosition(0f, 0f, 0f, 0f, 33f))
     }
 
+    /**
+     * Straight unless the phone is actually turned.
+     *
+     * The camera was locked to a portrait window, so holding the phone level showed
+     * a portrait letterbox of a landscape scene — and no amount of correct maths
+     * underneath could fix a window that refused to rotate. The window now follows
+     * the device, and this is the rule it follows: upright stays upright, and a tilt
+     * past a quarter turn becomes landscape.
+     */
+    @Test fun theWindowFollowsThePhoneOnlyWhenItIsTurned() {
+        // Held upright: upright window. Anything within half a quarter turn of
+        // upright (the natural wobble of a hand) must not flip the screen.
+        assertEquals(0, OeaCameraOptics.quarterTurn(0))
+        assertEquals(0, OeaCameraOptics.quarterTurn(20))
+        assertEquals(0, OeaCameraOptics.quarterTurn(340))
+        assertFalse(OeaCameraOptics.windowShouldBeLandscape(OeaCameraOptics.quarterTurn(0)))
+        // Turned on its side: landscape window, in both directions.
+        assertEquals(1, OeaCameraOptics.quarterTurn(90))
+        assertTrue(OeaCameraOptics.windowShouldBeLandscape(OeaCameraOptics.quarterTurn(90)))
+        assertEquals(3, OeaCameraOptics.quarterTurn(270))
+        assertTrue(OeaCameraOptics.windowShouldBeLandscape(OeaCameraOptics.quarterTurn(270)))
+        // A tilt of 45 degrees is the boundary: past it the window follows.
+        assertEquals(1, OeaCameraOptics.quarterTurn(46))
+        assertEquals(0, OeaCameraOptics.quarterTurn(44))
+        // Upside down is still a landscape-shaped window.
+        assertEquals(2, OeaCameraOptics.quarterTurn(180))
+        assertFalse(OeaCameraOptics.windowShouldBeLandscape(OeaCameraOptics.quarterTurn(180)))
+        // The sensor reports -1 for "unknown" and the listener is told to ignore
+        // it; a negative value must not normalise into "nearly a full turn".
+        assertEquals(0, OeaCameraOptics.quarterTurn(-1))
+        assertEquals(0, OeaCameraOptics.quarterTurn(-90))
+    }
+
     @Test fun aspectHelpersSurviveRubbish() {
         assertTrue(OeaCameraOptics.matchesAspect(1280, 720, 0f))
         assertEquals(1f, OeaCameraOptics.aspectOf(0, 0), 0.0001f)

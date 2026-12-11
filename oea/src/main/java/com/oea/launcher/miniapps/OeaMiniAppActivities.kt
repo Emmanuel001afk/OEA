@@ -36,7 +36,15 @@ class OeaMessagingActivity : OeaMiniAppActivity() { override val appId get() = "
 class OeaNotesActivity : OeaMiniAppActivity() { override val appId get() = "notes" }
 
 /** Camera — viewfinder, flash, timer and capture. */
-class OeaCameraActivity : OeaMiniAppActivity() { override val appId get() = "camera" }
+/**
+ * The camera answers rotation: upright it stays upright, and turned on its side the
+ * window follows. It is a camera; holding it level should not show a portrait
+ * letterbox of a landscape scene.
+ */
+class OeaCameraActivity : OeaMiniAppActivity() {
+    override val appId get() = "camera"
+    override fun followsDeviceRotation(): Boolean = true
+}
 
 /** Console — the central utility: diagnostics, device, security, command system. */
 class OeaConsoleActivity : OeaMiniAppActivity() { override val appId get() = "console" }
