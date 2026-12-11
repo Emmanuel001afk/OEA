@@ -61,6 +61,14 @@ class OeaHnsCloneInstallActivity : Activity() {
     private lateinit var actions: LinearLayout
     private lateinit var kit: OeaKit
 
+    /**
+     * Set once the system's own uninstall dialog has been offered for this clone.
+     *
+     * It stops a loop: if Android reports the removal but the package is somehow
+     * still there, offering the dialog again would ask the same question forever.
+     */
+    private var systemUninstallTried = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         OeaFaultShield.guard("hns.clone-install") {
@@ -79,6 +87,30 @@ class OeaHnsCloneInstallActivity : Activity() {
         super.onNewIntent(intent)
         setIntent(intent)
         OeaFaultShield.guard("hns.clone-install.result") { handleResult(intent) }
+    }
+
+    /**
+     * The answer to Android's own uninstall dialog — the fallback for a stale copy
+     * that `PackageInstaller.uninstall()` could not remove.
+     *
+     * A confirmation means the name is free, so the clone is attempted again from
+     * the top. A cancellation means the user declined, and the honest thing is to
+     * say so rather than retry forever.
+     */
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != OeaHnsCloneInstall.REQUEST_SYSTEM_UNINSTALL) return
+        OeaFaultShield.guard("hns.clone-install.system-uninstall") {
+            if (resultCode == RESULT_OK) {
+                statusView.text = "Old copy removed. Cloning again…"
+                detailView.text = "The name is free now, so the new clone can be installed."
+                start()
+            } else {
+                fail("Android did not remove the old copy of this clone, so the new one " +
+                    "cannot be installed. You can remove it yourself in Settings › Apps, " +
+                    "then clone again.")
+            }
+        }
     }
 
     private fun build() {
@@ -254,6 +286,25 @@ class OeaHnsCloneInstallActivity : Activity() {
                 setIntent(intent)
                 start()
             } else {
+                // The session route failed. That is the expected outcome once OEA is no
+                // longer recorded as the installer, so ask the user through Android's own
+                // dialog before giving up: it is the one route that does not depend on
+                // who installed the old copy. Without it this screen was a dead end —
+                // the old copy blocked the install and nothing removed it.
+                val staleId = intent.getStringExtra(EXTRA_CLONE_ID).orEmpty()
+                val staleRecord = OeaHnsStore.byId(this, staleId)
+                val stillThere = staleRecord?.let {
+                    OeaHnsCloneInstall.clonePackageOnPhone(this, it)
+                }
+                if (stillThere != null && !systemUninstallTried &&
+                    OeaHnsCloneInstall.uninstallThroughSystem(this, stillThere)
+                ) {
+                    systemUninstallTried = true
+                    statusView.text = "Asking Android to remove the old copy…"
+                    detailView.text = "Android will ask you to confirm removing the old copy of " +
+                        "this clone. Confirm it and the new one installs in its place."
+                    return true
+                }
                 fail("Android would not remove the old copy of this clone, so the new one " +
                     "cannot be installed. You can remove it yourself in Settings › Apps, " +
                     "then clone again. " + OeaHnsCloneInstall.describeStatus(
