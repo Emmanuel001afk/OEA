@@ -90,6 +90,16 @@ internal object OeaApkSignature {
         val signerName: String = "",
         /** SHA-256 of the signing certificate, as a fingerprint. */
         val fingerprint: String = "",
+        /**
+         * The signer's certificates as DER bytes, verbatim from the block.
+         *
+         * Empty unless [verified]: a pocket instance hands these back as the
+         * app's own signing certificates, which is only honest for a file that
+         * really is intact and really was signed by the key it names. That
+         * answer is what lets a signature-checking app (WhatsApp) see itself
+         * instead of a re-signing key it has never heard of.
+         */
+        val certs: List<ByteArray> = emptyList(),
         /** How many schemes were found: 2 for this format, 0 when unsigned. */
         val scheme: Int = 0,
         /** The hash a valid signature used, for the sentence shown to the user. */
@@ -244,7 +254,8 @@ internal object OeaApkSignature {
             signerName = subject,
             fingerprint = fingerprint(certificate),
             scheme = 2,
-            algorithm = chosen.name.replace('_', ' ').lowercase()
+            algorithm = chosen.name.replace('_', ' ').lowercase(),
+            certs = signer.certificates
         )
     }
 

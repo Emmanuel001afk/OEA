@@ -1,6 +1,6 @@
 # Pocket Virtual Engine — design
 
-Date: 2026-12-11 · Status: design accepted, build proceeds in the slices below.
+Date: 2026-12-11 · Status: design accepted; **slice 1 (`PocketIdentity`) shipped** — see the table below.
 Decision owner: the user (two-section model: Clones stay real, Pocket goes virtual).
 
 ## Why this exists
@@ -92,7 +92,7 @@ one UID — banking apps stay out), hidden-API breakage on Android upgrades.
 
 | # | Slice | Acceptance |
 |---|-------|------------|
-| 1 | `PocketIdentity`: package/signature/path proxy, per-instance data dirs | unit tests: original certs returned for a sample APK, paths are OEA-owned, no write outside instance dir |
+| 1 | ~~`PocketIdentity`~~ **shipped**: package/signature/path proxy, per-instance data dirs (`pocket/PocketIdentity.kt`, `OeaApkSignature.Result.certs`) | ✅ unit tests: original certs returned for a signed fixture, paths are OEA-owned, no write outside instance dir |
 | 2 | `PocketRuntime`: class loader + resources wrapper | loads a known class from a fixture APK; resources resolve `R.layout` of the source package; unit tests over the pure parts |
 | 3 | Record `engine` field + `Hosted.VIRTUAL` wiring + flag (off by default) | all existing tests green; VIRTUAL records never hit install paths (assert in tests) |
 | 4 | `PocketSession` + float/split mounting + containment barrier | on-device: a fixture app floats, ball-reopens, splits; a forced throw closes one window and logs, launcher survives |
