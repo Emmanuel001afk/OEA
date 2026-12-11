@@ -148,7 +148,7 @@ class OeaHnsHostActivity : Activity() {
                 kit.sheet(record.displayLabel, "H&S Clone") { panel, dialog ->
                     val g = kit.group(panel)
                     val latest = OeaHnsStore.byId(this, record.id) ?: record
-                    if (!latest.installed) {
+                    if (!latest.installed && !latest.virtual) {
                         kit.row(
                             g,
                             R.drawable.oic_check_circle_fill,

@@ -634,6 +634,7 @@ object OeaHnsApp {
             // OEA's own apps are drawable the moment OEA is; there is nothing to
             // install, and saying otherwise sent people to install what was there.
             clone.ownApp -> "OEA app"
+            clone.virtual -> "Pocket app — runs inside OEA"
             clone.installed -> "Real installed app"
             else -> "Not installed yet"
         }
@@ -644,7 +645,7 @@ object OeaHnsApp {
             subtitle = "$modeBadge · $engineLabel",
             onPrimaryTap = { OeaHnsCloneLauncher.open(host, clone) },
             onFloatTap = {
-                if (!clone.installed) {
+                if (!clone.installed && !clone.virtual) {
                     OeaHnsCloneInstall.request(host, clone)
                     onToast("${clone.displayLabel} is being cloned. Android will ask you to confirm.")
                 } else {
@@ -1088,11 +1089,13 @@ object OeaHnsApp {
                 R.drawable.oic_open_in_full,
                 when {
                     clone.ownApp -> "Open the app"
+                    clone.virtual -> "Open the pocket app"
                     clone.installed -> "Open the clone"
                     else -> "Open inside H&S"
                 },
                 when {
                     clone.ownApp -> "OEA's own app — opens directly"
+                    clone.virtual -> "Runs inside OEA — nothing to install"
                     clone.installed -> "Launches the installed app in its own task"
                     else -> "Not installed yet — shows the install button"
                 }
@@ -1207,7 +1210,7 @@ object OeaHnsApp {
                     null
                 }
             }
-            if (!clone.installed) {
+            if (!clone.installed && !clone.virtual) {
                 kit.row(
                     g,
                     R.drawable.oic_check_circle_fill,

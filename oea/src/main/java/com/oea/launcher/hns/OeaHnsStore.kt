@@ -25,7 +25,15 @@ object OeaHnsStore {
     private const val KEY_AUTO_CLONE_ON_MULTITASK = "auto_clone_on_multitask"
     private const val KEY_LOCK_CLONES_TOO = "lock_clones_behind_pin"
     private const val KEY_BADGE_CLONES = "badge_clone_icons"
+    private const val KEY_VIRTUAL_ENGINE = "virtual_engine"
     private const val CLONE_ROOT_DIR = "hns_clones"
+
+    /**
+     * The pocket engine flag's default: **off**. Nothing creates or runs a
+     * virtual record until the user switches it on, so every existing install,
+     * clone and float path keeps behaving exactly as before.
+     */
+    internal const val VIRTUAL_ENGINE_DEFAULT = false
 
     /** Virtual class prefix recognised by OeaAppModel, OeaIconController and OeaWorkspace. */
     const val VIRTUAL_CLASS_PREFIX = "com.oea.launcher.hns.CloneEntry."
@@ -43,6 +51,31 @@ object OeaHnsStore {
             fun from(raw: String?): Section = when (raw?.lowercase()) {
                 "pocket" -> POCKET
                 else -> GENERAL
+            }
+        }
+    }
+
+    /**
+     * How a record's app runs — the engine field of the pocket plan.
+     *
+     * [INSTALL] is every record that exists today: a clone is a real package
+     * OEA patches, signs and installs (`com.oea.hns.<slug>`), and every door —
+     * float, split, the H&S host — works through that package.
+     *
+     * [VIRTUAL] is a pocket instance: the original APK runs inside OEA's own
+     * process from [PocketIdentities]' instance data, with nothing installed on
+     * the phone. It must never reach an install path — there is no package to
+     * build, and offering to install one is the same lie as the browser that
+     * once stood in for WhatsApp.
+     */
+    enum class Engine {
+        INSTALL,
+        VIRTUAL;
+
+        companion object {
+            fun from(raw: String?): Engine = when (raw?.lowercase()) {
+                "virtual" -> VIRTUAL
+                else -> INSTALL
             }
         }
     }
@@ -100,7 +133,15 @@ object OeaHnsStore {
          */
         val ownApp: Boolean = false,
         val createdAt: Long = System.currentTimeMillis(),
-        val lastOpenedAt: Long = 0L
+        val lastOpenedAt: Long = 0L,
+        /**
+         * Which engine runs this record's app — [Engine.INSTALL] (a real
+         * clone package, the default and every record that exists today) or
+         * [Engine.VIRTUAL] (a pocket instance inside OEA, nothing installed).
+         * Decisions keyed on this field route virtual records away from every
+         * install path; [virtual] is the shorthand those routes read.
+         */
+        val engine: Engine = Engine.INSTALL
     ) {
         /**
          * True once the clone is really on the device — or when there is
@@ -113,6 +154,9 @@ object OeaHnsStore {
          * on an own-app row opened the install screen instead of the window.
          */
         val installed: Boolean get() = ownApp || installedPackage.isNotBlank()
+
+        /** True for a pocket-engine record: runs inside OEA, never installed. */
+        val virtual: Boolean get() = engine == Engine.VIRTUAL
 
         val displayLabel: String
             get() = customLabel.trim().ifEmpty {
@@ -163,6 +207,20 @@ object OeaHnsStore {
 
     fun setBadgeClones(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_BADGE_CLONES, enabled).apply()
+    }
+
+    /**
+     * The pocket engine switch (H&S settings, slice 5 wires the UI): when
+     * false — the default — no virtual record can be created or started, and
+     * a leftover one says so instead of pretending to be installable. The
+     * runtime never uses this to decide install paths: a record whose engine
+     * is [Engine.VIRTUAL] is virtual whether the switch is on or off.
+     */
+    fun virtualEngineEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_VIRTUAL_ENGINE, VIRTUAL_ENGINE_DEFAULT)
+
+    fun setVirtualEngineEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_VIRTUAL_ENGINE, enabled).apply()
     }
 
     fun isVirtualCloneClass(className: String?): Boolean =
@@ -217,6 +275,7 @@ object OeaHnsStore {
                     section = Section.from(o.optString("section", "general")),
                     shelfLine = o.optInt("shelfLine", -1),
                     ownApp = o.optBoolean("ownApp", false),
+                    engine = Engine.from(o.optString("engine", "install")),
                     createdAt = o.optLong("createdAt", 0L),
                     lastOpenedAt = o.optLong("lastOpenedAt", 0L)
                 )
@@ -425,6 +484,7 @@ object OeaHnsStore {
                 put("section", r.section.key)
                 put("shelfLine", r.shelfLine)
                 put("ownApp", r.ownApp)
+                put("engine", r.engine.name.lowercase())
                 put("id", r.id)
                 put("pkg", r.sourcePackage)
                 put("cls", r.sourceClass)

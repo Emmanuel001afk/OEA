@@ -150,6 +150,16 @@ object OeaFloatingWindows {
      * the one thing this must never do is draw a browser in its place.
      */
     private fun launchClone(context: Context, clone: OeaHnsStore.CloneRecord): OeaMultitaskLauncher.Result {
+        if (clone.virtual) {
+            // A pocket record has no package to put on a display and nothing
+            // to install — routing it to the cloner (the branch below) would
+            // send the user to install a package that must never exist.
+            return OeaMultitaskLauncher.Result(
+                true,
+                "${clone.displayLabel} runs inside OEA as a pocket app — there is " +
+                    "nothing to install. Open it from H&S."
+            )
+        }
         if (!clone.installed) {
             // thenFloat: the user asked to float this app. Installing it is the
             // means, so the window opens itself the moment Android finishes.

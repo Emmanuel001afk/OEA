@@ -57,6 +57,11 @@ internal object OeaHnsCloneInstall {
         // OEA under the clone namespace. The surfaces route own apps around
         // this already — this is the backstop for any path that does not.
         if (record.ownApp) return
+        // A pocket-engine record is never installed: it runs inside OEA from
+        // its own instance data, and there is no package to build. The
+        // surfaces route around this already; this backstops any path that
+        // does not — the same role as the ownApp guard above it.
+        if (record.virtual) return
         val intent = Intent(context.applicationContext, OeaHnsCloneInstallActivity::class.java)
             .putExtra(OeaHnsCloneInstallActivity.EXTRA_CLONE_ID, record.id)
             .putExtra(OeaHnsCloneInstallActivity.EXTRA_THEN_FLOAT, thenFloat)

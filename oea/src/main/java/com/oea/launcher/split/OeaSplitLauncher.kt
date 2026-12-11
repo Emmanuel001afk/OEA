@@ -71,6 +71,15 @@ object OeaSplitLauncher {
                 ?: return Result(false, "Clone $first in H&S first (or turn on Auto-prepare in H&S Settings).")
             val c2 = OeaFloatingWindows.resolveOeaCloneByPackage(context, second, second.substringAfterLast('.'))
                 ?: return Result(false, "Clone $second in H&S first (or turn on Auto-prepare in H&S Settings).")
+            if (c1.virtual || c2.virtual) {
+                val pockets = listOf(c1, c2).filter { it.virtual }
+                    .joinToString(" and ") { it.displayLabel }
+                return Result(
+                    false,
+                    "$pockets runs inside OEA as a pocket app — there is no package " +
+                        "to install. Split it again once its pocket window opens."
+                )
+            }
             if (!c1.installed || !c2.installed) {
                 // Cloning is the only thing that makes a real app splittable, so
                 // start it for whichever half is not ready rather than refusing.
@@ -168,6 +177,18 @@ object OeaSplitLauncher {
             // Every other pairing needs a display per pane. A general app has to be
             // an installed clone; OEA's own apps can be projected directly, because
             // their activities are already embeddable.
+            val pockets = listOf(first, second).filter {
+                it.packageName != own &&
+                    OeaFloatingWindows.resolveOeaClone(context, it)?.virtual == true
+            }
+            if (pockets.isNotEmpty()) {
+                val names = pockets.joinToString(" and ") { it.label }
+                return Result(
+                    false,
+                    "$names runs inside OEA as a pocket app — there is no package " +
+                        "to install. Split it again once its pocket window opens."
+                )
+            }
             val t1 = splitTarget(context, first)
                 ?: return Result(false, notPrepared(context, first))
             val t2 = splitTarget(context, second)
