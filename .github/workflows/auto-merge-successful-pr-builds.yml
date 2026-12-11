@@ -228,10 +228,19 @@ jobs:
           # Chess inside it. Per-game APKs are no longer built
           # separately, so only the launcher APK is published here.
           ASSETS=("$RUNNER_TEMP/OEA-latest.apk")
+          # The version has to travel with the release. Two builds in a row shipped
+          # as 0.4.0-alpha16 -- one without the camera fix, one with it -- so the
+          # version number could not answer the only question that mattered: is the
+          # fix on this phone? The release notes now say which version this is.
+          VERSION=$(sed -n 's/.*versionName "\([^"]*\)".*/\1/p' oea/build.gradle)
           if gh release view oea-latest --repo "$REPOSITORY" >/dev/null 2>&1; then
             gh release upload oea-latest "${ASSETS[@]}" --repo "$REPOSITORY" --clobber
+            gh release edit oea-latest --repo "$REPOSITORY" \
+              --notes "Latest OEA Launcher build from main. Version $VERSION." || true
           else
-            gh release create oea-latest "${ASSETS[@]}" --repo "$REPOSITORY" --title "OEA Latest" --notes "Latest OEA Launcher and OEA game builds from main."
+            gh release create oea-latest "${ASSETS[@]}" --repo "$REPOSITORY" \
+              --title "OEA Latest" \
+              --notes "Latest OEA Launcher build from main. Version $VERSION."
           fi
       - name: Publish the laptop APK
         env:
