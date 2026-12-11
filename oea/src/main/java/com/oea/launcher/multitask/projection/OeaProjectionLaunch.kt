@@ -524,14 +524,15 @@ object OeaProjectionLaunch {
             val reparentAccepted = reparentAttempts.any { it.ok }
             val headline = when {
                 displayRefused && reparentTried && !reparentAccepted ->
-                    "This phone blocks the projection architecture: it refuses to start OEA's own " +
-                        "starter on OEA's private display (the SecurityException mentioning " +
-                        "launchDisplayId) and none of the ${reparentAttempts.size} task-move APIs " +
-                        "it exposes would move the starter's task there either. Android itself only " +
-                        "lets activities that declare allowEmbedded run on an app-created display, " +
-                        "so third-party apps cannot be projected this way on this device. The full " +
-                        "route-by-route evidence is in the Stage-B report (OEA Settings › " +
-                        "Multitasking)."
+                    // Kept compact on purpose: this is the branch every XOS
+                    // device lands on, and it must fit the window's status
+                    // line — reason first, evidence pointer last.
+                    "This phone blocks projection: it refused OEA's own starter on OEA's private " +
+                        "display (SecurityException: launchDisplayId) and all " +
+                        "${reparentAttempts.size} task-move APIs. Only activities declaring " +
+                        "android:allowEmbedded may run on an app-created display — a platform " +
+                        "rule, not an OEA bug — and this phone refuses even OEA's own. Evidence: " +
+                        "OEA Settings › Multitasking › Stage-B report."
                 displayRefused && reparentAccepted ->
                     "The phone refused the direct projection routes (the SecurityException " +
                         "mentioning launchDisplayId) and although a task-move API accepted the " +
