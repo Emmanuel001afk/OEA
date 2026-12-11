@@ -48,6 +48,15 @@ class OeaHnsCloneInstallActivity : Activity() {
 
     private lateinit var status: TextView
     private lateinit var detail: TextView
+    /**
+     * The same two views under names nothing can shadow.
+     *
+     * [onActivityResult] declares a local `status: Int` for the parcelable's status
+     * code, which is the one name in this class guaranteed to collide. New code uses
+     * these so a reference to the view can never resolve to the int.
+     */
+    private val statusView: TextView get() = status
+    private val detailView: TextView get() = detail
     private lateinit var progress: ProgressBar
     private lateinit var actions: LinearLayout
     private lateinit var kit: OeaKit
@@ -149,12 +158,31 @@ class OeaHnsCloneInstallActivity : Activity() {
         // Android refused to install over the copy that was.
         val reconciled = OeaHnsCloneInstall.reconcile(this, record)
         if (reconciled.installed) {
+            // There is nothing to install — but the user did not open this screen to
+            // be told that. Whatever they asked for (Float, usually) happens now, and
+            // the screen says it is happening rather than that it is already fine.
             status.text = "${reconciled.displayLabel} is already installed."
             detail.text = "Android already has this clone, so there is nothing to install."
             progress.visibility = View.GONE
             actions.visibility = View.GONE
             if (intent.getBooleanExtra(EXTRA_THEN_FLOAT, false)) {
-                OeaHnsFloatManager.openFloating(this, reconciled)
+                // Reported honestly: the floating window is what was asked for, and
+                // if it cannot open the reason is shown here rather than a bare close.
+                val outcome = OeaHnsFloatManager.openFloating(this, reconciled)
+                if (!outcome.success) {
+                    status.text = "Could not float ${reconciled.displayLabel}."
+                    detail.text = outcome.message
+                    actions.visibility = View.VISIBLE
+                    actions.removeAllViews()
+                    actionButton("Close", 2) { finish() }
+                    if (outcome.needsOverlayPermission) {
+                        actionButton("Allow display over other apps", 1) {
+                            OeaHnsFloatManager.openOverlayPermissionSetup(this)
+                        }
+                    }
+                    return
+                }
+                detail.text = "Opening ${reconciled.displayLabel} in a floating window."
             }
             finish()
             return
@@ -252,9 +280,43 @@ class OeaHnsCloneInstallActivity : Activity() {
                 val record = OeaHnsStore.byId(this, cloneId)
                 val clonePackage = intent.getStringExtra(EXTRA_CLONE_PACKAGE)
                     ?: intent.getStringExtra(PackageInstaller.EXTRA_PACKAGE_NAME).orEmpty()
-                if (clonePackage.isNotBlank()) {
-                    OeaHnsCloneInstall.markInstalled(this, cloneId, clonePackage)
+                // STATUS_SUCCESS means Android accepted the session. It is not proof
+                // the package is on the phone: a clone signed with an identity that
+                // changed between builds can be accepted and then rejected at commit
+                // time with INSTALL_FAILED_UPDATE_INCOMPATIBLE. Saying "is installed"
+                // from this callback alone is how a successful-looking toast ended up
+                // over an app that was never installed.
+                val reallyThere = clonePackage.isNotBlank() && runCatching {
+                    packageManager.getPackageInfo(clonePackage, 0)
+                    true
+                }.getOrDefault(false)
+                val signingConflict = reallyThere &&
+                    record != null && OeaHnsCloneInstall.foreignClonePackage(this, record) != null
+                if (!reallyThere || signingConflict) {
+                    // Android reported success but the phone does not have our clone.
+                    // Show the real state instead of a success toast and a close.
+                    val stale = if (record != null) OeaHnsCloneInstall.foreignClonePackage(this, record) else null
+                    fail(
+                        if (stale != null) {
+                            "Android installed over a copy of $stale that was signed with a " +
+                                "different key, and the copy on the phone is still the old one. " +
+                                "Remove it with Uninstall below, then install this clone again."
+                        } else {
+                            "Android accepted the install but $clonePackage is not on the phone " +
+                                "afterwards. The install did not complete."
+                        }
+                    )
+                    actions.visibility = View.VISIBLE
+                    if (stale != null) {
+                        actionButton("Uninstall the old copy", 1) {
+                            actions.visibility = View.GONE
+                            OeaHnsCloneInstall.uninstall(this, stale)
+                            finish()
+                        }
+                    }
+                    return true
                 }
+                OeaHnsCloneInstall.markInstalled(this, cloneId, clonePackage)
                 Toast.makeText(
                     this,
                     "${record?.displayLabel ?: "The clone"} is installed.",
@@ -264,7 +326,7 @@ class OeaHnsCloneInstallActivity : Activity() {
                 // here and telling them to try again is one step more than they
                 // asked for, and the step they are most likely to give up on.
                 if (intent.getBooleanExtra(EXTRA_THEN_FLOAT, false) && record != null) {
-                    OeaHnsFloatManager.openFloating(this, record)
+                    OeaHnsFloatManager.openFloating(this, OeaHnsStore.byId(this, cloneId) ?: record)
                 }
                 finish()
                 return true
@@ -273,7 +335,38 @@ class OeaHnsCloneInstallActivity : Activity() {
                 // The legacy status carries the INSTALL_PARSE_FAILED_* code, which is
                 // the single most useful fact about a rejected clone.
                 val legacy = intent.getIntExtra("android.content.pm.extra.LEGACY_STATUS", 0)
+                val record = OeaHnsStore.byId(this, cloneId)
+                val stale = if (record != null) OeaHnsCloneInstall.foreignClonePackage(this, record) else null
                 fail(OeaHnsCloneInstall.describeStatus(status, message, legacy))
+                // A package signed by a *different key* is the one failure OEA can
+                // actually fix, because OEA is what put it there. Android's code for
+                // it is INSTALL_FAILED_UPDATE_INCOMPATIBLE (-7), which arrives folded
+                // into STATUS_FAILURE_CONFLICT. Leaving the user at "Android said:
+                // …signatures do not match…" with only Try again is a dead end that
+                // repeats the same refusal for as long as they are willing to press it.
+                if (stale != null) {
+                    // No local named `status`/`detail` here: `status` is the Int from
+                    // the parcelable extra, and shadowing the views made a later
+                    // reference to them resolve to the wrong thing.
+                    detailView.text = detailView.text.toString() +
+                        "\n\nThe copy on the phone is signed with a key OEA no longer has - " +
+                        "it was made before OEA was reinstalled or its data was cleared. " +
+                        "Removing it is safe: it is an OEA clone, not one of your apps."
+                    actions.visibility = View.VISIBLE
+                    actionButton("Remove the old copy and install", 1) {
+                        actions.visibility = View.GONE
+                        statusView.text = "Removing the old copy of ${record?.displayLabel ?: "the clone"}…"
+                        detailView.text = "Android is removing it now. This screen continues when " +
+                            "it is gone, and installs the new clone straight away."
+                        progress.visibility = View.VISIBLE
+                        OeaHnsCloneInstall.uninstall(
+                            this, stale,
+                            OeaHnsCloneInstall.staleRemovalIntent(
+                                this, cloneId, intent.getBooleanExtra(EXTRA_THEN_FLOAT, false)
+                            )
+                        )
+                    }
+                }
                 return true
             }
         }

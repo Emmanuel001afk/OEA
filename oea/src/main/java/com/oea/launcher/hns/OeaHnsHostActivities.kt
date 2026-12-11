@@ -20,6 +20,9 @@ import android.widget.TextView
 import com.oea.launcher.R
 import com.oea.launcher.fault.OeaFaultShield
 import com.oea.launcher.icons.OeaIconController
+import com.oea.launcher.multitask.OeaFloatingWindowService
+import com.oea.launcher.multitask.projection.OeaLiveWindowManager
+import com.oea.launcher.multitask.projection.OeaLiveWindowSession
 import com.oea.launcher.ui.OeaInsets
 import com.oea.launcher.ui.OeaKit
 import com.oea.launcher.ui.OeaPalette
@@ -214,6 +217,14 @@ class OeaHnsSplitActivity : Activity() {
 
     private var topController: OeaHnsRuntime.SessionController? = null
     private var bottomController: OeaHnsRuntime.SessionController? = null
+    /**
+     * Live windows showing an installed clone inside a pane.
+     *
+     * A clone is a real app, so the pane hosts it on a display OEA owns rather than
+     * mounting its views — OEA cannot mount another app's views, and a pane that
+     * pretended otherwise showed the notice instead of the app.
+     */
+    private val paneSessions = ArrayList<OeaLiveWindowSession?>()
     private var splitRatio: Float = 0.50f
     private var topId: String = ""
     private var bottomId: String = ""
@@ -244,6 +255,10 @@ class OeaHnsSplitActivity : Activity() {
         bottomController?.destroy()
         topController = null
         bottomController = null
+        // A re-render (a swap, a resize, a new intent) must not leave the previous
+        // pane windows running with nothing attached to them.
+        paneSessions.forEach { session -> session?.let { OeaLiveWindowManager.stop(it) } }
+        paneSessions.clear()
 
         val topRec = OeaHnsStore.byId(this, topId)
         val botRec = OeaHnsStore.byId(this, bottomId)
@@ -426,6 +441,60 @@ class OeaHnsSplitActivity : Activity() {
         )
 
         box.addView(strip, LinearLayout.LayoutParams(-1, kit.dp(34)))
+
+        // An installed clone is a separate app: its views are not OEA's to mount, so
+        // the runtime hands back a notice. This pane is where that notice was a dead
+        // end — the split screen showed two honest sentences and neither app.
+        //
+        // OEA's own live-window machinery already knows how to show a foreign app in
+        // a rectangle OEA owns, which is exactly what half a split screen is. The
+        // pane is filled after layout, when its pixel size is known, and the session
+        // renders into it for as long as the split is open.
+        if (OeaHnsRuntime.howToShow(record) == OeaHnsRuntime.Hosted.LIVE_WINDOW) {
+            val paneHost = FrameLayout(this)
+            box.addView(paneHost, LinearLayout.LayoutParams(-1, 0, 1f))
+            paneHost.post {
+                val service = OeaFloatingWindowService.instance()
+                if (service == null) {
+                    // No service to host a display. Say the real reason instead of
+                    // Leaving a blank rectangle where an app should be.
+                    paneHost.addView(
+                        OeaHnsRuntime.mount(
+                            baseContext = this,
+                            record = record,
+                            hostActivity = this,
+                            onInstallRequested = null
+                        ).rootView,
+                        FrameLayout.LayoutParams(-1, -1)
+                    )
+                    return@post
+                }
+                if (paneHost.width <= 0 || paneHost.height <= 0) return@post
+                val session = OeaLiveWindowManager.startInPane(
+                    service = service,
+                    parent = paneHost,
+                    width = paneHost.width,
+                    height = paneHost.height,
+                    packageName = record.installedPackage,
+                    appLabel = record.displayLabel
+                )
+                paneSessions.add(session)
+                if (session == null) {
+                    paneHost.addView(
+                        TextView(this).apply {
+                            text = OeaLiveWindowManager.message
+                            textSize = 13f
+                            setTextColor(palette.textSecondary)
+                            gravity = Gravity.CENTER
+                            setPadding(kit.dp(20), kit.dp(20), kit.dp(20), kit.dp(20))
+                        },
+                        FrameLayout.LayoutParams(-1, -1)
+                    )
+                }
+            }
+            return box
+        }
+
         box.addView(ctrl.rootView, LinearLayout.LayoutParams(-1, 0, 1f))
         return box
     }
@@ -451,6 +520,9 @@ class OeaHnsSplitActivity : Activity() {
         bottomController?.destroy()
         topController = null
         bottomController = null
+        // Closing the split closes the apps it was showing.
+        paneSessions.forEach { session -> session?.let { OeaLiveWindowManager.stop(it) } }
+        paneSessions.clear()
         super.onDestroy()
     }
 
