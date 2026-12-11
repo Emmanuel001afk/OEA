@@ -16,7 +16,7 @@ concurrency:
 
 on:
   push:
-    branches: [main]
+    branches: [main, arena/6f85bc77-oea]
   pull_request:
     branches: [main]
   workflow_dispatch:
