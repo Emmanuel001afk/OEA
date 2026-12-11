@@ -42,6 +42,7 @@ object OeaLiveWindowManager {
 
     /** Called by onUnbind/onDestroy: stops everything cleanly. */
     fun detach() {
+        val keepAliveCtx = serviceRef?.applicationContext
         serviceRef = null
         synchronized(sessions) {
             sessions.toList().forEach { it.close() }
@@ -49,6 +50,13 @@ object OeaLiveWindowManager {
         }
         updateEventMask()
         notifyStateChanged()
+        // serviceRef is already null, so the shared sync inside
+        // notifyStateChanged cannot see a context — stop the keep-alive
+        // explicitly on this path or the foreground notification outlives
+        // the last window.
+        keepAliveCtx?.let { ctx ->
+            runCatching { com.oea.launcher.hns.OeaHnsKeepAliveService.sync(ctx) }
+        }
     }
 
     /** The bound service, or null. */
@@ -121,7 +129,9 @@ object OeaLiveWindowManager {
         // had ruled out from the start.
         val policy = OeaProjectionPolicy.check(service, packageName, activityName)
         if (policy.verdict == OeaProjectionPolicy.Verdict.BLOCKED) {
-            return OeaProjectionPolicy.blockedMessage(appLabel, policy)
+            return OeaProjectionPolicy.blockedMessage(
+                appLabel, policy, builtByOea = OeaProjectionPolicy.builtByOea(packageName)
+            )
         }
 
         val metrics = service.resources.displayMetrics
@@ -239,6 +249,15 @@ object OeaLiveWindowManager {
     }
 
     fun notifyStateChanged() {
+        // The keep-alive follows the session set: a foreground notification
+        // while any live window exists (and while any in-process H&S float
+        // exists), none when the last one closes. Without this OEA hosting a
+        // heavy app was an ordinary background service — the low-memory killer
+        // took the process seconds after WhatsApp or a game opened, closing
+        // every window with it.
+        serviceRef?.applicationContext?.let { ctx ->
+            runCatching { com.oea.launcher.hns.OeaHnsKeepAliveService.sync(ctx) }
+        }
         onStateChanged?.let { cb ->
             android.os.Handler(android.os.Looper.getMainLooper()).post { cb() }
         }

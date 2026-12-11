@@ -274,7 +274,10 @@ object OeaProjectionLaunch {
             OeaProjectionTrampolineSpec.current = null
             OeaProjectionTrampolineActivity.finishLiving()
             return fail(
-                host, evidence, OeaProjectionPolicy.blockedMessage(appLabel, policy),
+                host, evidence,
+                OeaProjectionPolicy.blockedMessage(
+                    appLabel, policy, builtByOea = OeaProjectionPolicy.builtByOea(packageName)
+                ),
                 appLabel, elapsed()
             )
         }

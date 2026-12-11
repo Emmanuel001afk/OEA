@@ -135,12 +135,27 @@ object OeaProjectionPolicy {
      * constraint rather than blaming the phone: the user can act on "Android
      * does not allow this", and cannot act on "something went wrong".
      */
-    fun blockedMessage(appLabel: String, answer: Answer): String =
-        "$appLabel cannot be shown in a live window. Android only lets an activity that " +
-            "declares android:allowEmbedded=\"true\" run on a display an app created — that is a " +
-            "platform rule on Android 13–15, not a setting OEA can change, and third-party apps " +
-            "never declare it. OEA's own apps (Notes, Calculator, Messages, Phone, Clock, " +
-            "Weather and the rest) do, and open here for real."
+    fun blockedMessage(appLabel: String, answer: Answer, builtByOea: Boolean = false): String =
+        if (builtByOea) {
+            // The clone is OEA's own build, so the generic "third-party apps
+            // never declare it / not a setting OEA can change" answer was
+            // self-contradictory: OEA *did* build this app and normally marks
+            // its activities embeddable itself. Say what actually happened.
+            "$appLabel cannot be shown in a live window yet. OEA built this clone, but its " +
+                "activities are not marked android:allowEmbedded — this app's manifest format " +
+                "is not one OEA can rewrite yet, and Android refuses to place an unmarked " +
+                "activity on a display another app created. Float and split stay unavailable " +
+                "for it until OEA learns that format."
+        } else {
+            "$appLabel cannot be shown in a live window. Android only lets an activity that " +
+                "declares android:allowEmbedded=\"true\" run on a display an app created — that is a " +
+                "platform rule on Android 13–15, not a setting OEA can change, and third-party apps " +
+                "never declare it. OEA's own apps (Notes, Calculator, Messages, Phone, Clock, " +
+                "Weather and the rest) do, and open here for real."
+        }
+
+    /** True for packages OEA itself built as clones (`com.oea.hns.*`). */
+    fun builtByOea(packageName: String): Boolean = packageName.startsWith("com.oea.hns.")
 
     /** Short marker for list rows in the floating workspace. */
     fun shortNote(): String = "Android blocks this app on a private display"

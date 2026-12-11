@@ -13,10 +13,14 @@ import android.os.IBinder
 import com.oea.launcher.R
 
 /**
- * Lightweight foreground keep-alive service active ONLY while one or more H&S
- * floating windows are open above other apps, so Android Go / OEM memory managers
- * do not kill OEA's process while the user is typing in a floating window over
- * another app. Stops itself immediately when the last floating window closes.
+ * Lightweight foreground keep-alive service active ONLY while one or more app
+ * windows are open above other apps — the in-process H&S floating windows and
+ * the live projection windows that host real installed apps — so Android Go /
+ * OEM memory managers do not kill OEA's process while a heavy app (WhatsApp, a
+ * game) is being hosted. Live windows were unprotected until now: OEA's process
+ * is an ordinary background accessibility service, and hosting a large app
+ * pushed it out of memory within seconds, taking every window with it. Stops
+ * itself immediately when the last window closes.
  */
 class OeaHnsKeepAliveService : Service() {
 
@@ -25,11 +29,12 @@ class OeaHnsKeepAliveService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_CLOSE_ALL) {
             OeaHnsFloatManager.closeAll(applicationContext)
+            com.oea.launcher.multitask.projection.OeaLiveWindowManager.stopAll()
             stopSelf()
             return START_NOT_STICKY
         }
         ensureChannel()
-        val count = OeaHnsFloatManager.count().coerceAtLeast(1)
+        val count = activeCount().coerceAtLeast(1)
         val notif = buildNotification(count)
         runCatching {
             if (Build.VERSION.SDK_INT >= 34) {
@@ -40,7 +45,7 @@ class OeaHnsKeepAliveService : Service() {
         }.onFailure {
             stopSelf()
         }
-        if (OeaHnsFloatManager.count() == 0 && intent?.getBooleanExtra(EXTRA_STARTING, false) != true) {
+        if (activeCount() == 0 && intent?.getBooleanExtra(EXTRA_STARTING, false) != true) {
             stopSelf()
         }
         return START_NOT_STICKY
@@ -91,7 +96,7 @@ class OeaHnsKeepAliveService : Service() {
 
         fun sync(context: Context, starting: Boolean = false) {
             val app = context.applicationContext
-            val active = OeaHnsFloatManager.count() > 0 || starting
+            val active = activeCount() > 0 || starting
             val intent = Intent(app, OeaHnsKeepAliveService::class.java).putExtra(EXTRA_STARTING, starting)
             if (active) {
                 runCatching {
@@ -102,5 +107,10 @@ class OeaHnsKeepAliveService : Service() {
                 runCatching { app.stopService(Intent(app, OeaHnsKeepAliveService::class.java)) }
             }
         }
+
+        /** Every window type that dies with the process: in-process floats plus live app windows. */
+        private fun activeCount(): Int =
+            OeaHnsFloatManager.count() +
+                com.oea.launcher.multitask.projection.OeaLiveWindowManager.list().size
     }
 }

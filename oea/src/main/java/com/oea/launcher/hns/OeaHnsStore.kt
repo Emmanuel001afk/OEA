@@ -195,6 +195,24 @@ object OeaHnsStore {
         return all.firstOrNull { it.sourcePackage == packageName }
     }
 
+    /**
+     * The record whose installed clone IS [packageName].
+     *
+     * Tapping an installed clone on Home arrives here as an ordinary app
+     * request naming the clone's own package. Without this lookup that request
+     * found nothing (records store the *source* package) and auto-provisioned a
+     * clone of the clone — the replica loop that kept minting new records every
+     * time the same app was floated again.
+     */
+    fun findByInstalledPackage(context: Context, packageName: String): CloneRecord? {
+        if (packageName.isBlank()) return null
+        return list(context).firstOrNull {
+            it.installedPackage == packageName ||
+                (it.installedPackage.isBlank() &&
+                    runCatching { OeaHnsCloneInstall.clonePackageOf(it) }.getOrNull() == packageName)
+        }
+    }
+
     /** Creates or returns an existing clone for [packageName]. */
     @Synchronized
     fun ensureClone(
@@ -206,6 +224,15 @@ object OeaHnsStore {
         section: Section = Section.POCKET
     ): CloneRecord {
         findForApp(context, packageName, className)?.let { return it }
+        // One Pocket clone per source app, whatever component asked. The Pocket
+        // is multitasking's working set — one clone that float and split
+        // reuse — so a component mismatch must return the clone already filed
+        // instead of minting another replica of the same app.
+        if (section == Section.POCKET) {
+            list(context).firstOrNull {
+                !it.secret && it.section == Section.POCKET && it.sourcePackage == packageName
+            }?.let { return it }
+        }
         return createClone(
             context = context,
             packageName = packageName,
@@ -230,11 +257,17 @@ object OeaHnsStore {
         section: Section = Section.GENERAL
     ): CloneRecord {
         val current = list(context).toMutableList()
-        val existingCount = current.count { it.sourcePackage == packageName }
         val cleanId = "c" + System.currentTimeMillis().toString(36) + "_" + (100..999).random()
+        // Numbering belongs to the Clones shelf and starts at #1: a first clone
+        // that displayed under the source app's plain label looked like the
+        // original sitting in the clone list, and Pocket clones (one per app,
+        // hidden) never need a suffix at all.
+        val existingGeneral = current.count {
+            it.sourcePackage == packageName && it.section == Section.GENERAL && !it.secret
+        }
         val effectiveCustom = when {
             customLabel.isNotBlank() -> customLabel.trim()
-            existingCount > 0 -> "$label #${existingCount + 1}"
+            section == Section.GENERAL && !secret -> "$label #${existingGeneral + 1}"
             else -> ""
         }
         val record = CloneRecord(

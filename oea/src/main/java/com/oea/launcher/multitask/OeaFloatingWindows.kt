@@ -76,6 +76,9 @@ object OeaFloatingWindows {
         packageName: String,
         label: String
     ): OeaHnsStore.CloneRecord? {
+        // An installed clone asked for by its own package targets its record —
+        // never a fresh clone of the clone.
+        OeaHnsStore.findByInstalledPackage(context, packageName)?.let { return it }
         OeaHnsStore.findForApp(context, packageName, null)?.let { return it }
         if (!OeaHnsStore.autoCloneOnMultitask(context)) return null
         return OeaHnsStore.ensureClone(
@@ -91,6 +94,10 @@ object OeaFloatingWindows {
         OeaHnsStore.cloneIdFromClass(app.className)?.let { cid ->
             OeaHnsStore.byId(context, cid)?.let { return it }
         }
+        // Same rule as above, for taps that carry a component: if this package
+        // IS an installed clone, it already has a record — auto-provisioning
+        // here would file a clone of the clone and multiply replicas forever.
+        OeaHnsStore.findByInstalledPackage(context, app.packageName)?.let { return it }
         OeaHnsStore.findForApp(context, app.packageName, app.className)?.let { return it }
         if (!OeaHnsStore.autoCloneOnMultitask(context)) return null
         return OeaHnsStore.ensureClone(
