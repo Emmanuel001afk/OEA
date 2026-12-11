@@ -348,6 +348,91 @@ class OeaCameraOpticsTest {
         assertTrue(main > 0.0)
     }
 
+    /**
+     * What the guide over the viewfinder shades, which is the complement of what is
+     * kept.
+     *
+     * The old guide was drawn on the panel the chip's *shape* asked for, so the two
+     * agreed by construction and the existing check stayed silent. What the guide
+     * was actually laid over is the panel the *buffer* asks for, and for two of the
+     * four chips those are different shapes: on a 9:16 phone panel a 1:1 still keeps
+     * only the middle 56% of the height, and a guide that shaded nothing told the
+     * user the whole viewfinder was the photograph. Every case below is that
+     * question asked in numbers.
+     */
+    @Test fun theGuideShadesWhatTheStillWillNotKeep() {
+        val portraitPanel = 9f / 16f
+        // A 4:3 still on a 9:16 panel: all of the width, the middle 75% of the height.
+        OeaCameraOptics.keptArea(portraitPanel, 3f / 4f)!!.let { area ->
+            assertEquals(0f, area[0], 0.001f)
+            assertEquals(0.125f, area[1], 0.001f)
+            assertEquals(1f, area[2], 0.001f)
+            assertEquals(0.875f, area[3], 0.001f)
+        }
+        // A 1:1 still: the middle 56% of the height.
+        OeaCameraOptics.keptArea(portraitPanel, 1f)!!.let { area ->
+            assertEquals(0.21875f, area[1], 0.001f)
+            assertEquals(0.78125f, area[3], 0.001f)
+        }
+        // The same shape: nothing to shade, so nothing is returned.
+        assertNull(OeaCameraOptics.keptArea(3f / 4f, 3f / 4f))
+        // A shape within a percent (float noise from a resolved buffer) is the same
+        // shape, not a one-pixel sliver everywhere.
+        assertNull(OeaCameraOptics.keptArea(0.7501f, 0.75f))
+
+        // In pixels, for the drawing call: a 1080x1920 panel and a 1:1 still keep the
+        // middle 1080x1080, top at 420.
+        OeaCameraOptics.keptAreaPixels(1080f, 1920f, portraitPanel, 1f)!!.let { rect ->
+            assertEquals(0f, rect[0], 0.5f)
+            assertEquals(420f, rect[1], 0.5f)
+            assertEquals(1080f, rect[2], 0.5f)
+            assertEquals(1500f, rect[3], 0.5f)
+        }
+        assertNull(OeaCameraOptics.keptAreaPixels(1080f, 1920f, 3f / 4f, 3f / 4f))
+        // No measurements: no rectangle, never a full-panel shade.
+        assertNull(OeaCameraOptics.keptAreaPixels(0f, 0f, portraitPanel, 1f))
+        assertNull(OeaCameraOptics.keptArea(0f, 1f))
+    }
+
+    /**
+     * The still's own shape, which is what a guide has to be told.
+     *
+     * Handing the guide the panel's shape instead made every comparison a
+     * tautology; this is the value that actually goes in.
+     */
+    @Test fun aStillHasItsChipsShapeInTheWindowsOrientation() {
+        assertEquals(3f / 4f, OeaCameraOptics.stillAspect(4f / 3f, portraitWindow = true), 0.001f)
+        assertEquals(9f / 16f, OeaCameraOptics.stillAspect(16f / 9f, portraitWindow = true), 0.001f)
+        assertEquals(1f, OeaCameraOptics.stillAspect(1f, portraitWindow = true), 0.001f)
+        assertEquals(4f / 3f, OeaCameraOptics.stillAspect(4f / 3f, portraitWindow = false), 0.001f)
+        // Full keeps whatever is on screen, so it has no shape of its own to compare.
+        assertEquals(0f, OeaCameraOptics.stillAspect(0f, portraitWindow = true), 0.001f)
+    }
+
+    /**
+     * The label goes in the shaded band, never over the photograph.
+     *
+     * "Saved area" is written above the kept rectangle when the top band is tall
+     * enough (the usual case — the viewfinder's top strip is empty), below it when
+     * it is not, and nowhere at all when neither band can hold it.
+     */
+    @Test fun theGuideLabelNeverCoversThePhotograph() {
+        // A tall top band: label above the kept area, inside the panel.
+        val above = OeaCameraOptics.guideLabelPosition(1080f, 1920f, keptTop = 420f, keptBottom = 1500f, textSize = 33f)!!
+        // Written above the kept area, with its glyphs entirely in the band.
+        assertTrue(above[1] <= 420f)
+        assertTrue(above[1] - 33f >= 0f)
+        // No top band (a 1:1 still that starts at the top): label below instead.
+        val below = OeaCameraOptics.guideLabelPosition(1080f, 1920f, keptTop = 0f, keptBottom = 1080f, textSize = 33f)!!
+        assertTrue(below[1] > 1080f)
+        assertTrue(below[1] <= 1920f)
+        // No room either side: no label. Drawing it over the picture would be worse
+        // than not drawing it.
+        assertNull(OeaCameraOptics.guideLabelPosition(1080f, 400f, keptTop = 10f, keptBottom = 390f, textSize = 33f))
+        // Rubbish in, no label out.
+        assertNull(OeaCameraOptics.guideLabelPosition(0f, 0f, 0f, 0f, 33f))
+    }
+
     @Test fun aspectHelpersSurviveRubbish() {
         assertTrue(OeaCameraOptics.matchesAspect(1280, 720, 0f))
         assertEquals(1f, OeaCameraOptics.aspectOf(0, 0), 0.0001f)

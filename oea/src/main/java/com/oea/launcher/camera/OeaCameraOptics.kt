@@ -329,6 +329,86 @@ object OeaCameraOptics {
         return (shown / (rotatedWidth * rotatedHeight)).coerceIn(0.01f, 1f)
     }
 
+    /**
+     * Which part of a still's shape a view already *is*: `[left, top, right, bottom]`
+     * as fractions of the panel, top-left origin, or null when the panel is already
+     * the shape of the whole frame.
+     *
+     * This is [cropRect] for a guide drawn *over* the preview instead of a bitmap
+     * read from it, and it differs from it in one way that matters: no clamp to one.
+     * The test is whether a fraction of the frame the user is composing lands
+     * outside the picture that will be saved, and a fraction of 1.5 is a real answer
+     * where a crop of 1.5 pixels is not.
+     *
+     * [panelAspect] must be the aspect of the panel the guide is laid over — the
+     * viewfinder after its rotation, not the window it sits in.
+     */
+    fun keptArea(panelAspect: Float, frameAspect: Float, tolerance: Float = 0.01f): FloatArray? {
+        if (panelAspect <= 0f || frameAspect <= 0f) return null
+        if (kotlin.math.abs(panelAspect - frameAspect) <= tolerance * frameAspect) return null
+        return if (panelAspect > frameAspect) {
+            // The panel is the wider shape: the still keeps a full-height slice, so
+            // the left and right of what is on screen are the parts that go.
+            val half = frameAspect / panelAspect / 2f
+            floatArrayOf(0.5f - half, 0f, 0.5f + half, 1f)
+        } else {
+            val half = panelAspect / frameAspect / 2f
+            floatArrayOf(0f, 0.5f - half, 1f, 0.5f + half)
+        }
+    }
+
+    /**
+     * The shape of the photograph the current chip will actually save: width over
+     * height as the user will see it.
+     *
+     * The guide over the viewfinder needs this, because the guide is a statement
+     * about the *file*. A 4:3 still is `3f/4f` on a portrait phone-held window, a
+     * 16:9 still is `9f/16f`, and Full keeps whatever the viewfinder is showing —
+     * which is the panel's own shape, so Full shades nothing.
+     */
+    fun stillAspect(chipRatio: Float, portraitWindow: Boolean): Float =
+        if (chipRatio <= 0f) 0f else frameAspect(chipRatio, portraitWindow)
+
+    /**
+     * The same area in pixels of [width] by [height], for drawing.
+     *
+     * Null when the whole panel is kept, so the caller draws nothing rather than a
+     * rectangle on the frame's own border.
+     */
+    fun keptAreaPixels(width: Float, height: Float, panelAspect: Float, frameAspect: Float): FloatArray? {
+        if (width <= 0f || height <= 0f) return null
+        val area = keptArea(panelAspect, frameAspect) ?: return null
+        return floatArrayOf(area[0] * width, area[1] * height, area[2] * width, area[3] * height)
+    }
+
+    /**
+     * Where to write the guide's label: `[x, y]` for the text baseline, top-left
+     * origin, or null when there is no room for it at all.
+     *
+     * The label names the part of the viewfinder that becomes the photograph, so it
+     * must not be written on top of that part. Above the kept area when the band
+     * there is tall enough, below it when it is not, and never past the panel's own
+     * edges.
+     */
+    fun guideLabelPosition(
+        width: Float,
+        height: Float,
+        keptTop: Float,
+        keptBottom: Float,
+        textSize: Float,
+        margin: Float = 10f
+    ): FloatArray? {
+        if (width <= 0f || height <= 0f || textSize <= 0f) return null
+        val x = margin.coerceAtMost(width / 2f)
+        // A baseline [textSize] below the panel's top edge is the lowest one whose
+        // glyphs still fit above the kept area.
+        val above = keptTop - margin
+        if (above - textSize >= 0f) return floatArrayOf(x, above)
+        val below = keptBottom + margin + textSize
+        if (below <= height - margin) return floatArrayOf(x, below)
+        return null
+    }
+
     /** The one-line truth under the viewfinder, or null when there is nothing to admit. */
     fun coverageNote(visibleFraction: Float): String? {
         if (visibleFraction >= 0.995f) return null

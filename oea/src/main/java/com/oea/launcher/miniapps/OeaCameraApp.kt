@@ -584,10 +584,10 @@ object OeaCameraApp {
         val gridOverlay = GridOverlayView(host, grid)
         // The preview is the sensor's full frame; the crop guide shows what the
         // chosen aspect will actually keep, so 1:1 is never a surprise.
-        gridOverlay.setAspect(OeaCameraOptics.frameAspect(aspect.ratio, host.resources.configuration.orientation != android.content.res.Configuration.ORIENTATION_LANDSCAPE))
+        gridOverlay.setAspect(OeaCameraOptics.stillAspect(aspect.ratio, host.resources.configuration.orientation != android.content.res.Configuration.ORIENTATION_LANDSCAPE))
         root.addView(gridOverlay, FrameLayout.LayoutParams(-1, -1))
         root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-            gridOverlay.setAspect(OeaCameraOptics.frameAspect(aspect.ratio, root.height >= root.width))
+            gridOverlay.setAspect(OeaCameraOptics.stillAspect(aspect.ratio, root.height >= root.width))
         }
         root.addView(studioOverlay, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
         textureView.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
@@ -704,8 +704,11 @@ object OeaCameraApp {
                         previewBufferAspect = aspectOfBuffer
                         previewTurn = turn
                         layoutViewfinder()
+                        // A guide is about the saved file, so it is given the still's
+                        // shape. Its own width/height is the viewfinder panel, which
+                        // is where the comparison to the frame actually happens.
                         gridOverlay.setAspect(
-                            OeaCameraOptics.previewContainerAspect(aspectOfBuffer, turn, root.height >= root.width)
+                            OeaCameraOptics.stillAspect(aspect.ratio, root.height >= root.width)
                         )
                     }
                 }
@@ -843,7 +846,7 @@ object OeaCameraApp {
             p.edit().putString(KEY_ASPECT, aspect.name).apply()
             cameraHelper.setAspect(aspect)
             layoutViewfinder()
-            gridOverlay.setAspect(OeaCameraOptics.frameAspect(aspect.ratio, textureView.height >= textureView.width))
+            gridOverlay.setAspect(OeaCameraOptics.stillAspect(aspect.ratio, textureView.height >= textureView.width))
             refreshChips()
         }
         flashChip.setOnClickListener {
@@ -913,7 +916,7 @@ object OeaCameraApp {
                         p.edit().putString(KEY_ASPECT, chosen.name).apply()
                         cameraHelper.setAspect(chosen)
                         layoutViewfinder()
-                        gridOverlay.setAspect(OeaCameraOptics.frameAspect(chosen.ratio, host.resources.configuration.orientation != android.content.res.Configuration.ORIENTATION_LANDSCAPE))
+                        gridOverlay.setAspect(OeaCameraOptics.stillAspect(chosen.ratio, host.resources.configuration.orientation != android.content.res.Configuration.ORIENTATION_LANDSCAPE))
                         refreshChips()
                     },
                     onVisualChange = { refreshLevelUi(); refreshStudio() },
@@ -1280,9 +1283,12 @@ object OeaCameraApp {
             val smoothFaces = privacyBlur(host)
             val hdr = p.getBoolean(KEY_HDR, false)
             val withLocation = p.getBoolean(KEY_LOCATION, false)
+            // The crop asked of the saved file: exactly the shape the guide over the
+            // viewfinder drew, from the same function, so the shaded band and the
+            // finished photograph cannot disagree.
             val cropAspect = if (aspect == AspectMode.FULL && textureView.width > 0 && textureView.height > 0)
-                textureView.width.toFloat() / textureView.height else OeaCameraOptics.frameAspect(
-                    aspect.ratio, root.height >= root.width)
+                textureView.width.toFloat() / textureView.height
+            else OeaCameraOptics.stillAspect(aspect.ratio, root.height >= root.width)
             CAPTURE.execute {
                 val saved = saveFrame(
                     host = host,
@@ -2513,20 +2519,21 @@ object OeaCameraApp {
             invalidate()
         }
 
+        /**
+         * Which part of *this panel* the still will keep, or null when it keeps it all.
+         *
+         * The panel is not the window and it is not the chip. It is the viewfinder —
+         * the upright shape of the camera buffer — and the guide is a statement
+         * about the file, so the two have to be compared to each other. They used
+         * to be handed the same number, which made this question unanswerable: a
+         * 9:16 panel under a 1:1 chip keeps the middle 56% of its height, and the
+         * guide drew nothing, so the saved photograph lost the top and bottom of
+         * what the user had framed.
+         */
         private fun cropRect(w: Float, h: Float): RectF? {
-            if (aspectRatio <= 0f) return null
-            val cropWidth: Float
-            val cropHeight: Float
-            if (w / h > aspectRatio) {
-                cropHeight = h
-                cropWidth = h * aspectRatio
-            } else {
-                cropWidth = w
-                cropHeight = w / aspectRatio
-            }
-            // A crop that is within a percent of the whole frame is the frame itself.
-            if (w - cropWidth < w * 0.01f && h - cropHeight < h * 0.01f) return null
-            return RectF((w - cropWidth) / 2f, (h - cropHeight) / 2f, (w + cropWidth) / 2f, (h + cropHeight) / 2f)
+            if (aspectRatio <= 0f || w <= 0f || h <= 0f) return null
+            val rect = OeaCameraOptics.keptAreaPixels(w, h, w / h, aspectRatio) ?: return null
+            return RectF(rect[0], rect[1], rect[2], rect[3])
         }
 
         override fun onDraw(canvas: Canvas) {
@@ -2539,9 +2546,29 @@ object OeaCameraApp {
                 canvas.drawRect(0f, crop.top, crop.left, crop.bottom, shadePaint)
                 canvas.drawRect(crop.right, crop.top, w, crop.bottom, shadePaint)
                 canvas.drawRect(crop, cropPaint)
-                val label = "Saved area"
-                canvas.drawText(label, crop.left + 10f, crop.top + 22f, labelPaint)
+                // A label written on the kept area is a label on top of the
+                // photograph. It goes in the shaded band, and when neither band is
+                // tall enough it is left out rather than covering the picture.
+                OeaCameraOptics.guideLabelPosition(
+                    width = w,
+                    height = h,
+                    keptTop = crop.top,
+                    keptBottom = crop.bottom,
+                    textSize = labelPaint.textSize,
+                    margin = 10f * resources.displayMetrics.density
+                )?.let { spot -> canvas.drawText("Saved area", spot[0], spot[1], labelPaint) }
             }
+            // Grid guides belong to the picture. Drawing them over the shaded band
+            // put the thirds of the photograph in the part that is thrown away.
+            if (crop != null) {
+                canvas.save()
+                canvas.clipRect(crop)
+            }
+            drawGrid(canvas, w, h)
+            if (crop != null) canvas.restore()
+        }
+
+        private fun drawGrid(canvas: Canvas, w: Float, h: Float) {
             if (mode == GridMode.OFF) return
             when (mode) {
                 GridMode.GRID_3X3 -> {
