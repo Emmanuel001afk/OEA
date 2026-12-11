@@ -132,7 +132,7 @@ internal object PocketRuntime {
      */
     fun createResources(
         base: File,
-        splits: List<File],
+        splits: List<File>,
         hostApk: File,
         hostResources: android.content.res.Resources
     ): android.content.res.Resources {
