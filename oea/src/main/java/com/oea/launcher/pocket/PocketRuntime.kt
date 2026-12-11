@@ -100,9 +100,10 @@ internal object PocketRuntime {
         base: File,
         splits: List<File>,
         libDir: File?
-    ): dalvik.system.PathClassLoader {
+    ): dalvik.system.BaseDexClassLoader {
         val parent = PocketRuntime::class.java.classLoader
-        return object : dalvik.system.PathClassLoader(
+        // BaseDexClassLoader, not PathClassLoader: PathClassLoader is final.
+        return object : dalvik.system.BaseDexClassLoader(
             PocketClassLoaderPolicy.dexPath(base, splits),
             libDir?.absolutePath,
             parent
@@ -114,7 +115,7 @@ internal object PocketRuntime {
                             val loaded = findLoadedClass(name) ?: findClass(name)
                             if (resolve) resolveClass(loaded)
                             return loaded
-                        } catch (_: ClassNotFoundException) {
+                        } catch (ignored: ClassNotFoundException) {
                             // Not in the app's dex — the parent may still have it.
                         }
                     }
