@@ -1,0 +1,147 @@
+package com.oea.launcher.pocket
+
+import java.io.File
+
+/** Which side of a pocket class loader answers for a class name first. */
+internal enum class Delegation { PARENT, APP }
+
+/**
+ * The delegation rules for a pocket instance's class loader — the decision
+ * logic above the Android loader, written where it can be unit-tested.
+ *
+ * A pocket app's code loads inside OEA's process, so two copies of many
+ * libraries exist in the same VM: the app's, packed in its dex, and OEA's,
+ * already loaded. Class loading decides which copy wins, and getting it
+ * wrong is not a bug but a different app:
+ *
+ *  - **Parent-first** — everything that must exist exactly once per process:
+ *    the platform (`java.`, `android.`, `dalvik.`, `org.json.`), and OEA's
+ *    own code (`com.oea.`). An app that bundled a class under these
+ *    namespaces must never shadow them: one `java.lang.String` copy is a
+ *    curiosity, one `com.oea.` copy is an app rewriting its host.
+ *  - **App-first** — everything else, including the libraries the app *did*
+ *    bundle (`androidx.`, `kotlin.`, `kotlinx.`, `okhttp3.` …). Parent-first
+ *    here would silently run the app against OEA's versions of its own
+ *    dependencies — version skew that fails three screens deep instead of
+ *    at startup. Two copies of kotlinx.coroutines in one process is normal;
+ *    class loaders keep their statics apart.
+ *
+ * The adapter in [PocketRuntime.createClassLoader] falls back to the other
+ * side when the primary side has no answer (`ClassNotFoundException`), so a
+ * missing class degrades to "found it elsewhere" rather than dying — the
+ * rules above decide the *first* choice, which is the one that matters.
+ */
+internal object PocketClassLoaderPolicy {
+
+    private val parentFirstPrefixes = listOf(
+        "java.", "javax.", "jdk.", "sun.", "com.sun.",
+        "android.", // the framework — NOT androidx, which apps bundle themselves
+        "dalvik.", "libcore.", "org.json.",
+        "com.oea."  // the host: the app never provides its host's classes
+    )
+
+    fun delegationFor(className: String): Delegation =
+        if (parentFirstPrefixes.any { className.startsWith(it) }) Delegation.PARENT
+        else Delegation.APP
+
+    /**
+     * The dex path for the loader: base APK first, then splits, in the
+     * platform's path-separator format — the same file set the cloner and
+     * the security scanner read (`sourceDir + splitSourceDirs`).
+     */
+    fun dexPath(base: File, splits: List<File>): String =
+        (listOf(base) + splits).joinToString(File.pathSeparator) { it.absolutePath }
+
+    /**
+     * The APKs whose resources a pocket instance must see, base first.
+     *
+     * The caller adds the host's own APK after these, so the asset manager
+     * can resolve anything shared; the app's package comes first either way.
+     */
+    fun assetPaths(base: File, splits: List<File>): List<File> = listOf(base) + splits
+}
+
+/**
+ * The runtime half of a pocket instance: the class loader and the resources
+ * that give a foreign app a process to run in without installing it.
+ *
+ * What this deliberately does NOT do: take over `ActivityThread`, hook
+ * `Instrumentation` system-wide, or touch anything outside one instance's
+ * paths. The loader is constructed per instance; containment (a crash closes
+ * this window, not OEA) is the barrier's job in a later slice.
+ *
+ * **Sign-in and sign-up are requirements, not extras** (user's standing
+ * rule): everything a login flow needs runs in-process — the app's full UI
+ * stack, TLS through OEA's `INTERNET` permission, and this instance's own
+ * data directory for its session tokens. The one documented v1 limit is
+ * WebView-based logins: the framework keeps one WebView data directory per
+ * process, so a pocket app sharing it with OEA's own WebViews uses that one
+ * directory. Native login UI (what WhatsApp, Telegram and most apps ship)
+ * is unaffected.
+ *
+ * The Android-facing constructors ([createClassLoader], [createResources])
+ * are thin adapters over [PocketClassLoaderPolicy] and [PocketIdentities];
+ * the decisions above them are what the unit tests hold.
+ */
+internal object PocketRuntime {
+
+    /**
+     * The class loader for one pocket instance: parent is OEA's own loader
+     * (reached through this object's defining class), dex path is the
+     * app's base plus splits, native libraries come from [libDir] when the
+     * app ships any.
+     *
+     * App-first classes are resolved inside the synchronized class-loading
+     * lock like any well-behaved loader; a `ClassNotFoundException` falls
+     * through to the parent's answer, so the policy decides the first try
+     * and the fallback catches the rest.
+     */
+    fun createClassLoader(
+        base: File,
+        splits: List<File>,
+        libDir: File?
+    ): dalvik.system.PathClassLoader {
+        val parent = PocketRuntime::class.java.classLoader
+        return object : dalvik.system.PathClassLoader(
+            PocketClassLoaderPolicy.dexPath(base, splits),
+            libDir?.absolutePath,
+            parent
+        ) {
+            override fun loadClass(name: String, resolve: Boolean): Class<*> {
+                if (PocketClassLoaderPolicy.delegationFor(name) == Delegation.APP) {
+                    synchronized(getClassLoadingLock(name)) {
+                        try {
+                            val loaded = findLoadedClass(name) ?: findClass(name)
+                            if (resolve) resolveClass(loaded)
+                            return loaded
+                        } catch (_: ClassNotFoundException) {
+                            // Not in the app's dex — the parent may still have it.
+                        }
+                    }
+                }
+                return super.loadClass(name, resolve)
+            }
+        }
+    }
+
+    /**
+     * A `Resources` over the app's APKs (and the host's, appended), so the
+     * app's `R.layout` ids resolve against the app's own resource table
+     * rather than OEA's. Constructed fresh per instance — resources are
+     * stateful (configuration, density) and must not be shared.
+     */
+    fun createResources(
+        base: File,
+        splits: List<File],
+        hostApk: File,
+        hostResources: android.content.res.Resources
+    ): android.content.res.Resources {
+        val assets = android.content.res.AssetManager()
+        for (apk in PocketClassLoaderPolicy.assetPaths(base, splits) + hostApk) {
+            assets.addAssetPath(apk.absolutePath)
+        }
+        return android.content.res.Resources(
+            assets, hostResources.displayMetrics, hostResources.configuration
+        )
+    }
+}

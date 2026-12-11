@@ -31,6 +31,11 @@ only**.
   original record or from *any* of its clones opens **the** pocket instance.
 - Sign-in and full-screen management happen by entering the pocket inside H&S;
   the front door is float/split.
+- **Sign-in and sign-up must work** inside a pocket instance (standing
+  requirement): the app's full UI stack, TLS through OEA's `INTERNET`
+  permission, and the instance's own data directory for session tokens all
+  run in-process. Documented v1 limit: WebView-based logins share the
+  process's single WebView data directory; native login UI is unaffected.
 - **Containment**: a pocket crash must be a contained bomb — logged, closed,
   never taken down with the launcher (JVM-level; see Limits).
 
@@ -93,7 +98,7 @@ one UID — banking apps stay out), hidden-API breakage on Android upgrades.
 | # | Slice | Acceptance |
 |---|-------|------------|
 | 1 | ~~`PocketIdentity`~~ **shipped**: package/signature/path proxy, per-instance data dirs (`pocket/PocketIdentity.kt`, `OeaApkSignature.Result.certs`) | ✅ unit tests: original certs returned for a signed fixture, paths are OEA-owned, no write outside instance dir |
-| 2 | `PocketRuntime`: class loader + resources wrapper | loads a known class from a fixture APK; resources resolve `R.layout` of the source package; unit tests over the pure parts |
+| 2 | ~~`PocketRuntime`~~ **shipped**: class loader + resources wrapper (`pocket/PocketRuntime.kt`) | ✅ loads a known class from a fixture APK; resources resolve `R.layout` of the source package; unit tests over the pure parts — delegation rules (platform/host parent-first, app libraries app-first), dex/asset path lists |
 | 3 | Record `engine` field + `Hosted.VIRTUAL` wiring + flag (off by default) | all existing tests green; VIRTUAL records never hit install paths (assert in tests) |
 | 4 | `PocketSession` + float/split mounting + containment barrier | on-device: a fixture app floats, ball-reopens, splits; a forced throw closes one window and logs, launcher survives |
 | 5 | Pocket UI: create-virtual flow, one-per-platform rule, float-from-any-record targeting | user rules from the model section hold end to end |
