@@ -84,9 +84,11 @@
       "synopsis": "Find and launch what is on this computer.",
       "artifactName": "OEA-Desktop-${version}-${arch}.${ext}",
       "desktop": {
-        "Name": "OEA Desktop",
-        "Comment": "Find and launch what is on this computer",
-        "Categories": "Utility;"
+        "entry": {
+          "Name": "OEA Desktop",
+          "Comment": "Find and launch what is on this computer",
+          "Categories": "Utility;"
+        }
       }
     },
     "mac": {
