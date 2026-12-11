@@ -28,6 +28,15 @@ internal object OeaHnsCloneLauncher {
         // phone. Without this the record could say "installed" about a package that
         // is gone, or about one some other key signed -- and this would launch it.
         val record = OeaHnsCloneInstall.reconcile(context, record)
+        // OEA's own apps are OEA: launch the component directly. There is no
+        // clone package to look for — and never will be — so the installed
+        // branch below would find nothing and drop the user in the runner.
+        if (record.ownApp && record.sourceClass.isNotBlank()) {
+            val own = Intent().setClassName(context.packageName, record.sourceClass)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+            if (runCatching { context.startActivity(own) }.isSuccess) return
+            // The component is gone (renamed build); fall through to the host.
+        }
         if (record.installed) {
             if (launchInstalled(context, record)) return
             // The package is recorded as installed but Android no longer has it —
