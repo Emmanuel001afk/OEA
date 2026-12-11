@@ -2,6 +2,7 @@ package com.oea.launcher.hns
 
 import android.app.Activity
 import android.app.PendingIntent
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
@@ -167,15 +168,61 @@ internal object OeaHnsCloneInstall {
     fun markInstalled(context: Context, cloneId: String, clonePackage: String) {
         val current = OeaHnsStore.byId(context, cloneId) ?: return
         if (current.installedPackage == clonePackage) return
-        OeaHnsStore.update(
-            context,
-            current.copy(installedPackage = clonePackage, importedApkPath = "")
-        )
+        val updated = current.copy(installedPackage = clonePackage, importedApkPath = "")
+        OeaHnsStore.update(context, updated)
+        // The clone is on the phone now, so its launcher icon can be told where it
+        // belongs. Until this ran, a fresh clone landed in the app drawer whatever
+        // the user had asked for.
+        applyLauncherVisibility(context, updated)
     }
 
     /** The package a clone of [record]'s source app always gets. */
     fun clonePackageOf(record: OeaHnsStore.CloneRecord): String =
         OeaAxmlPatcher.suggestedClonePackage(record.sourcePackage)
+
+    /**
+     * Makes the phone agree with [record] about whether this clone has a Home icon.
+     *
+     * A clone is a real installed app, and its launcher activity puts it in the app
+     * drawer whether or not OEA's record says it should be there. The record is only
+     * OEA's memory of the user's choice; the component's enabled state is what the
+     * launcher actually reads. Toggling "show on OEA Home" used to rewrite only the
+     * memory, so clones stayed in the drawer after being told to stay inside H&S.
+     *
+     * Pocket clones are created with the icon off, which is what keeps them out of
+     * the drawer: the Pocket holds the copy that multitasking targets, and the apps
+     * the user deliberately cloned are the ones that belong on Home.
+     */
+    fun applyLauncherVisibility(context: Context, record: OeaHnsStore.CloneRecord) {
+        val pkg = record.installedPackage.ifBlank { clonePackageOf(record) }
+        if (!pkg.startsWith(OeaAxmlPatcher.CLONE_PACKAGE_ROOT)) return
+        val pm = context.packageManager
+        val launchables = runCatching {
+            pm.queryIntentActivities(
+                Intent(Intent.ACTION_MAIN)
+                    .addCategory(Intent.CATEGORY_LAUNCHER)
+                    .setPackage(pkg),
+                0
+            )
+        }.getOrDefault(emptyList())
+        if (launchables.isEmpty()) return
+        val wanted = if (record.visibleOnLauncher) {
+            PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+        } else {
+            PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+        }
+        launchables.forEach { resolved ->
+            runCatching {
+                pm.setComponentEnabledSetting(
+                    ComponentName(pkg, resolved.activityInfo.name),
+                    wanted,
+                    PackageManager.DONT_KILL_APP
+                )
+            }.onFailure {
+                android.util.Log.w("OeaHns", "Could not set Home visibility for $pkg", it)
+            }
+        }
+    }
 
     /**
      * True when [packageName] is installed and is a clone OEA built.
@@ -320,6 +367,9 @@ internal object OeaHnsCloneInstall {
         val ours = found != null && isOurClone(context, found)
         val updated = reconcileRecord(record, found != null, ours)
         if (updated != record) OeaHnsStore.update(context, updated)
+        // Also catches clones that were installed before visibility was ever applied:
+        // the first time one is opened, its icon is put where the record says.
+        if (updated.installed) applyLauncherVisibility(context, updated)
         return updated
     }
 
