@@ -344,15 +344,14 @@ internal object PocketSession {
             .invoke(null)
     }.getOrNull()
 
-    private fun instrumentationOf(activityThread: Any?): Instrumentation? =
-        (activityThread ?: return null)
-            .let { thread ->
-                runCatching {
-                    thread.javaClass.getDeclaredField("mInstrumentation")
-                        .apply { isAccessible = true }
-                        .get(thread) as? Instrumentation
-                }.getOrNull()
-            }
+    private fun instrumentationOf(activityThread: Any?): Instrumentation? {
+        if (activityThread == null) return null
+        return runCatching {
+            activityThread.javaClass.getDeclaredField("mInstrumentation")
+                .apply { isAccessible = true }
+                .get(activityThread) as? Instrumentation
+        }.getOrNull()
+    }
 
     /** performCreate when the platform exposes it, onCreate otherwise. */
     private fun create(activity: Activity) {
