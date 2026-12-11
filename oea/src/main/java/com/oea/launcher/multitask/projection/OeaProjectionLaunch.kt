@@ -1,6 +1,7 @@
 package com.oea.launcher.multitask.projection
 
 import android.accessibilityservice.AccessibilityService
+import com.oea.launcher.privilege.OeaAdbAuthority
 import android.app.ActivityManager
 import android.app.ActivityOptions
 import android.app.Presentation
@@ -427,6 +428,22 @@ object OeaProjectionLaunch {
             if (attempt.landed) anyLanded = true
         }
 
+        // ---- Step 3a2: the shell route -------------------------------------
+        // Every route above asks Android as OEA, and Android refuses: an ordinary
+        // uid is neither the display's owner nor the holder of
+        // INTERNAL_SYSTEM_WINDOW. The shell uid is both, so the same launch is
+        // issued through the shell bridge instead. This is the only route that can
+        // put a third-party activity on a display OEA created, and it is skipped
+        // entirely when OEA Authority is not paired.
+        if (!anyLanded && OeaAdbAuthority.isSessionReady()) {
+            val shellAttempt = OeaShellDisplayLaunch.startOnDisplay(
+                host.displayId, packageName, activityName, controller
+            )
+            attempts += shellAttempt
+            evidence += shellAttempt.toEvidenceLine()
+            if (shellAttempt.landed) anyLanded = true
+        }
+
         // ---- Step 3b: the re-parent route ----------------------------------
         // Start the starter with NO launch options (it lands on the phone,
         // transparent and untouchable), then move its task to the display.
@@ -523,6 +540,12 @@ object OeaProjectionLaunch {
             val reparentTried = reparentAttempts.isNotEmpty()
             val reparentAccepted = reparentAttempts.any { it.ok }
             val headline = when {
+                displayRefused && !OeaAdbAuthority.isSessionReady() ->
+                    "Android refused to start the activity on OEA's private display (the " +
+                        "SecurityException mentioning launchDisplayId). OEA's shell route can " +
+                        "override that refusal — the shell uid holds the permission Android " +
+                        "demands and an ordinary app does not — but it needs OEA Authority " +
+                        "paired first. Pair it in OEA Settings › Access Doctor, then float again."
                 displayRefused && reparentTried && !reparentAccepted ->
                     "This phone blocks the projection architecture: it refuses to start OEA's own " +
                         "starter on OEA's private display (the SecurityException mentioning " +

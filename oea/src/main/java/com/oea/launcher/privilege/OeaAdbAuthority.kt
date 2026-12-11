@@ -243,6 +243,18 @@ object OeaAdbAuthority {
         if (Regex("cmd package set-home-activity $packageName/$packageName\\.[A-Za-z0-9_.]+").matches(command)) return true
         if (Regex("pm grant $packageName $GRANTABLE_PERMISSION").matches(command)) return true
 
+        // The one route that can place a third-party activity on a display OEA
+        // created: the shell uid holds INTERNAL_SYSTEM_WINDOW, which Android's
+        // launch policy allows to start an activity on any display, where an
+        // ordinary app uid is refused. Restricted to an explicit component on an
+        // explicit display, both matched as plain dotted identifiers, so this
+        // cannot be composed into a second command.
+        if (Regex(
+                "am start --user 0 --display \\d{1,5} -n " +
+                    "[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+/[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+"
+            ).matches(command)
+        ) return true
+
         // OEA granting itself the one signature permission that makes the direct write
         // path work. Named explicitly rather than folded into GRANTABLE_PERMISSION,
         // because granting this to *another* app is a different and much larger thing.
