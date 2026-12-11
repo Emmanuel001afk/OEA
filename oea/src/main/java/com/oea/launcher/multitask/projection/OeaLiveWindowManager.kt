@@ -59,6 +59,66 @@ object OeaLiveWindowManager {
     /** True when a live window can be started right now. */
     fun canStart(): Boolean = serviceRef != null && count() < MAX_WINDOWS
 
+    /**
+     * Everything that decides whether [packageName] can be floated, in one report.
+     *
+     * Floating crosses four gates, and from the outside they look identical: nothing
+     * appears. The clone may not be installed, the assistant may be off, Android may
+     * refuse the activity, or the display may fail to be created. Naming the one that
+     * stopped it -- with the values that decided it -- is the difference between
+     * reading a failure and guessing at it.
+     */
+    fun diagnose(
+        context: android.content.Context,
+        packageName: String,
+        className: String? = null
+    ): String {
+        val pm = context.packageManager
+        val sb = StringBuilder()
+        fun line(label: String, value: String) {
+            sb.append(label).append(": ").append(value).append('\n')
+        }
+        line("package", packageName)
+        line(
+            "assistant",
+            if (serviceRef != null) "on" else "OFF - OEA Assistant (accessibility) is not running"
+        )
+        line(
+            "overlay",
+            if (android.provider.Settings.canDrawOverlays(context)) "allowed" else "not allowed"
+        )
+        val installed = runCatching { pm.getPackageInfo(packageName, 0); true }.getOrDefault(false)
+        line(
+            "installed",
+            if (installed) "yes" else "NO - nothing is installed under this name"
+        )
+        val launch = com.oea.launcher.multitask.OeaMultitaskIntents
+            .resolve(context, packageName, className)
+        line(
+            "launch activity",
+            launch?.component?.className ?: "NONE - OEA is not allowed to open anything in it"
+        )
+        val policy = OeaProjectionPolicy.check(context, packageName, launch?.component?.className)
+        line(
+            "allowEmbedded",
+            when (policy.verdict) {
+                OeaProjectionPolicy.Verdict.PROJECTABLE -> "declared - Android's gate can pass"
+                OeaProjectionPolicy.Verdict.BLOCKED -> "NOT DECLARED - Android will refuse this activity"
+                OeaProjectionPolicy.Verdict.UNKNOWN -> "unreadable - " + policy.detail
+            }
+        )
+        val flags = launch?.component?.className?.let { name ->
+            runCatching {
+                pm.getActivityInfo(android.content.ComponentName(packageName, name), 0).flags
+            }.getOrNull()
+        }
+        if (flags != null) {
+            val embedded = (flags and 0x80000000.toInt()) != 0
+            line("activity flags", "allowEmbedded bit " + if (embedded) "SET" else "CLEAR")
+        }
+        return sb.toString().trim()
+    }
+
     /** Number of sessions that still occupy a window slot. */
     fun count(): Int {
         prune()

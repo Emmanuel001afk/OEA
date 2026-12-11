@@ -64,6 +64,24 @@ object OeaHnsApp {
     /** Whether the Pocket is currently listing everything or only the preview. */
     private var pocketExpanded = false
 
+    /**
+     * A float failure, with the diagnosis that says which gate stopped it.
+     *
+     * "Could not float" on its own sends the user back to guessing. Appended to it is
+     * what the phone actually reports: whether the clone is installed, whether the
+     * assistant is running, and whether the activity carries the one attribute
+     * Android demands of anything drawn on a private display.
+     */
+    private fun floatFailure(
+        host: android.app.Activity,
+        clone: OeaHnsStore.CloneRecord,
+        message: String
+    ): String {
+        val pkg = clone.installedPackage.ifBlank { clone.sourcePackage }
+        return message + "\n\n" +
+            com.oea.launcher.multitask.projection.OeaLiveWindowManager.diagnose(host, pkg)
+    }
+
     const val REQ_IMPORT_APK = 0x4841
     const val REQ_IMPORT_VAULT = 0x4842
 
@@ -467,7 +485,7 @@ object OeaHnsApp {
                         // A float that cannot happen stays on screen. A toast was the
                         // wrong shape for it: gone in two seconds, with the one sentence
                         // that named the blocker.
-                        kit.confirm("Could not float ${clone.displayLabel}", out.message, "OK") { }
+                        kit.confirm("Could not float ${clone.displayLabel}", floatFailure(host, clone, out.message), "OK") { }
                     } else {
                         onToast(out.message)
                     }
@@ -643,7 +661,7 @@ object OeaHnsApp {
                     if (res.needsOverlayPermission) {
                         OeaHnsFloatManager.openOverlayPermissionSetup(host)
                     } else if (!res.success) {
-                        kit.confirm("Could not float ${clone.displayLabel}", res.message, "OK") { }
+                        kit.confirm("Could not float ${clone.displayLabel}", floatFailure(host, clone, res.message), "OK") { }
                         onReload()
                     } else {
                         onToast(res.message)
@@ -746,7 +764,8 @@ object OeaHnsApp {
                                 val out = OeaHnsFloatManager.openFloating(host, clone)
                                 if (out.needsOverlayPermission) OeaHnsFloatManager.openOverlayPermissionSetup(host)
                                 else if (!out.success) kit.confirm(
-                                    "Could not float ${clone.displayLabel}", out.message, "OK"
+                                    "Could not float ${clone.displayLabel}",
+                                    floatFailure(host, clone, out.message), "OK"
                                 ) { }
                                 else onToast(out.message)
                             },
@@ -912,7 +931,8 @@ object OeaHnsApp {
                 val res = OeaHnsFloatManager.openFloating(host, clone)
                 if (res.needsOverlayPermission) OeaHnsFloatManager.openOverlayPermissionSetup(host)
                 else if (!res.success) kit.confirm(
-                    "Could not float ${clone.displayLabel}", res.message, "OK"
+                    "Could not float ${clone.displayLabel}",
+                    floatFailure(host, clone, res.message), "OK"
                 ) { }
                 else onToast(res.message)
             }
