@@ -465,6 +465,84 @@ def check_receiver_calls(rel: str, src: str, kits: dict[str, set[str]], receiver
 
 # ------------------------------------------------------------------ manifest
 
+KOTLIN_ESCAPES = set("btnr\\\"'$u") | set("bf") | {"\\"}
+
+RAW_START = '"""'
+
+
+def check_string_escapes(rel, src):
+    """Escapes Kotlin accepts inside an ordinary string or char literal.
+
+    The compiler refuses an escape it does not know. A raw literal takes none at
+    all — but a plain quote ends a raw literal early, and what follows is ordinary
+    code with ordinary escapes. That distinction is a compile error nothing else
+    here catches until CI, so it is caught here.
+    """
+    problems = []
+    i, n, line = 0, len(src), 1
+    while i < n:
+        c = src[i]
+        if c == "\n":
+            line += 1
+            i += 1
+            continue
+        if src.startswith("//", i):
+            j = src.find("\n", i)
+            i = n if j < 0 else j
+            continue
+        if src.startswith("/*", i):
+            j = src.find("*/", i + 2)
+            stop = n if j < 0 else j + 2
+            line += src.count("\n", i, stop)
+            i = stop
+            continue
+        if src.startswith(RAW_START, i):
+            # The first `"""` after the opening one closes it; any quotes run into
+            # it belong to the content.
+            j = src.find(RAW_START, i + 3)
+            if j < 0:
+                i = n
+                continue
+            while j > i + 3 and src[j - 1] == '"':
+                j -= 1
+            line += src.count("\n", i, j)
+            i = j + 3
+            continue
+        if c in ('"', "'"):
+            quote = c
+            j = i + 1
+            while j < n:
+                if src[j] == "\\":
+                    nxt = src[j + 1] if j + 1 < n else ""
+                    if quote == '"' and nxt == "u":
+                        hexes = src[j + 2:j + 6]
+                        if len(hexes) == 4 and all(h in "0123456789abcdefABCDEF" for h in hexes):
+                            j += 6
+                            continue
+                        problems.append(
+                            "%s:%d: '\\u' needs four hex digits in a Kotlin string" % (rel, line)
+                        )
+                        j += 2
+                        continue
+                    if nxt not in KOTLIN_ESCAPES:
+                        problems.append(
+                            "%s:%d: unsupported escape '\\%s' in a Kotlin literal" % (rel, line, nxt)
+                        )
+                    if nxt == "n":
+                        line += 1
+                    j += 2
+                    continue
+                if src[j] == quote or (quote == "'" and src[j] == "\n"):
+                    break
+                if src[j] == "\n":
+                    line += 1
+                j += 1
+            i = j + 1
+            continue
+        i += 1
+    return problems
+
+
 def check_manifest_classes(path: str) -> list[str]:
     src = open(path, encoding="utf-8").read()
     gradle = os.path.join(os.path.dirname(os.path.dirname(path)), "build.gradle")
@@ -971,6 +1049,14 @@ def main() -> int:
         p = os.path.join(ROOT, manifest)
         if os.path.exists(p):
             problems += check_manifest_classes(p)
+
+    # Every Kotlin file: an escape the compiler rejects is a build failure that CI
+    # would only find minutes later.
+    for f in files:
+        if f.endswith(".kt"):
+            problems += check_string_escapes(
+                os.path.relpath(f, ROOT).replace(os.sep, "/"), open(f, encoding="utf-8").read()
+            )
 
     problems += check_inherited_nested_types()
     problems += check_app_registration()

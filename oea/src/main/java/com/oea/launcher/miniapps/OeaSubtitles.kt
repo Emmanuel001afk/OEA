@@ -59,9 +59,14 @@ object OeaSubtitles {
      * on most of them. What is left is still recognisably the film.
      */
     fun safeFileName(title: String): String {
+        // Not a regular expression: a range of control characters is the one thing
+        // Kotlin strings and Java regexes spell differently, and a wrong escape in a
+        // regex literal is a compile error rather than a small bug. A filter says
+        // exactly what it means and cannot be got wrong.
         val cleaned = title
-            .replace(Regex("""[\\/:*?"<>|\u0000-\u001F]"""), " ")
-            .replace(Regex("\s+"), " ")
+            .map { if (it in UNUSABLE_IN_A_FILE_NAME) ' ' else it }
+            .joinToString("")
+            .replace(Regex("\\s+"), " ")
             .trim()
             .trimEnd('.')
             .trim()
@@ -69,6 +74,10 @@ object OeaSubtitles {
         // a title is not cut down to nothing recognisable.
         return cleaned.take(120).ifBlank { "subtitles" }
     }
+
+    /** The characters no file name on this phone can contain, and the control ones. */
+    private val UNUSABLE_IN_A_FILE_NAME: Set<Char> =
+        setOf('\\', '/', ':', '*', '?', '"', '<', '>', '|') + (0..31).map { it.toChar() }
 
     /**
      * One subtitle track.
