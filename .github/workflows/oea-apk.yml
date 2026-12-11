@@ -1980,6 +1980,42 @@ jobs:
             done
             exit 1
           fi
+      - name: Verify how a clone is shown, installed and floated
+        run: |
+          set -euo pipefail
+          RT=oea/src/main/java/com/oea/launcher/hns/OeaHnsRuntime.kt
+          HO=oea/src/main/java/com/oea/launcher/hns/OeaHnsHostActivities.kt
+          CI=oea/src/main/java/com/oea/launcher/hns/OeaHnsCloneInstall.kt
+          CA=oea/src/main/java/com/oea/launcher/hns/OeaHnsCloneInstallActivity.kt
+          FL=oea/src/main/java/com/oea/launcher/hns/OeaHnsFloatManager.kt
+          FH=oea/src/main/java/com/oea/launcher/hns/OeaHnsFloatHostActivity.kt
+          # An installed clone is a real app, so it must never be shown the "not
+          # installed" notice. The runtime used to fall through to that notice for
+          # every record that was not an OEA mini-app, without asking the record.
+          grep -Fq 'enum class Hosted' "$RT"
+          grep -Fq 'fun howToShow(record: OeaHnsStore.CloneRecord): Hosted' "$RT"
+          grep -Fq 'if (howToShow(record) == Hosted.NOT_INSTALLED)' "$RT"
+          grep -Fq 'OeaHnsRuntime.howToShow(record) == OeaHnsRuntime.Hosted.LIVE_WINDOW' "$HO"
+          # A split pane hosts the installed clone on a display OEA owns, instead of
+          # filling the pane with a notice about it.
+          grep -Fq 'OeaLiveWindowManager.startInPane(' "$HO"
+          grep -Fq 'private val paneSessions' "$HO"
+          grep -Fq 'OeaLiveWindowManager.stop(it)' "$HO"
+          # The installed notice offers the action that actually opens the clone.
+          grep -Fq 'private fun buildInstalledCloneNotice(' "$RT"
+          # The float host is a host, not a screen: no focus, nothing in Recents.
+          grep -Fq 'FLAG_NOT_FOCUSABLE' "$FH"
+          grep -Fq 'OeaHnsFloatHostActivity.release()' "$FL"
+          # An install is only reported as installed once the package is really there.
+          grep -Fq 'val reallyThere' "$CA"
+          grep -Fq 'val signingConflict' "$CA"
+          # A signing conflict offers the removal OEA can perform itself.
+          grep -Fq 'Remove the old copy and install' "$CA"
+          grep -Fq 'OeaHnsCloneInstall.uninstall(' "$CA"
+          grep -Fq 'fun foreignClonePackage(' "$CI"
+          # The reconcile test knows how a clone is shown, not only whether it is.
+          grep -Fq 'anInstalledCloneIsHostedAsARealAppAndNotAsANotice' \
+            oea/src/test/java/com/oea/launcher/hns/OeaHnsCloneReconcileTest.kt
       - name: Verify the console work
         run: |
           set -euo pipefail

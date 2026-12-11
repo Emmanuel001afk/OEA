@@ -26,6 +26,33 @@ class OeaHnsCloneReconcileTest {
         installedPackage = installed
     )
 
+    /**
+     * An installed clone must never be shown the "not installed" notice.
+     *
+     * Reported from screenshots: a clone that had just installed successfully still
+     * opened on "This clone is not installed on the phone yet" with an Install
+     * button, in a floating window over Home. The runtime answered the question
+     * "should I mount an OEA View?" and, when the answer was no, assumed "not
+     * installed" — a distinction the record could have settled and nobody asked it.
+     *
+     * The whole point of a clone is that it is a real app, so "installed" is not the
+     * same state as "drawable here": it goes on a display OEA owns.
+     */
+    @Test
+    fun anInstalledCloneIsHostedAsARealAppAndNotAsANotice() {
+        val installed = record(installed = "com.oea.hns.app_a1b2c3")
+        assertEquals(OeaHnsRuntime.Hosted.LIVE_WINDOW, OeaHnsRuntime.howToShow(installed))
+        // Not yet installed: nothing to draw, so the honest notice is correct.
+        assertEquals(OeaHnsRuntime.Hosted.NOT_INSTALLED, OeaHnsRuntime.howToShow(record()))
+        // OEA's own apps are Views, installable or not.
+        val own = record().copy(ownApp = true)
+        assertEquals(OeaHnsRuntime.Hosted.OEA_VIEW, OeaHnsRuntime.howToShow(own))
+        // An OEA app is a View even when a package name is present, because the
+        // package is OEA itself.
+        val ownInstalled = record(installed = "com.oea.launcher").copy(ownApp = true)
+        assertEquals(OeaHnsRuntime.Hosted.OEA_VIEW, OeaHnsRuntime.howToShow(ownInstalled))
+    }
+
     @Test
     fun aCloneThePhoneHasButTheRecordForgotBecomesInstalled() {
         val before = record()

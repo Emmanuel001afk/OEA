@@ -115,6 +115,9 @@ object OeaHnsFloatManager {
         // real app is floated. The in-process window below is only for clones that
         // are not installed yet, where the only honest content is the install button.
         if (record.installed && !record.ownApp) {
+            // Nothing was ever mounted for this clone, so a host brought up by an
+            // earlier attempt must not be left holding a task behind the window.
+            OeaHnsFloatHostActivity.release()
             val service = OeaFloatingWindowService.instance()
                 ?: return FloatOutcome(
                     false,

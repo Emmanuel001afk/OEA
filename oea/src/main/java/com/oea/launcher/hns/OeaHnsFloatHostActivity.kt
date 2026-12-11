@@ -23,6 +23,17 @@ class OeaHnsFloatHostActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // It is a host, not a screen. Left focusable it took focus from whatever was
+        // in front of it, and left in Recents it appeared as an "OEA Floating Window"
+        // entry with nothing in it. A clone that was not OEA's own app never mounts
+        // into this activity at all — it opens through OeaLiveWindowManager — so this
+        // host exists purely to give OEA's own Views an Activity to be built in.
+        runCatching {
+            window.addFlags(
+                android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            )
+        }
         OeaFaultShield.guard("hns:float-host:create") {
             instance = this
             val waiting = pending

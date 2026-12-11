@@ -8,6 +8,7 @@ import android.view.View
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import com.oea.launcher.R
+import com.oea.launcher.multitask.projection.OeaLiveWindowManager
 import com.oea.launcher.miniapps.OeaMiniApps
 import com.oea.launcher.ui.OeaKit
 import com.oea.launcher.ui.OeaPalette
@@ -57,6 +58,30 @@ object OeaHnsRuntime {
         fun destroy()
     }
 
+    /**
+     * How a record can actually be shown, decided in one place.
+     *
+     * The three answers are genuinely different, and conflating them is what made an
+     * installed clone announce that it was not installed: [mountInternal] returned the
+     * install notice for anything that was not an OEA mini-app, without asking whether
+     * the clone existed on the phone.
+     *
+     *  - [Hosted.OEA_VIEW]   OEA's own app. Its Views are OEA's code, so they are built
+     *                        and mounted directly.
+     *  - [Hosted.LIVE_WINDOW] A real installed app. Android does not hand one app's
+     *                        views to another, so it goes on a display OEA owns — in a
+     *                        floating window, or inside a split pane.
+     *  - [Hosted.NOT_INSTALLED] No package on the phone yet. The only honest content is
+     *                        the notice and the button that installs it.
+     */
+    enum class Hosted { OEA_VIEW, LIVE_WINDOW, NOT_INSTALLED }
+
+    fun howToShow(record: OeaHnsStore.CloneRecord): Hosted = when {
+        record.ownApp -> Hosted.OEA_VIEW
+        record.installed -> Hosted.LIVE_WINDOW
+        else -> Hosted.NOT_INSTALLED
+    }
+
     fun mount(
         baseContext: Context,
         record: OeaHnsStore.CloneRecord,
@@ -101,7 +126,7 @@ object OeaHnsRuntime {
         onInstallRequested: ((OeaHnsStore.CloneRecord) -> Unit)?
     ): InnerMount {
         // OEA's own mini-apps: build the real View, in OEA's own window.
-        if (record.sourcePackage == appCtx.packageName) {
+        if (howToShow(record) == Hosted.OEA_VIEW && record.sourcePackage == appCtx.packageName) {
             val mini = OeaMiniApps.all.firstOrNull {
                 it.activity.name == record.sourceClass || it.label.equals(record.label, ignoreCase = true)
             }
@@ -123,9 +148,22 @@ object OeaHnsRuntime {
             }
         }
 
-        // Everything else is a clone, and a clone is only drawable once it is a
-        // real installed app. Never a browser. Never a search results page.
-        return buildNotInstalledNotice(themedCtx, record, palette, onInstallRequested)
+        // Everything else is a clone — a real installed app in its own process.
+        // OEA cannot mount another app's views, so an installed one is never drawn
+        // here: it is floated or split on a display OEA owns, from whichever screen
+        // the user pressed Float on. This notice is only for a clone that has no
+        // package on the phone yet, where there is genuinely nothing to show.
+        //
+        // The check used to be missing, so this returned the notice for every record
+        // that reached it. A clone that the phone already had was described as "not
+        // installed on the phone yet" — with an Install button — and the only thing
+        // that made it look like it worked was that the install activity saw it was
+        // already there, said so, and floated it instead. Anyone opening the clone
+        // through the H&S host (or a second Float) got the notice and nothing else.
+        if (howToShow(record) == Hosted.NOT_INSTALLED) {
+            return buildNotInstalledNotice(themedCtx, record, palette, onInstallRequested, hostActivity)
+        }
+        return buildInstalledCloneNotice(themedCtx, record, palette, hostActivity)
     }
 
     /**
@@ -136,7 +174,8 @@ object OeaHnsRuntime {
         themedCtx: Context,
         record: OeaHnsStore.CloneRecord,
         palette: OeaPalette,
-        onInstallRequested: ((OeaHnsStore.CloneRecord) -> Unit)?
+        onInstallRequested: ((OeaHnsStore.CloneRecord) -> Unit)?,
+        hostActivity: Activity? = null
     ): InnerMount {
         val kit = OeaKit(themedCtx, palette)
         val box = LinearLayout(themedCtx).apply {
@@ -165,6 +204,55 @@ object OeaHnsRuntime {
                 LinearLayout.LayoutParams(-1, kit.dp(46))
             )
         }
+        return object : InnerMount {
+            override val view: View = box
+        }
+    }
+
+    /**
+     * What an installed clone shows when it is asked to draw *inside* an OEA host.
+     *
+     * It cannot, and this says why instead of pretending otherwise: the clone is a
+     * separate app with its own process, and Android does not hand one app's views to
+     * another. The action it offers is the real thing — open the clone in a display
+     * OEA owns — so this pane is a door, not a dead end.
+     *
+     * Detecting the installed state is not enough on its own: without an action here
+     * the screen was a correct sentence followed by nothing, which is the same
+     * unsatisfying result as the wrong sentence it replaced.
+     */
+    private fun buildInstalledCloneNotice(
+        themedCtx: Context,
+        record: OeaHnsStore.CloneRecord,
+        palette: OeaPalette,
+        hostActivity: Activity?
+    ): InnerMount {
+        val kit = OeaKit(themedCtx, palette)
+        val box = LinearLayout(themedCtx).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            val p = kit.dp(20)
+            setPadding(p, p, p, p)
+            setBackgroundColor(palette.background)
+        }
+        box.addView(kit.text(record.displayLabel, 18f, palette.text, OeaType.medium))
+        box.addView(
+            kit.text(
+                "${record.displayLabel} is installed and ready.\n\n" +
+                    "It is a separate app with its own account, so it opens in its own " +
+                    "window or its own half of the screen rather than inside this one.",
+                13f,
+                palette.textSecondary
+            ).apply { setPadding(0, kit.dp(8), 0, kit.dp(16)) }
+        )
+        val opener = hostActivity ?: themedCtx as? Activity
+        box.addView(
+            kit.primaryButton("Open ${record.displayLabel}", R.drawable.oic_open_in_new) {
+                val context = opener ?: themedCtx
+                OeaLiveWindowManager.start(context, record.installedPackage, record.displayLabel)
+            },
+            LinearLayout.LayoutParams(-1, kit.dp(46))
+        )
         return object : InnerMount {
             override val view: View = box
         }
