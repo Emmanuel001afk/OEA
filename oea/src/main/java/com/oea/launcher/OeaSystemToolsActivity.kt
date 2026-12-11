@@ -2982,6 +2982,13 @@ open class OeaSystemToolsActivity : Activity() {
         val currentMode = OeaFloatingWindows.defaultMode(this)
         val isOeaMode = currentMode == OeaFloatingWindows.MODE_OEA
         val canOverlay = OeaHnsFloatManager.canDrawFloating(this)
+        // The permission and the capability are different questions, and this row is
+        // about the permission. canDrawFloating answers true whenever the OEA
+        // Assistant is drawing the windows, which is right for "can I float now" and
+        // wrong for a row titled "Display over other apps": it read "Granted" on a
+        // phone where that permission had never been given.
+        val overlayGranted = Build.VERSION.SDK_INT >= 26 && Settings.canDrawOverlays(this)
+        val assistantOn = com.oea.launcher.multitask.OeaFloatingWindowService.instance() != null
         val activeFloats = OeaHnsFloatManager.count()
         val cloneCount = OeaHnsStore.list(this).count { !it.secret }
 
@@ -3050,12 +3057,24 @@ open class OeaSystemToolsActivity : Activity() {
             oeaGroup,
             R.drawable.oic_layers,
             "Display over other apps",
-            if (canOverlay) "Granted • up to ${OeaHnsFloatManager.MAX_WINDOWS} simultaneous floating windows ($activeFloats open now)"
-            else "Tap to allow once • only permission needed for OEA Floating Windows",
-            value = if (canOverlay) "Ready" else "Allow"
+            when {
+                overlayGranted -> "Granted • up to ${OeaHnsFloatManager.MAX_WINDOWS} simultaneous floating windows ($activeFloats open now)"
+                assistantOn -> "OEA Assistant is drawing the windows, so this permission is not needed while it is on"
+                else -> "Tap to allow once • only permission needed for OEA Floating Windows"
+            },
+            value = when {
+                overlayGranted -> "Ready"
+                assistantOn -> "Not needed"
+                else -> "Allow"
+            }
         ) {
-            if (canOverlay && activeFloats > 0) {
-                kit.confirm(
+            // Tapping a row that already says "Ready" must not open the permission
+            // screen. It used to: the "close all windows" branch only ran when a
+            // window was open, so a granted permission with nothing floating fell
+            // through to the settings page — the app appearing to ignore a
+            // permission it had already been given.
+            when {
+                overlayGranted && activeFloats > 0 -> kit.confirm(
                     "Active Floating Windows ($activeFloats)",
                     "OEA currently has $activeFloats floating window(s) open above your apps.",
                     "Close all"
@@ -3063,8 +3082,9 @@ open class OeaSystemToolsActivity : Activity() {
                     OeaHnsFloatManager.closeAll(this)
                     rerender()
                 }
-            } else {
-                OeaHnsFloatManager.openOverlayPermissionSetup(this)
+                overlayGranted -> toast("Display over other apps is already allowed. Nothing to set up.")
+                assistantOn -> toast("OEA Assistant is already drawing floating windows, so this permission is not needed right now.")
+                else -> OeaHnsFloatManager.openOverlayPermissionSetup(this)
             }
         }
         kit.switchRow(
