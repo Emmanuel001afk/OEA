@@ -2016,6 +2016,60 @@ jobs:
           # The reconcile test knows how a clone is shown, not only whether it is.
           grep -Fq 'anInstalledCloneIsHostedAsARealAppAndNotAsANotice' \
             oea/src/test/java/com/oea/launcher/hns/OeaHnsCloneReconcileTest.kt
+      - name: Verify a subtitle that says it was written can be seen and kept
+        run: |
+          set -euo pipefail
+          ROW=oea/src/main/java/com/oea/launcher/miniapps/OeaCaptionQueue.kt
+          SV=oea/src/main/java/com/oea/launcher/miniapps/OeaCaptionService.kt
+          PL=oea/src/main/java/com/oea/launcher/miniapps/OeaVipPlayerActivity.kt
+          LG=oea/src/main/java/com/oea/launcher/miniapps/OeaCaptionLanguage.kt
+          SU=oea/src/main/java/com/oea/launcher/miniapps/OeaSubtitles.kt
+          MK=oea/src/main/java/com/oea/launcher/miniapps/OeaMatroska.kt
+          MP=oea/src/main/java/com/oea/launcher/miniapps/OeaMp4.kt
+          # "Written" is a claim about a file the user can reach. A finished
+          # transcript is copied somewhere a file manager shows, and the copy is
+          # written through MediaStore on Android 10+ because a plain path there is
+          # refused — which is how the run used to succeed with nothing to find.
+          grep -Fq 'fun publishCopy(' "$ROW"
+          grep -Fq 'MediaStore.Downloads.EXTERNAL_CONTENT_URI' "$ROW"
+          grep -Fq 'RELATIVE_PATH' "$ROW"
+          grep -Fq 'IS_PENDING' "$ROW"
+          grep -Fq 'const val PUBLIC_FOLDER' "$ROW"
+          grep -Fq 'OeaCaptionQueue.publishCopy(' "$SV"
+          grep -Fq 'OeaCaptionQueue.publishCopy(' "$PL"
+          # The queue's own folder is private; the row has to say where the copy
+          # went, so the sheet can name it instead of saying "written".
+          grep -Fq 'saved as' "$SV"
+          # A finished run is a track the player can draw, with a name that differs
+          # per language — two written languages used to share one name and one slot.
+          grep -Fq 'fun trackName(' "$SU"
+          grep -Fq 'OeaSubtitles.trackName(' "$ROW"
+          grep -Fq 'if (subtitleTracks.none { it.name == track.name })' "$PL"
+          # A run that finishes while the player is open is noticed even when the
+          # clip had no transcript at all when the player first looked.
+          grep -Fq 'if (fresh != transcriptStamp) loadSubtitles()' "$PL"
+          grep -Fq 'fun stampOf(' "$ROW"
+          grep -Fq 'modifiedTimes.size' "$ROW"
+          # The language is decided by the film's own audio track first, then the
+          # user, then the phone — and is stated before a two-hour job starts.
+          grep -Fq 'enum class Source' "$LG"
+          grep -Fq 'fun plan(' "$LG"
+          grep -Fq 'Source.FILM ->' "$LG"
+          grep -Fq 'fun audioLanguages(' "$MK"
+          grep -Fq 'fun audioLanguages(' "$MP"
+          grep -Fq 'TRACK_TYPE_AUDIO' "$MK"
+          grep -Fq 'captionPlan()' "$PL"
+          grep -Fq 'OeaCaptionLanguage.mismatch(' "$PL"
+          # A row with no lines in it must not read like a clean result.
+          grep -Fq 'no lines are on disk' "$ROW"
+          grep -Fq 'class OeaCaptionLanguageTest' \
+            oea/src/test/java/com/oea/launcher/miniapps/OeaCaptionLanguageTest.kt
+          grep -Fq 'theFilmsOwnAudioTrackDecidesTheLanguageWhenItSaysOne' \
+            oea/src/test/java/com/oea/launcher/miniapps/OeaCaptionLanguageTest.kt
+          grep -Fq 'anUnmarkedTrackIsNotALanguage' \
+            oea/src/test/java/com/oea/launcher/miniapps/OeaCaptionLanguageTest.kt
+          grep -Fq 'aCopyKeepsATitleThatOnlyLooksLikeAnExtension' \
+            oea/src/test/java/com/oea/launcher/miniapps/OeaCaptionQueueTest.kt
       - name: Verify the console work
         run: |
           set -euo pipefail

@@ -31,6 +31,55 @@ object OeaSubtitles {
     data class Cue(val startMs: Long, val endMs: Long, val text: String)
 
     /**
+     * A track as it is named on screen and in the subtitles sheet.
+     *
+     * Two things have to be true for a written transcript to be *usable*: its
+     * language has to come from its own file name (`Movie.fr.srt`, which
+     * [parse] reads), and its name has to be unique among the clip's tracks,
+     * because that name is what the sheet compares to know which one is chosen
+     * and what the player remembers. The name passed in is a label for the user —
+     * "Film • FR written" — so a second written language used to land on the same
+     * name and take the first one's place in the list.
+     */
+    fun trackName(base: String, language: OeaSubtitleLanguages.Language?, translated: Boolean): String {
+        val named = language?.english ?: "language not named"
+        val head = base.substringBeforeLast('.').ifBlank { "This clip" }
+        // "French" and "Translated (French)" are different claims about the words:
+        // one is what was said, the other is what a model made of it.
+        return if (translated) "$head • translated ($named)" else "$head • $named, written from the sound"
+    }
+
+    /**
+     * A clip's name as a file name.
+     *
+     * A transcript is copied out beside the user's other downloads, named after the
+     * clip, so the name has to survive the trip: `/`, `:` and the rest of the
+     * characters a title picks up ("Spider-Man: No Way Home", "8/10") are legal in
+     * a file name on no system at all, and a title ending in a dot cannot be created
+     * on most of them. What is left is still recognisably the film.
+     */
+    fun safeFileName(title: String): String {
+        // Not a regular expression: a range of control characters is the one thing
+        // Kotlin strings and Java regexes spell differently, and a wrong escape in a
+        // regex literal is a compile error rather than a small bug. A filter says
+        // exactly what it means and cannot be got wrong.
+        val cleaned = title
+            .map { if (it in UNUSABLE_IN_A_FILE_NAME) ' ' else it }
+            .joinToString("")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .trimEnd('.')
+            .trim()
+        // 120 is short enough for every filesystem VIP runs on, and long enough that
+        // a title is not cut down to nothing recognisable.
+        return cleaned.take(120).ifBlank { "subtitles" }
+    }
+
+    /** The characters no file name on this phone can contain, and the control ones. */
+    private val UNUSABLE_IN_A_FILE_NAME: Set<Char> =
+        setOf('\\', '/', ':', '*', '?', '"', '<', '>', '|') + (0..31).map { it.toChar() }
+
+    /**
      * One subtitle track.
      *
      * [origin] is the path or URI the cues were read from, kept so a choice can

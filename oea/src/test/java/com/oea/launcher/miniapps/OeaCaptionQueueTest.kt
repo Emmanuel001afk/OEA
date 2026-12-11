@@ -83,7 +83,16 @@ class OeaCaptionQueueTest {
             "Listening to the sound",
             OeaCaptionQueue.progressText(job(state = OeaCaptionQueue.State.RUNNING))
         )
-        assertEquals("118 subtitles written", OeaCaptionQueue.progressText(job(state = OeaCaptionQueue.State.DONE, cues = 118)))
+        // The language is part of the claim: "written" is only useful if you know
+        // in what, and a queue held several films in different ones.
+        assertEquals("118 subtitles written in EN", OeaCaptionQueue.progressText(job(state = OeaCaptionQueue.State.DONE, cues = 118)))
+        assertEquals(
+            "118 subtitles written in FR",
+            OeaCaptionQueue.progressText(job(state = OeaCaptionQueue.State.DONE, cues = 118, language = "fr"))
+        )
+        // Done with nothing on disk is not a clean result, and must not read like one.
+        val empty = OeaCaptionQueue.progressText(job(state = OeaCaptionQueue.State.DONE))
+        assertTrue(empty, empty.contains("no lines are on disk"))
         assertEquals(
             "The phone's offline recognizer found no words.",
             OeaCaptionQueue.progressText(
@@ -217,6 +226,60 @@ class OeaCaptionQueueTest {
             OeaCaptionQueue.keyCandidates(uri, "/storage/emulated/0/Movies/Film.mkv"),
             candidates
         )
+    }
+
+    @Test fun aFinishedTranscriptIsGivenANameAUserCanFindAndOpen() {
+        // The copy that goes to Downloads is named after the film, not after the
+        // queue's internal key: `c18a2f.fr.srt` beside `Film.mkv` is a file nobody
+        // can connect to anything.
+        val name = OeaCaptionQueue.publicName("Film.mkv", "fr")
+        // The extension of the film is not carried over — the copy is a subtitle.
+        assertTrue(name.endsWith(".fr.srt"))
+        assertFalse(name.contains("mkv"))
+        assertEquals("Film (2024).fr.srt", OeaCaptionQueue.publicName("Film (2024).mkv", "fr"))
+    }
+
+    @Test fun aCopyKeepsATitleThatOnlyLooksLikeAnExtension() {
+        // The film's media extension is dropped so a player matches the subtitle to
+        // the clip; a title that merely contains a dot keeps every word of it.
+        assertEquals("Mr. Nobody.fr.srt", OeaCaptionQueue.publicName("Mr. Nobody", "fr"))
+        assertEquals("Film.fr.srt", OeaCaptionQueue.publicName("/storage/emulated/0/Movies/Film.MKV", "fr"))
+        assertEquals("Film.fr.srt", OeaCaptionQueue.publicName("Film.mp4", "fr"))
+        // A path is never carried into the name.
+        assertFalse(OeaCaptionQueue.publicName("/a/b/c/Film.mkv", "fr").contains("/"))
+        // A title is a title, even when it contains a separator or a dot: only a
+        // name ending in a media extension is treated as a clip's file name.
+        // A slash in a title is still illegal in a file name, so it is cleaned —
+        // but the "10" is not mistaken for an extension and cut off.
+        assertEquals("8 10.fr.srt", OeaCaptionQueue.publicName("8/10", "fr"))
+    }
+
+    @Test fun aTitleThatCannotBeAFileNameStillBecomesOne() {
+        // `:` and `/` are legal in a film title on no filesystem at all, and a title
+        // ending in a dot cannot be created on most of them.
+        assertEquals("Spider-Man No Way Home", OeaSubtitles.safeFileName("Spider-Man: No Way Home"))
+        assertEquals("8 10", OeaSubtitles.safeFileName("8/10"))
+        assertEquals("Trailing", OeaSubtitles.safeFileName("Trailing..."))
+        assertEquals("subtitles", OeaSubtitles.safeFileName("   "))
+        assertEquals("subtitles", OeaSubtitles.safeFileName("///"))
+        // A long title is cut, but never to nothing and never to a leading space.
+        val long = OeaSubtitles.safeFileName("A".repeat(400))
+        assertEquals(120, long.length)
+        assertFalse(OeaSubtitles.safeFileName("  Manged  title  ").startsWith(" "))
+    }
+
+    @Test fun theStampChangesWhenAFinishedTranscriptAppears() {
+        // The token the open player watches. It used to be the newest modification
+        // time alone, which does not move when a transcript is *added* to a clip
+        // that already had one — so a second language finished behind an open player
+        // was never noticed, and the picture kept showing the first.
+        val one = OeaCaptionQueue.stampOf(listOf(1_000L))
+        val two = OeaCaptionQueue.stampOf(listOf(1_000L, 1_000L))
+        assertNotEquals(one, two)
+        assertNotEquals(one, OeaCaptionQueue.stampOf(listOf(2_000L)))
+        // No transcripts at all is its own value, and a stable one.
+        assertEquals(0L, OeaCaptionQueue.stampOf(emptyList()))
+        assertEquals(one, OeaCaptionQueue.stampOf(listOf(1_000L)))
     }
 
     @Test fun aBareUriHasExactlyOneIdentity() {
