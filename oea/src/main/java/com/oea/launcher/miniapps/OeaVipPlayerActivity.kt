@@ -123,6 +123,17 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
      * player telling the user a lie by omission, so a changed stamp reloads them.
      */
     private var transcriptStamp = 0L
+
+    /* The languages this clip's own sound is in, read once per clip from its
+     * container, and which clip that answer belongs to. */
+    private var spokenCache: List<String>? = null
+    private var spokenCacheAt = -1
+
+    /* The language the run that is going was started in. Not the setting: the
+     * language is decided when the run starts (the film first), and a film written
+     * in French under a stored preference of English must be filed as French —
+     * otherwise the file is named for a language its words are not in. */
+    private var captionSpeechTag = ""
     private var lastPaintedMs = -1L
 
     // One brightness/volume slide. The value is read ONCE, when the slide
@@ -2373,15 +2384,24 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
                 }
             }
             val language = panel.group()
+            // Who decided the language, said before the job rather than after it.
+            // "Auto" that silently picks the phone's language is how a French film
+            // gets transcribed as mangled English; the plan names the choice and the
+            // row below it is the one tap that changes it.
+            val plan = captionPlan()
             panel.row(
                 language, R.drawable.oic_mic,
-                "Spoken language",
-                spoken?.let { "Heard as ${it.english}" } ?: "The phone's own language",
+                "Spoken language — ${OeaSubtitleLanguages.resolve(plan.tag)?.english ?: spoken?.english ?: "not set"}",
+                plan.summary(),
+                value = OeaSubtitleLanguages.resolve(plan.tag)?.badge ?: "CC",
                 onClick = {
                     panel.dismiss()
                     showCaptionLanguageSheet()
                 }
             )
+            if (plan.ambiguous) {
+                panel.note("This film carries sound in ${plan.spoken.size} languages. ${OeaSubtitleLanguages.resolve(plan.spoken.firstOrNull())?.english ?: plan.spoken.first()} is the one that plays first; choose another above if that is not the one you hear.")
+            }
             panel.heading("How much of it")
             val range = panel.group()
             panel.row(range, R.drawable.oic_subtitles, "The whole clip", "Every voice in it, in order", onClick = {
@@ -2404,10 +2424,66 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
         }
     }
 
+    /**
+     * The language the film's own sound is in, as the container states it.
+     *
+     * Reading a container's track list is a disk walk, so the answer is kept for
+     * the clip on screen: the sheet asks for it when it opens, and again when a run
+     * starts, and neither should cost a second read of a four-gigabyte file.
+     * Null means "the file says nothing", not "there is no language".
+     */
+    private fun filmSpokenLanguages(): List<String> {
+        val at = index
+        if (spokenCacheAt == at && spokenCache != null) return spokenCache.orEmpty()
+        val clip = localClipAt(at)
+        val found = when {
+            clip == null -> emptyList()
+            OeaMatroska.looksMatroska(clip) -> OeaMatroska.audioLanguages(clip)
+            OeaMp4.looksMp4(clip) -> OeaMp4.audioLanguages(clip)
+            else -> emptyList()
+        }
+        spokenCacheAt = at
+        spokenCache = found
+        return found
+    }
+
+    /** What this film should be listened for in, and who decided. */
+    private fun captionPlan(): OeaCaptionLanguage.Plan = OeaCaptionLanguage.plan(
+        spokenTags = filmSpokenLanguages(),
+        chosenTag = OeaVipStore.captionLanguageTag(this).takeIf { it != OeaVipStore.LANGUAGE_AUTO },
+        phoneTag = OeaSubtitleLanguages.deviceDefault()?.tag
+    )
+
     /** What the recognizer is told to listen for. */
     private fun showCaptionLanguageSheet() {
         val current = OeaVipStore.captionLanguageTag(this)
+        val plan = captionPlan()
         sheet("Spoken language", "What the recognizer is told to listen for") { panel ->
+            val fromFilm = plan.spoken
+            if (fromFilm.isNotEmpty()) {
+                panel.heading("This film says")
+                panel.note(
+                    "Its own audio track is marked " + fromFilm.joinToString(", ") { tag ->
+                        OeaSubtitleLanguages.resolve(tag)?.english ?: tag
+                    } + ". That is read from the file, not guessed from the sound — a film re-encoded without the mark says nothing, and then this list is empty."
+                )
+                val read = panel.group()
+                fromFilm.forEach { tag ->
+                    val named = OeaSubtitleLanguages.resolve(tag)
+                    panel.row(
+                        read, R.drawable.oic_subtitles,
+                        named?.english ?: tag,
+                        "From the film's audio track",
+                        value = named?.badge ?: tag.uppercase(Locale.ROOT),
+                        selected = OeaCaptionLanguage.normalise(current) == OeaCaptionLanguage.normalise(tag),
+                        onClick = {
+                            OeaVipStore.setCaptionLanguageTag(this, tag)
+                            panel.dismiss()
+                            toast("Listening for ${named?.english ?: tag}")
+                        }
+                    )
+                }
+            }
             val phone = OeaSubtitleLanguages.deviceDefault()
             panel.row(
                 panel.group(), R.drawable.oic_public, "The phone's language",
@@ -2442,7 +2518,10 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
             return
         }
         captionJob?.stop()
-        val spokenTag = OeaVipStore.captionLanguage(this)?.tag.orEmpty()
+        // What to listen for is decided by the film first, then the user, then the
+        // phone — never by the phone alone when the container says otherwise.
+        val spokenTag = captionPlan().tag
+        captionSpeechTag = spokenTag
         val job = OeaAutoCaption(this, uri, spokenTag)
         captionJob = job
         // Whether this run is the whole film or a slice of it decides whether its
@@ -2508,7 +2587,11 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
             withMicPermission { queueCurrent() }
             return
         }
-        val language = OeaVipStore.captionLanguage(this)
+        // Queued under the language the film itself names, when it names one: a
+        // background job is the least supervised work VIP does, so it must not be
+        // the one that guesses. The job row can still be corrected afterwards.
+        val plan = captionPlan()
+        val language = OeaSubtitleLanguages.resolve(plan.tag) ?: OeaVipStore.captionLanguage(this)
         val added = OeaCaptionQueue.enqueue(
             this,
             entry.uri.toString(),
@@ -2683,6 +2766,38 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
                     OeaCaptionService.stop(this)
                 })
             }
+            // A job whose language does not match what the film says it sounds like
+            // is hours of the wrong words. The film is on this phone, so it can be
+            // asked: the answer is put above the correction rather than left to be
+            // discovered by watching the result.
+            if (job.state == OeaCaptionQueue.State.QUEUED) {
+                val spoken = runCatching {
+                    val file = job.path?.takeIf { it.isNotBlank() }?.let(::File)
+                    when {
+                        file == null || !file.isFile -> emptyList()
+                        OeaMatroska.looksMatroska(file) -> OeaMatroska.audioLanguages(file)
+                        OeaMp4.looksMp4(file) -> OeaMp4.audioLanguages(file)
+                        else -> emptyList()
+                    }
+                }.getOrDefault(emptyList())
+                if (OeaCaptionLanguage.mismatch(job.language, spoken)) {
+                    val right = OeaSubtitleLanguages.resolve(spoken.first())
+                    panel.note(
+                        "This film's sound is marked ${spoken.joinToString(", ") { OeaSubtitleLanguages.resolve(it)?.english ?: it }}, " +
+                            "but the job is set to listen for ${spokenLabel(job)}. Nothing has been written yet, so it can be changed for free."
+                    )
+                    if (right != null) {
+                        panel.row(
+                            group, R.drawable.oic_refresh, "Listen for ${right.english} instead",
+                            "What the film itself says it is in", onClick = {
+                                panel.dismiss()
+                                OeaCaptionQueue.setLanguage(this, job.key, right.tag)
+                                toast("Set to ${right.english}")
+                            }
+                        )
+                    }
+                }
+            }
             // The correction the queue could not make: a film queued as the
             // phone's language, for a film spoken in another one.
             if (job.state != OeaCaptionQueue.State.RUNNING) {
@@ -2786,6 +2901,33 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
             panel.row(
                 group, R.drawable.oic_folder, file.name, "$kib KB in VIP's subtitle folder"
             )
+            // Where the copy the user can actually open went. This is the answer to
+            // "it says written, where is it?" and it is read off the folder, not
+            // assumed: if no copy is there, the row says how to make one.
+            val published = runCatching {
+                File(OeaCaptionQueue.publicFolder(), OeaCaptionQueue.publicName(OeaCaptionQueue.titleOf(job), job.language))
+            }.getOrNull()
+            if (published != null && published.isFile && published.length() > 0L) {
+                panel.row(
+                    group, R.drawable.oic_file_download, published.name,
+                    "${(published.length() + 1023L) / 1024L} KB in ${OeaCaptionQueue.publicFolder().absolutePath}"
+                )
+            } else {
+                panel.row(
+                    group, R.drawable.oic_file_download, "Put a copy where a file manager can see it",
+                    "Downloads/${OeaCaptionQueue.PUBLIC_FOLDER}", onClick = {
+                        panel.dismiss()
+                        val cues = OeaCaptionQueue.partialCues(this, job.key, job.language).ifEmpty {
+                            mine?.cues.orEmpty()
+                        }
+                        val copy = OeaCaptionQueue.publishCopy(this, OeaCaptionQueue.titleOf(job), job.language, cues)
+                        toast(
+                            if (copy != null) "Saved as ${copy.name} in ${copy.described}"
+                            else "There is nothing to copy — run it again"
+                        )
+                    }
+                )
+            }
             if (mine != null) {
                 panel.row(
                     group, R.drawable.oic_play_arrow, "Open the film now",
@@ -2824,19 +2966,24 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
         captionSheet = null
         when (outcome) {
             is OeaAutoCaption.Outcome.Done -> {
-                val language = OeaVipStore.captionLanguage(this)
-                // Keep what was just written, exactly where the queue keeps its
-                // own transcripts: a film transcribed once is instant the next
-                // time whether it was written in the player or in the background.
-                val speech = language?.tag.orEmpty()
+                // The language this run actually listened in, decided when it
+                // started — not the setting read again now, which may have been
+                // changed, and is a different language for a film that named its own.
+                val speech = captionSpeechTag.ifBlank {
+                    OeaVipStore.captionLanguage(this)?.tag.orEmpty()
+                }
+                val language = OeaSubtitleLanguages.resolve(speech) ?: OeaVipStore.captionLanguage(this)
                 val kept = current()?.let { entry ->
                     OeaCaptionQueue.key(entry.uri.toString(), localClipAt(index)?.absolutePath)
                 }
                 if (kept != null) {
                     if (captionWholeFilm) {
                         // The whole film: this is its subtitle track, and nothing
-                        // unfinished is left behind.
+                        // unfinished is left behind. It goes to the queue's folder for
+                        // next time *and* to Downloads, because a transcript the user
+                        // cannot open is only half written.
                         OeaCaptionQueue.store(this, kept, speech, outcome.cues, title.substringBeforeLast('.'))
+                        OeaCaptionQueue.publishCopy(this, title.substringBeforeLast('.'), speech, outcome.cues)
                         OeaCaptionQueue.clearPartial(this, kept, speech)
                     } else {
                         // Twenty minutes of a three-hour film is not its subtitles.
@@ -2848,7 +2995,7 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
                     }
                 }
                 val track = OeaSubtitles.Track(
-                    name = "${title.substringBeforeLast('.')} • ${language?.badge ?: "CC"} written",
+                    name = OeaSubtitles.trackName(title, language, translated = false),
                     cues = outcome.cues,
                     language = language,
                     origin = null
@@ -2865,10 +3012,23 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
     private fun showCaptionResult(track: OeaSubtitles.Track, outcome: OeaAutoCaption.Outcome.Done) {
         sheet("Written from the sound", "${track.count} cues • ${outcome.heard} lines heard") { panel ->
             panel.note(OeaCaptions.provenance(outcome.onDevice))
+            // Where it is, in the first line: "written" with no location was the
+            // whole complaint about this feature. The copy is already in Downloads
+            // by the time this sheet opens, so the note can name it.
+            val copy = OeaCaptionQueue.publishCopy(
+                this, title.substringBeforeLast('.'), track.language?.tag.orEmpty(), track.cues
+            )
+            if (copy != null) {
+                panel.heading("Kept as a file")
+                panel.note("Saved as ${copy.name} in ${copy.described}, so it is there after VIP is closed and any player or subtitle editor can open it.")
+            } else {
+                panel.heading("Only inside VIP for now")
+                panel.note("The toolbar folder is full, so the transcript is only in VIP's own storage. Save it below to put a copy where a file manager can see it.")
+            }
             val group = panel.group()
             panel.row(
-                group, R.drawable.oic_file_download, "Save it as .srt",
-                "Then it is a subtitle file like any other", onClick = {
+                group, R.drawable.oic_file_download, "Save it somewhere else",
+                "A .srt anywhere on this phone, for another player", onClick = {
                     panel.dismiss()
                     saveSubtitleFile(track)
                 }
@@ -3382,7 +3542,12 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
      * the languages found beside the film stay one tap away.
      */
     private fun applySubtitles(track: OeaSubtitles.Track) {
-        if (subtitleTracks.none { it.origin == track.origin }) {
+        // A track the run just produced has no origin of its own, and `none {}`
+        // against null matched the first origin-less track — so a second written
+        // language replaced the first instead of joining it, and the subtitles sheet
+        // listed a language the player could no longer switch to. Track identity is
+        // the name: it is what the sheet shows and what choosing it compares.
+        if (subtitleTracks.none { it.name == track.name }) {
             subtitleTracks = subtitleTracks + track
         }
         base = track
@@ -3448,9 +3613,12 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
         // A background run may have finished while this screen was away.
         val entry = current() ?: return
         val fresh = OeaCaptionQueue.stamp(this, entry.uri.toString(), localClipAt(index)?.absolutePath)
-        // `0` means nothing has been loaded yet; the first load is already on its
-        // way and a second one would only walk the folder twice.
-        if (transcriptStamp != 0L && fresh != transcriptStamp) loadSubtitles()
+        // A transcript that did not exist when this screen last looked is a change
+        // too. Requiring a non-zero previous stamp meant a player that had opened
+        // before the run started never noticed it finish — the run said "written",
+        // the player kept showing nothing, and reopening the film was the only way
+        // to find out it had worked.
+        if (fresh != transcriptStamp) loadSubtitles()
     }
 
     override fun onPause() {

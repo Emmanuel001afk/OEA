@@ -27,6 +27,9 @@ object OeaMp4 {
 
     private val TEXT_HANDLERS = setOf("sbtl", "subt", "text", "clcp", "subp", "caption")
 
+    /** The handlers an MP4 uses for sound — the tracks worth asking about language. */
+    private val SOUND_HANDLERS = setOf("soun", "snd\u0000")
+
     private const val MAX_MOOV_BYTES = 64 * 1024 * 1024
     private const val MAX_SAMPLE_BYTES = 4 * 1024 * 1024
 
@@ -50,6 +53,33 @@ object OeaMp4 {
         RandomAccessFile(file, "r").use { raf ->
             build(file, moov, raf)
         }
+    }.getOrDefault(emptyList())
+
+    /**
+     * The languages of the film's *sound*, in the order the tracks appear.
+     *
+     * The same field the subtitle reader trusts — the packed ISO-639-2 code in
+     * `mdhd` — is on every track, audio included. Reading it is how VIP knows a film
+     * is French before anybody taps a language picker. An unset field (`und`) is
+     * dropped: it is not a language to recognise.
+     */
+    fun audioLanguages(file: File): List<String> = runCatching {
+        if (!file.isFile || !looksMp4(file)) return@runCatching emptyList()
+        val moov = moovOf(file) ?: return@runCatching emptyList()
+        val found = ArrayList<String>(2)
+        boxes(moov, 0, moov.size) { type, from, to ->
+            if (type == "trak") {
+                val table = Table()
+                trak(moov, from, to, table)
+                if (table.handler in SOUND_HANDLERS) {
+                    val tag = table.language?.trim()?.lowercase(Locale.ROOT)
+                    if (!tag.isNullOrBlank() && tag != "und" && tag != "unknown" && !found.contains(tag)) {
+                        found.add(tag)
+                    }
+                }
+            }
+        }
+        found
     }.getOrDefault(emptyList())
 
     // ------------------------------------------------------------------- the box

@@ -227,6 +227,14 @@ class OeaCaptionService : Service() {
                     // and the span they cover. A subtitle that says "written" and
                     // shows nothing is the worst kind of wrong, so this is read back.
                     val span = "${clock(written.firstMs)}–${clock(written.lastMs)}"
+                    // A copy the user can find: the queue folder is OEA's own and no
+                    // file manager shows it, so a finished run that only lived there
+                    // was a file nobody could reach. Downloads is where the film and
+                    // its subtitles are expected to sit side by side.
+                    val published = OeaCaptionQueue.publishCopy(
+                        this, OeaCaptionQueue.titleOf(job), job.language, all
+                    )
+                    val copies = if (published != null) " • saved as ${published.name}" else ""
                     OeaCaptionQueue.update(
                         this,
                         job.key,
@@ -235,9 +243,9 @@ class OeaCaptionService : Service() {
                         total = written.cues,
                         done = written.cues,
                         note = if (translated != null) {
-                            "$read • ${written.cues} lines, $span • translated into ${target?.english}"
+                            "$read • ${written.cues} lines, $span • translated into ${target?.english}$copies"
                         } else {
-                            "$read • ${written.cues} lines, $span"
+                            "$read • ${written.cues} lines, $span$copies"
                         }
                     )
                 }
@@ -281,6 +289,9 @@ class OeaCaptionService : Service() {
         val spoken = OeaSubtitleLanguages.resolve(job.language) ?: return null
         val written = OeaSubtitles.Track(OeaCaptionQueue.titleOf(job), cues, spoken)
         val translated = OeaTranslate.translate(written, target) ?: return null
+        // The translated lines are a subtitle file of their own, so they get a copy
+        // the user can find too, named in the language it is written in.
+        OeaCaptionQueue.publishCopy(this, OeaCaptionQueue.titleOf(job), target.tag, translated.cues)
         return OeaCaptionQueue.store(
             this,
             job.key,

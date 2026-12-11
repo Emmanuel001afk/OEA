@@ -280,6 +280,8 @@ object OeaCaptionQueue {
      */
     fun tracks(context: Context, key: String): List<OeaSubtitles.Track> {
         val generated = mutableListOf<OeaSubtitles.Track>()
+        // Read once, not per file: the title is what names the track in the sheet.
+        val title = jobs(context).firstOrNull { it.key == key }?.let { titleOf(it) } ?: "This clip"
         transcripts(context, key).forEach { file ->
             val rest = file.name.removePrefix("$key.").removeSuffix(".srt")
             val translated = rest.endsWith(".tr")
@@ -288,11 +290,12 @@ object OeaCaptionQueue {
             val text = runCatching { file.readText() }.getOrNull().orEmpty()
             if (text.isBlank()) return@forEach
             OeaSubtitles.parse("generated.$tag.srt", text, language)?.let { track ->
-                val named = language?.english ?: tag
                 generated.add(
                     track.copy(
                         origin = Uri.fromFile(file).toString(),
-                        name = if (translated) "Translated on the phone ($named)" else "Written from the sound ($named)"
+                        // The name is the track's identity in the sheet and in what the
+                        // player remembers, so it has to carry the language.
+                        name = OeaSubtitles.trackName(base = title, language = language, translated = translated)
                     )
                 )
             }
@@ -315,12 +318,21 @@ object OeaCaptionQueue {
     /**
      * A cheap token that changes when a clip's transcripts change, so a player that
      * is already open can notice a run finishing behind it.
+     *
+     * It counts the files as well as their timestamps. A timestamp only moves the
+     * first time a name is written, so a run that finished, was repaired and
+     * finished again looked unchanged; and a player that had looked before the
+     * first file existed kept showing nothing after one appeared.
      */
     fun stamp(context: Context, uri: String, path: String?): Long =
-        keysFor(context, uri, path)
-            .flatMap { key -> transcripts(context, key) }
-            .maxOfOrNull { it.lastModified() }
-            ?: 0L
+        stampOf(keysFor(context, uri, path).flatMap { key -> transcripts(context, key) }.map { it.lastModified() })
+
+    /** The token itself, so it can be pinned without a filesystem. */
+    fun stampOf(modifiedTimes: List<Long>): Long {
+        if (modifiedTimes.isEmpty()) return 0L
+        // Two files is a different state from one, even written in the same second.
+        return modifiedTimes.max() * 1000L + modifiedTimes.size.coerceAtMost(999)
+    }
 
     /**
      * What a written file actually contains, read back from the disk.
@@ -368,6 +380,173 @@ object OeaCaptionQueue {
             file
         }.getOrNull()
     }
+
+    /**
+     * Puts a finished transcript where the user can actually find it again.
+     *
+     * The transcripts live in OEA's own files directory, which no file manager
+     * shows and nothing else can open. That made a finished run a file the user
+     * could not reach: the queue said "written", and there was nowhere to look.
+     * This writes a second copy into the phone's Downloads folder under a name the
+     * player will also look for, as `Movie (2024).fr.srt` beside `Movie (2024).mp4`
+     * — which is what a subtitle file is meant to be.
+     *
+     * Never throws and never reports failure for the transcript itself: the copy is
+     * a convenience, and one already safe in the queue folder must not be called
+     * broken because Downloads refused.
+     */
+    fun publishCopy(context: Context, clipTitle: String, language: String, cues: List<OeaSubtitles.Cue>): Copy? {
+        if (cues.isEmpty()) return null
+        val title = OeaSubtitles.safeFileName(clipTitle.ifBlank { "subtitles" })
+        val name = publicName(clipTitle, language)
+        val text = OeaSubtitles.toSrt(
+            OeaSubtitles.Track(title, cues, OeaSubtitleLanguages.resolve(language))
+        )
+        // Three doors, in order of how findable the result is. Android 10 and later
+        // will not let an app create a file in public Downloads with a plain path
+        // any more; MediaStore is the way it is done there, and it needs no
+        // permission. Below that the folder is an ordinary path (OEA declares the
+        // storage permission up to API 28 for exactly this).
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            val collected = runCatching { writeToDownloads(context, name, text) }.getOrNull()
+            if (collected != null) return Copy(name, PUBLIC_FOLDER)
+        }
+        val direct = runCatching {
+            val file = File(publicFolder(), name)
+            file.parentFile?.mkdirs()
+            file.writeText(text)
+            file.takeIf { it.isFile && it.length() > 0L }
+        }.getOrNull()
+        if (direct != null) return Copy(name, PUBLIC_FOLDER)
+        // Last resort: OEA's own folder on the shared card. Not in Downloads, but a
+        // file manager can see it, and the sheet says where it is rather than
+        // pretending it is beside the film.
+        val external = runCatching {
+            val dir = File(context.applicationContext.getExternalFilesDir(null) ?: return null, "subtitles")
+            dir.mkdirs()
+            val file = File(dir, name)
+            file.writeText(text)
+            file.takeIf { it.isFile && it.length() > 0L }
+        }.getOrNull() ?: return null
+        return Copy(name, external.parentFile?.absolutePath ?: "")
+    }
+
+    /** A copy of a transcript that lives outside OEA's private storage. */
+    data class Copy(val name: String, val where: String) {
+        /** "Download/VIP subtitles" or a full path, whichever was reached. */
+        val described: String get() = where.ifBlank { "Downloads" }
+    }
+
+    /**
+     * One file in the phone's Downloads collection, written through MediaStore.
+     *
+     * A file of that name already there is overwritten rather than added beside
+     * itself: the same film transcribed twice, or a repaired transcript, should not
+     * leave the user with `Movie.fr.srt` and `Movie (1).fr.srt` and no way to tell
+     * which one the player will prefer.
+     */
+    private fun writeToDownloads(context: Context, name: String, text: String): String? {
+        val resolver = context.applicationContext.contentResolver
+        val existing = runCatching {
+            resolver.query(
+                android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                arrayOf(android.provider.MediaStore.MediaColumns._ID),
+                "${android.provider.MediaStore.MediaColumns.DISPLAY_NAME} = ?",
+                arrayOf(name),
+                null
+            )?.use { cursor -> if (cursor.moveToFirst()) cursor.getLong(0) else null }
+        }.getOrNull()
+        if (existing != null) {
+            val uri = android.content.ContentUris.withAppendedId(
+                android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, existing
+            )
+            // "wt" truncates: writing over a longer file without it leaves the old
+            // tail behind, which is how a subtitle file ends up with a stray paragraph.
+            val wrote = runCatching {
+                resolver.openOutputStream(uri, "wt")?.use { stream -> stream.write(text.toByteArray()) }
+                true
+            }.getOrDefault(false)
+            if (wrote) return name
+        }
+        val values = android.content.ContentValues().apply {
+            put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "application/x-subrip")
+            put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, "${android.os.Environment.DIRECTORY_DOWNLOADS}/$PUBLIC_FOLDER")
+            put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            ?: return null
+        val wrote = runCatching {
+            resolver.openOutputStream(uri)?.use { stream -> stream.write(text.toByteArray()) }
+            true
+        }.getOrDefault(false)
+        if (!wrote) {
+            runCatching { resolver.delete(uri, null, null) }
+            return null
+        }
+        // A pending row is invisible to every other app; clearing the flag is what
+        // makes the file appear in the user's Downloads.
+        runCatching {
+            resolver.update(
+                uri,
+                android.content.ContentValues().apply {
+                    put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0)
+                },
+                null,
+                null
+            )
+        }
+        return name
+    }
+
+    /** The folder inside Downloads the copies are collected in. */
+    const val PUBLIC_FOLDER = "VIP subtitles"
+
+    /**
+     * Where the visible copies go.
+     *
+     * OEA's own `Downloads/VIP subtitles` folder, reached on old Android without a
+     * storage prompt being assumed and on new Android through MediaStore above.
+     */
+    fun publicFolder(): File {
+        val downloads = android.os.Environment.getExternalStoragePublicDirectory(
+            android.os.Environment.DIRECTORY_DOWNLOADS
+        )
+        return File(downloads, PUBLIC_FOLDER)
+    }
+
+    /**
+     * The file name a transcript gets when it is copied out for the user.
+     *
+     * Named after the film with the film's own extension dropped, which is the
+     * convention every player follows: `Film (2024).mp4` and `Film (2024).fr.srt`
+     * sit beside each other and the player matches them by the part they share.
+     * Leaving the extension in — `Film (2024).mp4.fr.srt` — matches nothing.
+     */
+    fun publicName(clipTitle: String, language: String): String {
+        val media = clipTitle.takeIf { looksLikeAMediaPath(it) }
+        val name = media?.substringAfterLast('/')?.substringAfterLast('\\') ?: clipTitle
+        val stem = media?.let { name.substringBeforeLast('.', name) } ?: name
+        return "${OeaSubtitles.safeFileName(stem.ifBlank { "subtitles" })}.${safe(language)}.srt"
+    }
+
+    /**
+     * True when [title] is a file name or path of a clip, rather than a title.
+     *
+     * It matters for one thing: a path is cut at its last separator and its media
+     * extension is dropped, and a title must not be. "8/10" is a title with a slash
+     * in it, not a folder called "8" holding a file called "10".
+     */
+    private fun looksLikeAMediaPath(title: String): Boolean {
+        val last = title.substringAfterLast('/').substringAfterLast('\\')
+        val dot = last.lastIndexOf('.')
+        return dot > 0 && last.substring(dot + 1).lowercase(Locale.ROOT) in MEDIA_EXTENSIONS
+    }
+
+    /** The extensions a clip is likely to arrive with, and that a subtitle drops. */
+    private val MEDIA_EXTENSIONS = setOf(
+        "mp4", "m4v", "mkv", "webm", "avi", "mov", "wmv", "flv", "mpg", "mpeg", "ts", "m2ts", "3gp", "ogv"
+    )
 
     // ------------------------------------------------------- a transcript in progress
 
@@ -476,8 +655,12 @@ object OeaCaptionQueue {
             "${job.done} of ${job.total} lines (${(job.fraction * 100).toInt()}%)"
         }
         State.DONE -> when {
-            job.cues > 0 -> "${job.cues} subtitles written"
-            else -> "Finished"
+            job.cues > 0 -> "${job.cues} subtitles written in ${job.language.uppercase(Locale.ROOT)}"
+            // A row that says "Finished" with no lines in it reads like a clean
+            // result and is not one. The service only marks a job done after reading
+            // the file back, so this is the row of a file that was emptied later —
+            // and it should say so rather than look successful.
+            else -> "Finished, but no lines are on disk — run it again"
         }
         State.FAILED -> job.note.ifBlank { "Could not be written" }
     }

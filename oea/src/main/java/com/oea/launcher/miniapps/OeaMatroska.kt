@@ -75,6 +75,7 @@ object OeaMatroska {
     private const val ID_CUE_TRACK = 0xF7L
     private const val ID_CUE_CLUSTER_POSITION = 0xF1L
 
+    private const val TRACK_TYPE_AUDIO = 0x2L
     private const val TRACK_TYPE_SUBTITLE = 0x11L
     private const val MAX_ELEMENTS = 4_000_000
     private const val MAX_BLOCK_BYTES = 2_000_000
@@ -119,6 +120,75 @@ object OeaMatroska {
             build(file, entries, cues, scale)
         }
     }.getOrDefault(emptyList())
+
+    /**
+     * The languages of the film's *sound*, in the order the tracks appear.
+     *
+     * Subtitle tracks say what the dialogue is in only for viewers who can read;
+     * the audio track says it outright, and muxers write it. This is what lets VIP
+     * recognise a French film as French instead of asking a Paris-set Hollywood
+     * film's viewer to correct a guess. A track with no language field is `und` and
+     * is dropped — "unknown" is not a language to recognise.
+     */
+    fun audioLanguages(file: File): List<String> = runCatching {
+        if (!file.isFile || !looksMatroska(file)) return@runCatching emptyList()
+        val found = ArrayList<String>(2)
+        RandomAccessFile(file, "r").use { raf ->
+            var guard = 0
+            while (raf.filePointer < raf.length() && guard++ < MAX_ELEMENTS) {
+                val id = ident(raf) ?: break
+                val size = length(raf) ?: break
+                val end = endOf(raf, size, raf.length())
+                if (id == ID_SEGMENT) audioLanguagesIn(raf, raf.filePointer, end, found)
+                raf.seek(end)
+            }
+        }
+        found
+    }.getOrDefault(emptyList())
+
+    private fun audioLanguagesIn(raf: RandomAccessFile, start: Long, end: Long, out: MutableList<String>) {
+        raf.seek(start)
+        var guard = 0
+        while (raf.filePointer < end && guard++ < MAX_ELEMENTS) {
+            val id = ident(raf) ?: return
+            val size = length(raf) ?: return
+            val dataEnd = endOf(raf, size, end)
+            if (id == ID_TRACKS) {
+                var inner = raf.filePointer
+                while (inner < dataEnd) {
+                    raf.seek(inner)
+                    val child = ident(raf) ?: break
+                    val childSize = length(raf) ?: break
+                    val childEnd = endOf(raf, childSize, dataEnd)
+                    if (child == ID_TRACK_ENTRY) audioLanguageOf(raf, childEnd, out)
+                    inner = childEnd
+                }
+            }
+            raf.seek(dataEnd)
+        }
+    }
+
+    private fun audioLanguageOf(raf: RandomAccessFile, end: Long, out: MutableList<String>) {
+        var type = -1L
+        var language: String? = null
+        var ietf: String? = null
+        var guard = 0
+        while (raf.filePointer < end && guard++ < MAX_ELEMENTS) {
+            val id = ident(raf) ?: break
+            val size = length(raf) ?: break
+            val dataEnd = endOf(raf, size, end)
+            when (id) {
+                ID_TRACK_TYPE -> type = unsigned(raf, size)
+                ID_LANGUAGE -> language = text(raf, size)
+                ID_LANGUAGE_IETF -> ietf = text(raf, size)
+            }
+            raf.seek(dataEnd)
+        }
+        if (type != TRACK_TYPE_AUDIO) return
+        val tag = (ietf ?: language)?.trim()?.lowercase(Locale.ROOT) ?: return
+        if (tag.isBlank() || tag == "und" || tag == "unknown") return
+        if (!out.contains(tag)) out.add(tag)
+    }
 
     // ------------------------------------------------------------------- the tree
 
