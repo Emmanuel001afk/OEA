@@ -42,6 +42,9 @@ object OeaCameraOptics {
      * held at 45 degrees is not asked to half-rotate.
      */
     fun quarterTurn(deviceRotationDegrees: Int): Int {
+        // -1 is the sensor's own "orientation unknown"; it is not a rotation, and
+        // normalising it would turn it into 359 degrees.
+        if (deviceRotationDegrees < 0) return 0
         val degrees = normalize(deviceRotationDegrees)
         return ((degrees + 45) / 90) % 4
     }

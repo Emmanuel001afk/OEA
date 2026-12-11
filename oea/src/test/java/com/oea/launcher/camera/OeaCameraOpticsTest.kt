@@ -460,7 +460,9 @@ class OeaCameraOpticsTest {
         // Upside down is still a landscape-shaped window.
         assertEquals(2, OeaCameraOptics.quarterTurn(180))
         assertFalse(OeaCameraOptics.windowShouldBeLandscape(OeaCameraOptics.quarterTurn(180)))
-        // The sensor reports -1 for "unknown"; it must not divide by a negative.
+        // The sensor reports -1 for "unknown" and the listener is told to ignore
+        // it; a negative value must not normalise into "nearly a full turn".
+        assertEquals(0, OeaCameraOptics.quarterTurn(-1))
         assertEquals(0, OeaCameraOptics.quarterTurn(-90))
     }
 
