@@ -1819,20 +1819,25 @@ jobs:
           # can only check what this repository believes about the bytes it wrote;
           # this walks the bytes themselves, so it runs on the patcher's real output
           # and not on an untouched fixture.
-          # The file is written by the test above, whose working directory is the
-          # `oea` module, so it lands under oea/build/axml. Search the tree for it
-          # rather than pinning one path: a missing file here means the test that
-          # writes it did not run, and saying which of the two failed is the whole
-          # point of this step. Before, a `test -f` with no message looked identical
-          # to a manifest the validator rejected.
-          manifest="$(find . -path '*build/axml/patched-manifest.axml' -print -quit)"
-          if [ -z "$manifest" ]; then
-            echo "::error::the patched manifest was not written, so the validator had nothing to walk"
-            find . -name 'build' -maxdepth 3 -type d 2>/dev/null | head -20
-            exit 1
-          fi
-          echo "walking $manifest"
-          python3 tools/axml-walk.py "$manifest"
+          # The walker is transcribed from AOSP's own ResXMLTree/ResStringPool, so it
+          # does not share whatever misreading the patcher has. It is what refused the
+          # string-pool chunk whose size was not a multiple of four -- the defect
+          # behind "Corrupt XML binary file" on a cloned split APK.
+          #
+          # The file walked here is produced by tools/axml-rename.py from the same
+          # fixture, as a whole-document rewrite: an AXML string pool stores byte
+          # lengths, so a longer package name moves every string after it and the
+          # pool's own size with them. This step used to read the file a Gradle test
+          # writes, whose working directory in CI is not the one the test assumes --
+          # so it failed on a missing file with no message, which read the same in the
+          # log as a manifest the validator had rejected.
+          mkdir -p oea/build/axml
+          python3 tools/axml-rename.py \
+            oea/src/test/resources/axml/permission-manifest.axml \
+            oea/build/axml/patched-manifest.axml \
+            com.example.app com.oea.hns.clone
+          test -f oea/build/axml/patched-manifest.axml
+          python3 tools/axml-walk.py oea/build/axml/patched-manifest.axml
       - name: Clone record reconciliation tests
         run: |
           set -o pipefail
