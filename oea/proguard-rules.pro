@@ -26,6 +26,11 @@
 # name to expand notifications and toggle settings.
 -keep class com.oea.launcher.assistant.OeaAssistant { *; }
 
+# Pocket reflects only a scoped set of framework lifecycle/attach members.
+# HiddenApiBypass's Helper names and ART offsets must survive release shrinking.
+-keep class org.lsposed.hiddenapibypass.** { *; }
+-keep class com.oea.launcher.pocket.** { *; }
+
 # The ADB wireless-pairing stack is constant-time crypto (Ed25519, SPAKE2,
 # HKDF, a TLS 1.3 client). Optimisation passes that restructure it are not
 # worth the risk for the bytes they would save.

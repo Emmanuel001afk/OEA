@@ -13,10 +13,15 @@ import com.oea.launcher.fault.OeaFaultShield
 internal enum class Stage {
     RESOLVE,
     LOAD,
+    APPLICATION,
     CREATE_ACTIVITY,
     ATTACH,
     CREATE_VIEW,
+    START,
+    RESUME,
     MOUNT,
+    NAVIGATE,
+    INPUT,
     THREAD,
     WATCHDOG
 }

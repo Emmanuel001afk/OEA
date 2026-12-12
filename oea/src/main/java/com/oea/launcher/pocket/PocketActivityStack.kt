@@ -1,0 +1,850 @@
+package com.oea.launcher.pocket
+
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.app.Application
+import android.app.Instrumentation
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.View
+import android.widget.FrameLayout
+import com.oea.launcher.hns.OeaHnsStore
+import java.lang.reflect.InvocationTargetException
+import java.util.concurrent.atomic.AtomicInteger
+
+/** A failure whose stage belongs to the exact Activity operation that threw. */
+internal class PocketStepException(val stage: Stage, cause: Throwable) : RuntimeException(cause)
+
+/**
+ * One Pocket window's Activity stack. Every constructor, attach, lifecycle
+ * call and View operation runs on Android's main thread.
+ *
+ * Android's Instrumentation normally sends startActivity straight to the
+ * system ActivityTaskManager. That would open the ORIGINAL installed app's
+ * account. This stack's Instrumentation intercepts explicit intents into the
+ * source package and mounts the target Activity here instead; genuinely
+ * external intents (browser, dialer, picker) still use the real OEA host.
+ */
+@SuppressLint("ClickableViewAccessibility")
+internal class PocketActivityStack(
+    private val record: OeaHnsStore.CloneRecord,
+    private val environment: PocketEnvironment,
+    private val baseContext: Context,
+    private val hostActivity: Activity?,
+    private val hostActivityProvider: (() -> Activity?)? = null,
+    private val onFault: (Stage, Throwable) -> Unit,
+    private val onEmpty: () -> Unit = {},
+    private val onBackground: () -> Unit = onEmpty
+) {
+    private class Entry(
+        val token: PocketActivityToken,
+        val activity: Activity,
+        val decor: View,
+        val component: ComponentName,
+        val requestCode: Int,
+        val noHistory: Boolean,
+        val callerToken: PocketActivityToken? = null,
+        var started: Boolean = true,
+        var resumed: Boolean = true
+    )
+
+    private val main = Handler(Looper.getMainLooper())
+    private val taskId = NEXT_TASK_ID.incrementAndGet()
+    private data class PendingLaunch(
+        val intent: Intent,
+        val caller: Activity?,
+        val requestCode: Int,
+        val options: Bundle?
+    )
+
+    private val entries = ArrayList<Entry>()
+    private val pendingLaunches = ArrayDeque<PendingLaunch>()
+    private var opening = false
+    private var closed = false
+    private var reportingFault = false
+
+    private val root = object : FrameLayout(baseContext) {
+        override fun dispatchTouchEvent(event: MotionEvent): Boolean = try {
+            super.dispatchTouchEvent(event)
+        } catch (error: Throwable) {
+            inputFault(error)
+            true
+        }
+
+        override fun dispatchKeyEvent(event: KeyEvent): Boolean = try {
+            super.dispatchKeyEvent(event)
+        } catch (error: Throwable) {
+            inputFault(error)
+            true
+        }
+    }
+
+    private val router: (Intent, Bundle?) -> Boolean = { intent, options ->
+        route(intent, null, -1, options)
+    }
+
+    private val instrumentation = object : Instrumentation() {
+        override fun execStartActivity(
+            who: Context,
+            contextThread: android.os.IBinder,
+            token: android.os.IBinder,
+            target: Activity?,
+            intent: Intent,
+            requestCode: Int,
+            options: Bundle?
+        ): ActivityResult? {
+            if (target != null && route(intent, target, requestCode, options)) return null
+            launchExternal(intent, options, target, requestCode)
+            return null
+        }
+
+        override fun execStartActivity(
+            who: Context,
+            contextThread: android.os.IBinder,
+            token: android.os.IBinder,
+            target: String?,
+            intent: Intent,
+            requestCode: Int,
+            options: Bundle?
+        ): ActivityResult? {
+            val caller = who as? Activity
+            if (!route(intent, caller, requestCode, options)) {
+                launchExternal(intent, options, caller, requestCode)
+            }
+            return null
+        }
+    }
+
+    val view: View get() = root
+
+    fun openInitial(intent: Intent): PocketMounted {
+        checkMain()
+        environment.intentRouter = router
+        openRouted(intent, null, -1, null)
+        return PocketMounted(
+            view, ::goBack, ::close, ::onHostPause, ::onHostStop, ::onHostStart, ::onHostResume,
+            ::onConfigurationChanged
+        )
+    }
+
+    /** False means the intent is external and the real host may handle it. */
+    private fun route(
+        intent: Intent,
+        caller: Activity?,
+        requestCode: Int,
+        options: Bundle?
+    ): Boolean {
+        if (!isInternal(intent)) return false
+        // Lifecycle teardown may still call startActivity. Never let that
+        // intent escape into the phone's original app after this Pocket closed.
+        if (closed) return true
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            val copy = Intent(intent)
+            main.post {
+                if (!closed) route(copy, caller, requestCode, options)
+            }
+            return true
+        }
+        openRouted(Intent(intent), caller, requestCode, options)
+        return true
+    }
+
+    /** Serialises startActivity calls made re-entrantly from onCreate/onResume. */
+    private fun openRouted(
+        intent: Intent,
+        caller: Activity?,
+        requestCode: Int,
+        options: Bundle?
+    ) {
+        if (closed) return
+        if (opening) {
+            pendingLaunches += PendingLaunch(intent, caller, requestCode, options)
+            return
+        }
+        opening = true
+        try {
+            openInternal(intent, caller, requestCode, options)
+        } catch (error: Throwable) {
+            val step = error as? PocketStepException
+            reportFault(step?.stage ?: Stage.NAVIGATE, step?.cause ?: error)
+        } finally {
+            opening = false
+        }
+        drainPendingLaunches()
+    }
+
+    private fun isInternal(intent: Intent): Boolean =
+        intent.component?.packageName == environment.packageName ||
+            (intent.component == null && intent.`package` == environment.packageName)
+
+    private fun openInternal(
+        intent: Intent,
+        caller: Activity?,
+        requestCode: Int,
+        options: Bundle?
+    ) {
+        checkMain()
+        val component = resolveComponent(intent)
+        intent.component = component
+        if (intent.action == null) intent.action = Intent.ACTION_MAIN
+
+        // singleTop and CLEAR_TOP reuse an existing Activity rather than
+        // building an endless splash/login/main chain in a small window.
+        val existingIndex = entries.indexOfLast { it.component == component }
+        val clearTop = intent.flags and Intent.FLAG_ACTIVITY_CLEAR_TOP != 0
+        val singleTop = intent.flags and Intent.FLAG_ACTIVITY_SINGLE_TOP != 0
+        if (existingIndex >= 0 && (clearTop || (singleTop && existingIndex == entries.lastIndex))) {
+            while (entries.lastIndex > existingIndex) destroyTop(deliverResult = true)
+            val existing = entries.last()
+            deliverNewIntent(existing.activity, intent)
+            if (!existing.resumed) resume(existing)
+            return
+        }
+        if (intent.flags and Intent.FLAG_ACTIVITY_CLEAR_TASK != 0) {
+            while (entries.isNotEmpty()) destroyTop(deliverResult = false)
+        }
+
+        val previous = entries.lastOrNull()
+        val callerEntry = entries.lastOrNull { it.activity == caller } ?: previous
+        if (previous != null && previous.resumed) pause(previous)
+        val parentRequest = if (caller != null && requestCode >= 0) requestCode else -1
+        val entry = try {
+            createEntry(component, intent, parentRequest, callerEntry?.token)
+        } catch (error: Throwable) {
+            previous?.let { if (!it.resumed && entries.contains(it)) resume(it) }
+            throw error
+        }
+        entries += entry
+        root.removeAllViews()
+        root.addView(entry.decor, FrameLayout.LayoutParams(-1, -1))
+
+        // Honour android:noHistory and FLAG_ACTIVITY_NO_HISTORY on the
+        // previous screen now that its replacement is visible.
+        if (previous != null && previous.noHistory && entries.size > 1) {
+            entries.remove(previous)
+            destroyEntry(previous)
+            deliverResultToCaller(previous, null, null)
+        } else if (previous != null && previous.started) {
+            stop(previous)
+        }
+    }
+
+    private fun createEntry(
+        component: ComponentName,
+        intent: Intent,
+        requestCode: Int,
+        callerToken: PocketActivityToken?
+    ): Entry {
+        val rawInfo = try {
+            environment.sourceContext.packageManager.getActivityInfo(component, 0)
+        } catch (error: Throwable) {
+            throw PocketStepException(Stage.RESOLVE, error)
+        }
+        val info = ActivityInfo(rawInfo).apply {
+            applicationInfo = environment.applicationInfo
+            if (theme == 0) theme = environment.applicationInfo.theme
+        }
+        val activity = try {
+            environment.instantiateActivity(component.className, intent)
+        } catch (error: Throwable) {
+            throw PocketStepException(Stage.CREATE_ACTIVITY, unwrap(error))
+        }
+        // The overlay/full-screen baseContext owns resources and services.
+        // Do not retain a replaceable transparent Float host as every Pocket
+        // Activity's base Context; hostActivity is only a result-launch door.
+        val activityContext = PocketContext(
+            baseContext,
+            environment.hostContext(),
+            environment,
+            router
+        )
+        val token = PocketActivityToken()
+        try {
+            var started = false
+            var resumed = false
+            withPocketLoader(environment.loader) {
+                step(Stage.ATTACH) {
+                    attach(activity, activityContext, intent, info, token)
+                    PocketClientBridge.register(
+                        token,
+                        state = { tokenState(token, callerToken) },
+                        handler = { action -> main.post { if (!closed) onClientAction(token, action) } }
+                    )
+                    if (info.theme != 0) activity.setTheme(info.theme)
+                }
+                step(Stage.CREATE_VIEW) { invokeLifecycle(activity, "performCreate", "onCreate") }
+                if (!activity.isFinishing) {
+                    step(Stage.START) { invokeLifecycle(activity, "performStart", "onStart") }
+                    started = true
+                }
+                if (!activity.isFinishing) {
+                    step(Stage.RESUME) { invokeLifecycle(activity, "performResume", "onResume") }
+                    resumed = true
+                }
+            }
+            val decor = activity.window.peekDecorView() ?: activity.window.decorView
+            (decor.parent as? android.view.ViewGroup)?.removeView(decor)
+            return Entry(
+                token = token,
+                activity = activity,
+                decor = decor,
+                component = component,
+                requestCode = requestCode,
+                noHistory = info.flags and ActivityInfo.FLAG_NO_HISTORY != 0 ||
+                    intent.flags and Intent.FLAG_ACTIVITY_NO_HISTORY != 0,
+                callerToken = callerToken,
+                started = started,
+                resumed = resumed
+            )
+        } catch (error: Throwable) {
+            PocketClientBridge.unregister(token)
+            runCatching { invokeLifecycle(activity, "performDestroy", "onDestroy") }
+            if (error is PocketStepException) throw error
+            throw PocketStepException(Stage.CREATE_VIEW, unwrap(error))
+        }
+    }
+
+    /** Back first belongs to fragments/Compose callbacks, then to our Activity stack. */
+    fun goBack(): Boolean {
+        if (closed || entries.isEmpty()) return false
+        val top = entries.last()
+        val supportBefore = supportBackCount(top.activity)
+        val platformBefore = platformBackCount(top.activity)
+        val hasCallback = hasEnabledBackCallback(top.activity)
+        try {
+            withPocketLoader(environment.loader) {
+                when {
+                    hasCallback == true -> dispatchAndroidxBack(top.activity)
+                    supportBefore > 0 || platformBefore > 0 -> {
+                        @Suppress("DEPRECATION")
+                        top.activity.onBackPressed()
+                    }
+                    entries.size > 1 && PocketClientBridge.installed && Build.VERSION.SDK_INT >= 31 -> {
+                        // Framework default Back reaches PocketClientBridge,
+                        // which posts finishAfterTransition for this child.
+                        @Suppress("DEPRECATION")
+                        top.activity.onBackPressed()
+                    }
+                }
+            }
+        } catch (error: Throwable) {
+            reportFault(Stage.NAVIGATE, unwrap(error))
+            return true
+        }
+        if (supportBackCount(top.activity) < supportBefore ||
+            platformBackCount(top.activity) < platformBefore ||
+            hasCallback == true ||
+            (entries.size > 1 && PocketClientBridge.installed && Build.VERSION.SDK_INT >= 31)
+        ) {
+            return true
+        }
+        if (entries.size > 1) {
+            finishEntry(top)
+            return true
+        }
+        return false
+    }
+
+    private fun onClientAction(token: PocketActivityToken, action: PocketClientAction) {
+        checkMain()
+        val entry = entries.lastOrNull { it.token == token } ?: return
+        when (action) {
+            is PocketClientAction.Finish -> when {
+                pocketFinishClosesStack(action.finishTask, action.affinity) -> {
+                    close()
+                    onEmpty()
+                }
+                else -> finishEntry(entry, action.resultCode, action.resultData)
+            }
+            is PocketClientAction.FinishChildren -> {
+                val children = entries.filter {
+                    it.callerToken == token && it.requestCode == action.requestCode
+                }
+                children.sortedByDescending(entries::indexOf).forEach {
+                    finishEntry(it, android.app.Activity.RESULT_CANCELED, null)
+                }
+            }
+            PocketClientAction.Background -> onBackground()
+            is PocketClientAction.NavigateUp -> {
+                val up = action.intent
+                if (up != null && isInternal(up)) {
+                    entry.activity.setResult(action.resultCode, action.resultData)
+                    up.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    openRouted(up, entry.activity, -1, null)
+                } else {
+                    finishEntry(entry, action.resultCode, action.resultData)
+                }
+            }
+        }
+    }
+
+    private fun tokenState(
+        token: PocketActivityToken,
+        callerToken: PocketActivityToken?
+    ): PocketTokenState {
+        val index = entries.indexOfLast { it.token == token }
+        val entry = entries.getOrNull(index)
+        val caller = entries.lastOrNull { it.token == callerToken }
+        return PocketTokenState(
+            isTop = index < 0 || index == entries.lastIndex,
+            isRoot = index <= 0,
+            callingComponent = if ((entry?.requestCode ?: -1) >= 0) caller?.component else null,
+            callingPackage = if ((entry?.requestCode ?: -1) >= 0) environment.packageName else null,
+            launchedFromPackage = caller?.let { environment.packageName },
+            tokenBelow = entries.getOrNull(index - 1)?.token,
+            taskId = taskId,
+            configuration = Configuration(environment.pocketResources.configuration)
+        )
+    }
+
+    private fun dispatchAndroidxBack(activity: Activity) {
+        val dispatcher = activity.javaClass.methods
+            .first { it.name == "getOnBackPressedDispatcher" && it.parameterTypes.isEmpty() }
+            .invoke(activity)
+        dispatcher.javaClass.getMethod("onBackPressed").invoke(dispatcher)
+    }
+
+    private fun finishEntry(
+        finished: Entry,
+        explicitCode: Int? = null,
+        explicitData: Intent? = null
+    ) {
+        if (!entries.contains(finished)) return
+        if (opening) {
+            // Finish transitions are serialized for the same reason as launches:
+            // onActivityResult/onDestroy are allowed to start another Activity.
+            main.post { if (!closed) finishEntry(finished, explicitCode, explicitData) }
+            return
+        }
+        opening = true
+        try {
+            val index = entries.indexOf(finished)
+            if (index < 0) return
+            val result = explicitResult(explicitCode, explicitData) ?: resultOf(finished.activity)
+            if (index != entries.lastIndex) {
+                entries.removeAt(index)
+                destroyEntry(finished)
+                deliverResultToCaller(finished, result)
+                return
+            }
+            val parent = entries.getOrNull(index - 1)
+            destroyTop(deliverResult = false)
+            if (parent == null) {
+                close()
+                onEmpty()
+                return
+            }
+            root.removeAllViews()
+            root.addView(parent.decor, FrameLayout.LayoutParams(-1, -1))
+            deliverResultToCaller(finished, result)
+            if (entries.contains(parent) && !parent.resumed) resume(parent)
+        } finally {
+            opening = false
+            drainPendingLaunches()
+        }
+    }
+
+    private fun destroyTop(deliverResult: Boolean) {
+        val top = entries.removeAt(entries.lastIndex)
+        val result = if (deliverResult) resultOf(top.activity) else null
+        destroyEntry(top)
+        if (result != null) deliverResultToCaller(top, result)
+    }
+
+    private fun explicitResult(code: Int?, data: Intent?): Pair<Int, Intent?>? =
+        if (code == null && data == null) null else (code ?: Activity.RESULT_CANCELED) to data
+
+    private fun deliverResultToCaller(finished: Entry, result: Pair<Int, Intent?>) {
+        if (finished.requestCode < 0) return
+        val caller = entries.lastOrNull { it.token == finished.callerToken } ?: return
+        deliverActivityResult(caller.activity, finished.requestCode, result.first, result.second)
+    }
+
+    private fun deliverResultToCaller(finished: Entry, code: Int?, data: Intent?) {
+        deliverResultToCaller(finished, explicitResult(code, data) ?: resultOf(finished.activity))
+    }
+
+    private fun drainPendingLaunches() {
+        while (!closed && !opening && pendingLaunches.isNotEmpty()) {
+            val next = pendingLaunches.removeFirst()
+            openRouted(next.intent, next.caller, next.requestCode, next.options)
+        }
+    }
+
+    private fun pause(entry: Entry) {
+        withPocketLoader(environment.loader) {
+            step(Stage.NAVIGATE) { invokeLifecycle(entry.activity, "performPause", "onPause") }
+        }
+        entry.resumed = false
+    }
+
+    private fun resume(entry: Entry) {
+        if (!entry.started) {
+            withPocketLoader(environment.loader) {
+                step(Stage.START) { restart(entry.activity) }
+            }
+            entry.started = true
+        }
+        withPocketLoader(environment.loader) {
+            step(Stage.RESUME) { invokeLifecycle(entry.activity, "performResume", "onResume") }
+        }
+        entry.resumed = true
+    }
+
+    private fun stop(entry: Entry) {
+        if (entry.resumed) pause(entry)
+        if (!entry.started) return
+        withPocketLoader(environment.loader) {
+            step(Stage.NAVIGATE) { invokeLifecycle(entry.activity, "performStop", "onStop") }
+        }
+        entry.started = false
+    }
+
+    fun onHostPause() = dispatchHostLifecycle { top ->
+        if (top.resumed) pause(top)
+    }
+
+    fun onHostStop() = dispatchHostLifecycle { top ->
+        stop(top)
+    }
+
+    fun onHostStart() = dispatchHostLifecycle { top ->
+        if (!top.started) {
+            restart(top.activity)
+            top.started = true
+        }
+    }
+
+    fun onHostResume() = dispatchHostLifecycle { top ->
+        if (!top.started) {
+            restart(top.activity)
+            top.started = true
+        }
+        if (!top.resumed) resume(top)
+    }
+
+    fun onConfigurationChanged(newConfig: Configuration) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            val copy = Configuration(newConfig)
+            main.post { onConfigurationChanged(copy) }
+            return
+        }
+        if (closed) return
+        @Suppress("DEPRECATION")
+        environment.pocketResources.updateConfiguration(
+            Configuration(newConfig), environment.pocketResources.displayMetrics
+        )
+        entries.toList().forEach { entry ->
+            runCatching {
+                withPocketLoader(environment.loader) {
+                    entry.activity.onConfigurationChanged(Configuration(newConfig))
+                }
+            }.onFailure { reportFault(Stage.NAVIGATE, unwrap(it)) }
+        }
+    }
+
+    private fun dispatchHostLifecycle(block: (Entry) -> Unit) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            main.post { dispatchHostLifecycle(block) }
+            return
+        }
+        if (closed || opening) return
+        val top = entries.lastOrNull() ?: return
+        try {
+            withPocketLoader(environment.loader) { block(top) }
+        } catch (error: Throwable) {
+            val step = error as? PocketStepException
+            reportFault(step?.stage ?: Stage.NAVIGATE, step?.cause ?: error)
+        }
+    }
+
+    private fun destroyEntry(entry: Entry) {
+        PocketClientBridge.unregister(entry.token)
+        runCatching { if (entry.resumed) pause(entry) }
+        entry.resumed = false
+        if (entry.started) {
+            runCatching {
+                withPocketLoader(environment.loader) {
+                    invokeLifecycle(entry.activity, "performStop", "onStop")
+                }
+            }
+            entry.started = false
+        }
+        runCatching {
+            withPocketLoader(environment.loader) {
+                invokeLifecycle(entry.activity, "performDestroy", "onDestroy")
+            }
+        }
+    }
+
+    fun close() {
+        if (closed) return
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            main.post { close() }
+            return
+        }
+        closed = true
+        PocketResultRouter.cancelOwner(this)
+        pendingLaunches.clear()
+        if (environment.intentRouter === router) environment.intentRouter = null
+        root.removeAllViews()
+        while (entries.isNotEmpty()) destroyTop(deliverResult = false)
+    }
+
+    private fun currentHostActivity(): Activity? {
+        val candidate = hostActivityProvider?.invoke() ?: hostActivity
+        return candidate?.takeIf { !it.isFinishing && !it.isDestroyed }
+    }
+
+    private fun launchExternal(
+        intent: Intent,
+        options: Bundle?,
+        caller: Activity?,
+        requestCode: Int
+    ) {
+        val launch = {
+            val context = currentHostActivity() ?: environment.hostContext()
+            val outgoing = Intent(intent).apply {
+                if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            var launchedForResult = false
+            if (caller != null && requestCode >= 0 && context is Activity) {
+                launchedForResult = PocketResultRouter.launch(
+                    owner = this,
+                    host = context,
+                    intent = outgoing,
+                    options = options
+                ) { resultCode, data ->
+                    main.post {
+                        if (!closed && entries.any { it.activity == caller }) {
+                            deliverActivityResult(caller, requestCode, resultCode, data)
+                        }
+                    }
+                }
+            }
+            if (!launchedForResult) {
+                if (context is Activity) context.startActivity(outgoing, options)
+                else context.startActivity(outgoing)
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            runCatching(launch).onFailure { reportFault(Stage.NAVIGATE, it) }
+        } else {
+            main.post { runCatching(launch).onFailure { reportFault(Stage.NAVIGATE, it) } }
+        }
+    }
+
+    private fun deliverActivityResult(
+        activity: Activity,
+        requestCode: Int,
+        resultCode: Int,
+        data: Intent?
+    ) {
+        withPocketLoader(environment.loader) {
+            runCatching {
+                PocketFrameworkAccess.declaredField(Activity::class.java, "mStartedActivity")
+                    .apply { isAccessible = true }
+                    .setBoolean(activity, false)
+            }
+            val method = Activity::class.java.getDeclaredMethod(
+                "onActivityResult", Int::class.javaPrimitiveType,
+                Int::class.javaPrimitiveType, Intent::class.java
+            ).apply { isAccessible = true }
+            try {
+                method.invoke(activity, requestCode, resultCode, data)
+            } catch (error: InvocationTargetException) {
+                reportFault(Stage.NAVIGATE, error.targetException)
+            }
+        }
+    }
+
+    private fun resolveComponent(intent: Intent): ComponentName {
+        intent.component?.let { return it }
+        val resolved = environment.sourceContext.packageManager.resolveActivity(intent, 0)
+            ?: throw PocketStepException(
+                Stage.RESOLVE, IllegalArgumentException("No Activity resolves ${intent.action}")
+            )
+        return ComponentName(resolved.activityInfo.packageName, resolved.activityInfo.name)
+    }
+
+    private fun attach(
+        activity: Activity,
+        context: PocketContext,
+        intent: Intent,
+        info: ActivityInfo,
+        token: PocketActivityToken
+    ) {
+        val frameworkMethods = PocketFrameworkAccess.declaredMethods(Activity::class.java)
+        val method = PocketLifecyclePolicy.selectAttachMethod(frameworkMethods)
+            ?: throw IllegalStateException("Activity.attach is unavailable on this Android version")
+        method.isAccessible = true
+        val thread = currentActivityThread()
+            ?: throw IllegalStateException("ActivityThread is unavailable on the main thread")
+        val loadedLabel = info.loadLabel(environment.sourceContext.packageManager).toString()
+        val label = loadedLabel.ifBlank { record.displayLabel }
+        val ident = NEXT_IDENT.incrementAndGet()
+        val args = PocketLifecyclePolicy.attachArguments(
+            method = method,
+            context = context,
+            thread = thread,
+            instrumentation = instrumentation,
+            token = token,
+            ident = ident,
+            application = environment.requireApplication(),
+            intent = intent,
+            info = info,
+            label = label,
+            embeddedId = "pocket:${record.id}:$ident",
+            referrer = environment.packageName,
+            configuration = Configuration(environment.pocketResources.configuration)
+        )
+        invokeFramework(method, activity, args)
+    }
+
+    /** Synthesizes Android-version-specific lifecycle parameters (API 35/36 added reason strings). */
+    private fun invokeLifecycle(activity: Activity, performName: String, fallbackName: String) {
+        val method = PocketLifecyclePolicy.selectLifecycleMethod(
+            PocketFrameworkAccess.declaredMethods(Activity::class.java), performName
+        )
+        if (method != null) {
+            method.isAccessible = true
+            invokeFramework(
+                method, activity, PocketLifecyclePolicy.lifecycleArguments(performName, method)
+            )
+            return
+        }
+        val parameterTypes = if (fallbackName == "onCreate") arrayOf(Bundle::class.java) else emptyArray()
+        val fallback = Activity::class.java.getDeclaredMethod(fallbackName, *parameterTypes)
+            .apply { isAccessible = true }
+        try {
+            if (parameterTypes.isEmpty()) fallback.invoke(activity)
+            else fallback.invoke(activity, null as Bundle?)
+        } catch (error: InvocationTargetException) {
+            throw error.targetException
+        }
+    }
+
+    /** A stopped Activity must receive onRestart before its start/resume dispatch. */
+    private fun restart(activity: Activity) {
+        val performRestart = PocketLifecyclePolicy.selectLifecycleMethod(
+            PocketFrameworkAccess.declaredMethods(Activity::class.java), "performRestart"
+        )
+        if (performRestart != null) {
+            performRestart.isAccessible = true
+            invokeFramework(
+                performRestart,
+                activity,
+                PocketLifecyclePolicy.lifecycleArguments("performRestart", performRestart)
+            )
+        } else {
+            instrumentation.callActivityOnRestart(activity)
+            invokeLifecycle(activity, "performStart", "onStart")
+        }
+    }
+
+    private fun invokeFramework(method: java.lang.reflect.Method, receiver: Any, args: List<Any?>) {
+        try {
+            method.invoke(receiver, *args.toTypedArray())
+        } catch (error: InvocationTargetException) {
+            throw error.targetException
+        }
+    }
+
+    private fun deliverNewIntent(activity: Activity, intent: Intent) {
+        withPocketLoader(environment.loader) {
+            val perform = PocketFrameworkAccess.declaredMethods(Activity::class.java)
+                .filter { it.name == "performNewIntent" && it.parameterTypes.size == 1 }
+                .firstOrNull()
+            if (perform != null) {
+                perform.isAccessible = true
+                try {
+                    perform.invoke(activity, intent)
+                } catch (error: InvocationTargetException) {
+                    throw error.targetException
+                }
+            } else {
+                val method = Activity::class.java.getDeclaredMethod("onNewIntent", Intent::class.java)
+                    .apply { isAccessible = true }
+                method.invoke(activity, intent)
+            }
+        }
+    }
+
+    private fun resultOf(activity: Activity): Pair<Int, Intent?> {
+        val code = runCatching {
+            PocketFrameworkAccess.declaredField(Activity::class.java, "mResultCode").apply { isAccessible = true }.getInt(activity)
+        }.getOrDefault(Activity.RESULT_CANCELED)
+        val data = runCatching {
+            PocketFrameworkAccess.declaredField(Activity::class.java, "mResultData").apply { isAccessible = true }.get(activity) as? Intent
+        }.getOrNull()
+        return code to data
+    }
+
+    private fun supportBackCount(activity: Activity): Int = runCatching {
+        val manager = activity.javaClass.methods
+            .firstOrNull { it.name == "getSupportFragmentManager" && it.parameterTypes.isEmpty() }
+            ?.invoke(activity) ?: return 0
+        manager.javaClass.getMethod("getBackStackEntryCount").invoke(manager) as Int
+    }.getOrDefault(0)
+
+    @Suppress("DEPRECATION")
+    private fun platformBackCount(activity: Activity): Int =
+        runCatching { activity.fragmentManager?.backStackEntryCount ?: 0 }.getOrDefault(0)
+
+    private fun hasEnabledBackCallback(activity: Activity): Boolean? = runCatching {
+        val dispatcher = activity.javaClass.methods
+            .firstOrNull { it.name == "getOnBackPressedDispatcher" && it.parameterTypes.isEmpty() }
+            ?.invoke(activity) ?: return null
+        val method = dispatcher.javaClass.methods
+            .firstOrNull { it.name == "hasEnabledCallbacks" && it.parameterTypes.isEmpty() }
+            ?: return null
+        method.invoke(dispatcher) as Boolean
+    }.getOrNull()
+
+    private fun inputFault(error: Throwable) {
+        reportFault(Stage.INPUT, error)
+    }
+
+    private fun reportFault(stage: Stage, error: Throwable) {
+        if (closed || reportingFault) return
+        reportingFault = true
+        onFault(stage, unwrap(error))
+    }
+
+    private fun currentActivityThread(): Any? = runCatching {
+        val type = Class.forName("android.app.ActivityThread")
+        PocketFrameworkAccess.declaredMethods(type)
+            .first { it.name == "currentActivityThread" && it.parameterTypes.isEmpty() }
+            .apply { isAccessible = true }
+            .invoke(null)
+    }.getOrNull()
+
+    private inline fun <T> step(stage: Stage, block: () -> T): T = try {
+        block()
+    } catch (error: Throwable) {
+        if (error is PocketStepException) throw error
+        throw PocketStepException(stage, unwrap(error))
+    }
+
+    private fun checkMain() {
+        check(Looper.myLooper() == Looper.getMainLooper()) {
+            "Pocket Activities and Views must be created on Android's main thread"
+        }
+    }
+
+    private companion object {
+        val NEXT_IDENT = AtomicInteger(0x4F450000)
+        // Keep synthetic tasks distinct from normal small system task ids and
+        // from other simultaneously open Pocket stacks.
+        val NEXT_TASK_ID = AtomicInteger(0x004F0000)
+    }
+}

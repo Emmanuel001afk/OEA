@@ -1,0 +1,232 @@
+package com.oea.launcher.pocket
+
+import android.app.Activity
+import android.app.Application
+import android.content.Context
+import android.content.Intent
+import android.content.SharedPreferences
+import android.content.pm.ApplicationInfo
+import android.content.res.Resources
+import android.os.Bundle
+import android.os.Looper
+import com.oea.launcher.hns.OeaHnsStore
+import java.io.File
+import java.lang.reflect.InvocationTargetException
+import java.util.concurrent.ConcurrentHashMap
+
+/** Runs an app callback with the same thread-context loader Android would supply. */
+internal inline fun <T> withPocketLoader(loader: ClassLoader, block: () -> T): T {
+    val thread = Thread.currentThread()
+    val previous = thread.contextClassLoader
+    thread.contextClassLoader = loader
+    return try {
+        block()
+    } finally {
+        thread.contextClassLoader = previous
+    }
+}
+
+/**
+ * Process-wide state shared by every window of ONE Pocket record.
+ *
+ * Android already has the installed source APK's verified package table,
+ * split-aware resources and native-library layout. `createPackageContext`
+ * lets us reuse those public facilities instead of reflecting AssetManager on
+ * modern Android. Dex still uses [PocketRuntime]'s per-Pocket app-first loader
+ * so libraries and statics belong to this instance, not to OEA.
+ *
+ * The app's real [Application] is constructed and started once, on the main
+ * thread, against sandboxed [PocketContext] storage. Activities in a float,
+ * full-screen host or split pane therefore see the app's Application class and
+ * the same persisted account rather than an accidental OEA Application cast.
+ */
+internal class PocketEnvironment private constructor(
+    val recordId: String,
+    val packageName: String,
+    val sourceContext: Context,
+    private val hostAppContext: Context,
+    val identity: PocketIdentity,
+    val loader: ClassLoader,
+    val pocketResources: Resources,
+    val applicationInfo: ApplicationInfo
+) {
+    @Volatile
+    var application: Application? = null
+        private set
+
+    /** Latest live window's router, used by Application-context startActivity calls. */
+    @Volatile
+    internal var intentRouter: ((Intent, Bundle?) -> Boolean)? = null
+
+    private val preferenceStores = ConcurrentHashMap.newKeySet<Pair<String, Boolean>>()
+    private val componentFactory: Any? by lazy { createComponentFactory() }
+
+    /** Main-thread only: returns the one Application for this Pocket. */
+    fun requireApplication(): Application {
+        application?.let { return it }
+        check(Looper.myLooper() == Looper.getMainLooper()) {
+            "Pocket Application must be created on Android's main thread"
+        }
+        return synchronized(this) {
+            application?.let { return it }
+            val className = applicationInfo.className
+                ?.takeIf { it.isNotBlank() }
+                ?: applicationInfo.name?.takeIf { it.isNotBlank() }
+                ?: "android.app.Application"
+            val created = instantiateApplication(className)
+            // Publish before attach: attachBaseContext/onCreate may legitimately
+            // ask the context for its Application.
+            application = created
+            try {
+                val appContext = PocketContext(sourceContext, hostAppContext, this)
+                withPocketLoader(loader) {
+                    val attach = PocketFrameworkAccess.declaredMethods(Application::class.java)
+                        .first { it.name == "attach" && it.parameterTypes.contentEquals(arrayOf(Context::class.java)) }
+                        .apply { isAccessible = true }
+                    invokeReflectively(attach, created, appContext)
+                    created.onCreate()
+                }
+                created
+            } catch (error: Throwable) {
+                application = null
+                throw unwrap(error)
+            }
+        }
+    }
+
+    fun instantiateActivity(className: String, intent: Intent): Activity =
+        withPocketLoader(loader) {
+            val factory = componentFactory
+            if (factory != null) {
+                val method = factory.javaClass.getMethod(
+                    "instantiateActivity", ClassLoader::class.java, String::class.java, Intent::class.java
+                )
+                return@withPocketLoader invokeReflectively(
+                    method, factory, loader, className, intent
+                ) as Activity
+            }
+            Class.forName(className, true, loader)
+                .getDeclaredConstructor()
+                .newInstance() as? Activity
+                ?: throw IllegalStateException("$className is not an Activity")
+        }
+
+    fun sharedPreferences(
+        name: String,
+        mode: Int,
+        deviceProtected: Boolean = false
+    ): SharedPreferences {
+        val store = PocketIdentities.preferenceStoreName(recordId, name, deviceProtected)
+        preferenceStores += store to deviceProtected
+        val owner = if (deviceProtected) {
+            hostAppContext.createDeviceProtectedStorageContext()
+        } else hostAppContext
+        return owner.getSharedPreferences(store, mode)
+    }
+
+    /** Clears Android's in-memory preference caches as well as their XML files. */
+    fun clearPreferences() {
+        preferenceStores.forEach { (store, deviceProtected) ->
+            runCatching {
+                val owner = if (deviceProtected) {
+                    hostAppContext.createDeviceProtectedStorageContext()
+                } else hostAppContext
+                owner.getSharedPreferences(store, Context.MODE_PRIVATE).edit().clear().commit()
+            }
+        }
+        preferenceStores.clear()
+    }
+
+    fun hostContext(): Context = hostAppContext
+
+    private fun instantiateApplication(className: String): Application {
+        if (className == "android.app.Application") return Application()
+        return withPocketLoader(loader) {
+            val factory = componentFactory
+            if (factory != null) {
+                val method = factory.javaClass.getMethod(
+                    "instantiateApplication", ClassLoader::class.java, String::class.java
+                )
+                return@withPocketLoader invokeReflectively(
+                    method, factory, loader, className
+                ) as Application
+            }
+            Class.forName(className, true, loader)
+                .getDeclaredConstructor()
+                .newInstance() as? Application
+                ?: throw IllegalStateException("$className is not an Application")
+        }
+    }
+
+    /** Reflective by name so minSdk 26 never resolves the API-28 field/class. */
+    private fun createComponentFactory(): Any? {
+        if (android.os.Build.VERSION.SDK_INT < 28) return null
+        val factoryName = runCatching {
+            ApplicationInfo::class.java.getField("appComponentFactory")
+                .get(applicationInfo) as? String
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: return null
+        return runCatching {
+            withPocketLoader(loader) {
+                Class.forName(factoryName, true, loader).getDeclaredConstructor().newInstance()
+            }
+        }.getOrNull()
+    }
+
+    companion object {
+        /** Blocking APK/resource preparation; call off the main thread. */
+        fun create(appCtx: Context, record: OeaHnsStore.CloneRecord): PocketEnvironment {
+            val rawInfo = appCtx.packageManager.getApplicationInfo(record.sourcePackage, 0)
+            val apks = listOf(File(rawInfo.sourceDir)) +
+                (rawInfo.splitSourceDirs?.map { File(it) } ?: emptyList())
+            val identity = PocketIdentities.build(
+                appCtx.filesDir, record.id, record.sourcePackage, apks
+            )
+            @Suppress("DEPRECATION")
+            val source = runCatching {
+                appCtx.createPackageContext(
+                    record.sourcePackage,
+                    Context.CONTEXT_INCLUDE_CODE or Context.CONTEXT_IGNORE_SECURITY
+                )
+            }.getOrNull() ?: appCtx
+
+            val libDir = rawInfo.nativeLibraryDir?.takeIf { it.isNotBlank() }?.let { File(it) }
+            val loader = PocketRuntime.createClassLoader(apks.first(), apks.drop(1), libDir)
+            val resources = if (source !== appCtx) {
+                source.resources
+            } else {
+                PocketRuntime.createResources(
+                    apks.first(), apks.drop(1), File(appCtx.applicationInfo.sourceDir), appCtx.resources
+                )
+            }
+            val isolatedInfo = ApplicationInfo(rawInfo).apply {
+                dataDir = identity.dataDir.absolutePath
+                credentialProtectedDataDir = identity.dataDir.absolutePath
+                deviceProtectedDataDir = File(identity.dataDir, "device_protected").absolutePath
+            }
+            File(isolatedInfo.deviceProtectedDataDir, "files").mkdirs()
+            return PocketEnvironment(
+                recordId = record.id,
+                packageName = record.sourcePackage,
+                sourceContext = source,
+                hostAppContext = appCtx.applicationContext,
+                identity = identity,
+                loader = loader,
+                pocketResources = resources,
+                applicationInfo = isolatedInfo
+            )
+        }
+
+        private fun invokeReflectively(
+            method: java.lang.reflect.Method,
+            receiver: Any?,
+            vararg args: Any?
+        ): Any? = try {
+            method.invoke(receiver, *args)
+        } catch (error: InvocationTargetException) {
+            throw error.targetException
+        }
+    }
+}
+
+internal fun unwrap(error: Throwable): Throwable =
+    (error as? InvocationTargetException)?.targetException ?: error

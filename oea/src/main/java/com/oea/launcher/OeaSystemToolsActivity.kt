@@ -57,7 +57,6 @@ import com.oea.launcher.model.OeaAppInfo
 import com.oea.launcher.icons.OeaIconOverrides
 import com.oea.launcher.icons.OeaIconStyles
 import com.oea.launcher.model.OeaAppModel
-import com.oea.launcher.multitask.OeaMultitaskLauncher
 import com.oea.launcher.phone.OeaPhoneActivity
 import com.oea.launcher.privilege.Capability
 import com.oea.launcher.privilege.Grant
@@ -498,11 +497,7 @@ open class OeaSystemToolsActivity : Activity() {
         kit.row(group, R.drawable.oic_shield, "Privacy & App Lock", "${OeaAppLockStore.lockedApps(this).size} locked • ${hiddenCount()} hidden") { navigate("privacy") }
         kit.row(group, R.drawable.oic_ac_unit, "Freezer", freezerStatus()) { openActivity(OeaFreezerActivity::class.java) }
         group = kit.group(box)
-        val multitaskSub = if (OeaFloatingWindows.defaultMode(this) == OeaFloatingWindows.MODE_OEA) {
-            "OEA Multitask active • floating windows & split screen"
-        } else {
-            "Android Multitask active • system freeform & split screen"
-        }
+        val multitaskSub = "Pocket windows & in-process split screen • real clones stay in H&S"
         kit.row(group, R.drawable.oic_splitscreen, "Multitasking", multitaskSub) { navigate("multitasking") }
         kit.row(group, R.drawable.oic_sports_esports, "Game Boost", if (OeaGameBoostStore.enabled(this)) "On • ${OeaGameBoostStore.activeGameCount(this)} games" else "Off") { openActivity(OeaGameBoostActivity::class.java) }
         kit.row(group, R.drawable.oic_apps, "Mini-apps", "${OeaMiniAppSwitches.countOn(this)} of ${com.oea.launcher.miniapps.OeaMiniApps.all.size} on • turn each one on or off") { navigate("miniapps") }
@@ -2976,234 +2971,112 @@ open class OeaSystemToolsActivity : Activity() {
     // =========================================================== multitasking
 
     private fun showMultitasking() {
-        val page = page("Multitasking", "Choose between OEA Multitask and Android Multitask")
+        val page = page("Multitasking", "Pocket floating windows and two-app split screen — rendered inside OEA")
         val box = page.content
-
-        val currentMode = OeaFloatingWindows.defaultMode(this)
-        val isOeaMode = currentMode == OeaFloatingWindows.MODE_OEA
-        // Each control is read on its own, and the distinction matters: the
-        // permission and the capability are different questions. The combined
-        // capability check (canDrawFloating) answers true whenever the OEA
-        // Floating Window service is drawing the windows — right for "can I
-        // float now", wrong for a row titled "Display over other apps": through
-        // it the row read "Granted" on a phone where that permission had never
-        // been given. The row below therefore reads Android's switch itself.
         val overlayOk = OeaHnsFloatManager.overlayGranted(this)
         val floatServiceOn = OeaHnsFloatManager.floatServiceBound()
-        val activeFloats = OeaHnsFloatManager.count()
-        val cloneCount = OeaHnsStore.list(this).count { !it.secret }
+        val canFloat = OeaHnsFloatManager.canDrawFloating(this)
+        val activeFloats = OeaHnsFloatManager.activeSessions()
+        val records = OeaHnsStore.list(this)
+        val pocketCount = records.count { it.virtual && !it.secret }
+        val cloneCount = records.count { !it.virtual && !it.ownApp && !it.secret }
 
-        if (isOeaMode) {
-            kit.banner(
-                box,
-                if (floatServiceOn) R.drawable.oic_check_circle_fill else R.drawable.oic_warning_fill,
-                when {
-                    floatServiceOn -> "OEA Multitask is Active & Ready"
-                    overlayOk -> "OEA Multitask Selected • Turn on OEA Floating Window"
-                    else -> "OEA Multitask Selected • Two One-Time Switches"
-                },
-                when {
-                    floatServiceOn ->
-                        "Long-pressing any app on Home -> Float or Split opens immediately inside OEA's own window engine — no ADB freeform needed."
-                    overlayOk ->
-                        "\"Display over other apps\" is granted and OEA's own tools already float. " +
-                            "Turn on OEA Floating Window once so installed apps can float and split too."
-                    else ->
-                        "Grant \"Display over other apps\" once below for OEA's floating windows, " +
-                            "then turn on OEA Floating Window for floats and splits of real apps."
-                },
-                if (floatServiceOn) OeaKit.Tone.SUCCESS else OeaKit.Tone.WARNING,
-                when {
-                    floatServiceOn -> null
-                    overlayOk -> "Enable"
-                    else -> "Allow"
-                }
-            ) {
-                when {
-                    floatServiceOn -> Unit
-                    overlayOk -> OeaFloatingWindows.openSetup(this)
-                    else -> OeaHnsFloatManager.openOverlayPermissionSetup(this)
-                }
-            }
-        } else {
-            kit.banner(
-                box,
-                R.drawable.oic_phone_android,
-                "Android Multitask is Selected",
-                "Home Float & Split requests go directly to your phone's built-in Android freeform and split-screen system. OEA never overrides or chains to OEA Multitask unless you switch modes below.",
-                OeaKit.Tone.INFO
-            )
-        }
-
-        // ---- 1. Core Mode Choice & Quick Navigation
-        kit.sectionTitle(box, "Multitasking Engine")
-        val modeGroup = kit.group(box)
-        choiceRow(
-            modeGroup,
-            R.drawable.oic_select_window,
-            "Active Multitasking Mode",
-            listOf(
-                OeaFloatingWindows.MODE_OEA to "OEA Multitask (H&S Windows & Split)",
-                OeaFloatingWindows.MODE_NATIVE to "Android Multitask (System Freeform & Split)"
-            ),
-            currentMode
-        ) { mode ->
-            OeaFloatingWindows.setDefaultMode(this, mode)
-            toast(
-                if (mode == OeaFloatingWindows.MODE_OEA) "Switched to OEA Multitask for both Floating Windows and Split Screen."
-                else "Switched to Android Multitask. Normal phone freeform & split screen will be used."
-            )
-            rerender()
-        }
-        kit.row(modeGroup, R.drawable.oic_layers, "Recent Overview", "OEA recent-use overview with quick Open, Split and Float actions") {
-            navigate("overview")
-        }
-        kit.row(
-            modeGroup,
-            R.drawable.oic_splitscreen,
-            "Split Screen & App Pairs",
-            if (isOeaMode) "Runs two apps side-by-side inside OEA Split Screen"
-            else "Requests Android system split screen; saved one-tap pairs on Home"
+        kit.banner(
+            box,
+            if (canFloat) R.drawable.oic_check_circle_fill else R.drawable.oic_splitscreen,
+            if (canFloat) "Pocket Float & Split are Ready" else "Pocket Split is Ready • Float Needs One Switch",
+            "Phone apps always open their single in-process Pocket account when you Float or Split — from the original or any real clone. " +
+                "Split needs no special access. Float uses Display over other apps or OEA Floating Window; neither uses Android freeform, OEM split-screen or VirtualDisplay.",
+            if (canFloat) OeaKit.Tone.SUCCESS else OeaKit.Tone.INFO,
+            if (canFloat) null else "Set up Float"
         ) {
-            navigate("split")
+            if (overlayOk || !floatServiceOn) OeaHnsFloatManager.openOverlayPermissionSetup(this)
+            else OeaFloatingWindows.openSetup(this)
         }
 
-        // ---- 2. OEA Multitask Setup & H&S Controls
-        kit.sectionTitle(box, "OEA Multitask (No ADB Freeform Needed)")
-        val oeaGroup = kit.group(box)
+        kit.sectionTitle(box, "Pocket Engine")
+        val group = kit.group(box)
         kit.row(
-            oeaGroup,
+            group,
+            R.drawable.oic_grid_view,
+            "Always one Pocket per phone app",
+            "$pocketCount Pocket app(s) • first Float/Split prepares automatically; $cloneCount real clone(s) stay separate in Clones"
+        ) { OeaMiniApps.open(this, "voice") }
+        kit.row(
+            group,
             R.drawable.oic_layers,
             "Display over other apps",
             when {
-                overlayOk -> "Granted • up to ${OeaHnsFloatManager.MAX_WINDOWS} simultaneous floating windows ($activeFloats open now)"
-                floatServiceOn -> "OEA Floating Window is drawing the windows, so this permission is not needed while it is on"
-                else -> "Tap to allow once • needed for OEA's own floating windows"
+                overlayOk -> "Granted • ${activeFloats.size}/${OeaHnsFloatManager.MAX_WINDOWS} floating windows open"
+                floatServiceOn -> "Not needed while OEA Floating Window hosts your overlays"
+                else -> "Allow once for draggable Pocket windows above other apps"
             },
-            value = when {
-                overlayOk -> "Ready"
-                floatServiceOn -> "Not needed"
-                else -> "Allow"
-            }
+            value = if (overlayOk) "Ready" else if (floatServiceOn) "Optional" else "Allow"
         ) {
-            // Tapping a row that already says "Ready" must not open the permission
-            // screen. It used to: the "close all windows" branch only ran when a
-            // window was open, so a granted permission with nothing floating fell
-            // through to the settings page — the app appearing to ignore a
-            // permission it had already been given.
             when {
-                overlayOk && activeFloats > 0 -> kit.confirm(
-                    "Active Floating Windows ($activeFloats)",
-                    "OEA currently has $activeFloats floating window(s) open above your apps.",
+                overlayOk && activeFloats.isNotEmpty() -> kit.confirm(
+                    "Active Floating Windows (${activeFloats.size})",
+                    "Close every floating window and circular bubble? Pocket accounts and data stay saved.",
                     "Close all"
                 ) {
                     OeaHnsFloatManager.closeAll(this)
                     rerender()
                 }
-                overlayOk -> toast("Display over other apps is already allowed. Nothing to set up.")
-                floatServiceOn -> toast("OEA Floating Window is already drawing them, so this permission is not needed right now.")
+                overlayOk -> toast("Display over other apps is already allowed.")
                 else -> OeaHnsFloatManager.openOverlayPermissionSetup(this)
             }
         }
         kit.row(
-            oeaGroup,
+            group,
             R.drawable.oic_accessibility_new,
-            "OEA Floating Window",
-            if (floatServiceOn) "On — live app windows and real-app splits run through it"
-            else "Off — the Accessibility switch of this name; turn on once so installed apps can float and split",
+            "OEA Floating Window (Accessibility)",
+            if (floatServiceOn) "On • can host Pocket windows and the Pocket app picker"
+            else "Optional alternative to Display over other apps",
             value = if (floatServiceOn) "On" else "Off"
-        ) {
-            OeaFloatingWindows.openSetup(this)
+        ) { OeaFloatingWindows.openSetup(this) }
+        kit.row(group, R.drawable.oic_layers, "Recent Overview", "Open, Float or Pocket-Split recently used apps") {
+            navigate("overview")
         }
-        kit.switchRow(
-            oeaGroup,
-            R.drawable.oic_bolt_fill,
-            "Auto-prepare apps on Home Float / Split",
-            "When OEA Multitask is selected, tapping Float or Split on any Home app automatically links or prepares its H&S workspace instance with zero extra steps",
-            OeaHnsStore.autoCloneOnMultitask(this)
-        ) { checked ->
-            OeaHnsStore.setAutoCloneOnMultitask(this, checked)
+        kit.row(group, R.drawable.oic_splitscreen, "Split Screen & App Pairs", "Two live in-process panes with a draggable divider") {
+            navigate("split")
         }
         kit.row(
-            oeaGroup,
+            group,
             R.drawable.oic_shield,
-            "Open H&S (Clone Workspace & Secret Vault)",
-            "$cloneCount workspace app(s) configured • manage dual-app Home icons, Companion logins & PIN vault"
-        ) {
-            OeaMiniApps.open(this, "voice")
-        }
+            "Open H&S (Clones, Pocket & Secret Vault)",
+            "Sign in to Pocket apps, manage real clones, or protect workspaces with a PIN"
+        ) { OeaMiniApps.open(this, "voice") }
 
-        // ---- 3. Android Multitask Controls (for phones with working native freeform/split)
-        kit.sectionTitle(box, "Android Multitask (System Freeform)")
-        val androidGroup = kit.group(box)
-        val nativeFreeform = OeaMultitaskLauncher.nativeFreeformSupported(this)
-        val developerFreeform = OeaMultitaskLauncher.freeformDeveloperOverrideEnabled(this)
-        val freeformStatus = when {
-            nativeFreeform -> "Supported natively by this ROM"
-            developerFreeform -> "Developer freeform switch is on (reboot if apps still open full screen)"
-            else -> "Off on this phone • tap to open Developer options"
-        }
-        kit.row(androidGroup, R.drawable.oic_phone_android, "Android freeform status", freeformStatus) {
-            if (nativeFreeform) {
-                toast("Your phone reports native Android freeform support.")
-            } else {
-                kit.confirm(
-                    "Android Developer Freeform",
-                    "To use Android Multitask mode on normal phone apps, turn on \"Enable freeform windows\" (and \"Force activities to be resizable\" if present) in Developer options, then restart.",
-                    "Developer options"
-                ) {
-                    if (!OeaMultitaskLauncher.openDeveloperOptions(this)) {
-                        toast("Enable Developer options first: Settings › About phone › tap Build number 7 times.")
-                    }
-                }
-            }
-        }
-        choiceRow(
-            androidGroup,
-            R.drawable.oic_tune,
-            "Android freeform window size",
-            listOf("small" to "Small", "medium" to "Medium", "large" to "Large"),
-            dataStore.floatingWindowSize()
-        ) {
-            dataStore.setFloatingWindowSize(it)
-        }
-
-        // ---- 4. Advanced / Legacy Accessibility Projection Lab (collapsed neatly at bottom)
-        kit.sectionTitle(box, "Advanced Accessibility Overlay & Stage-B Lab (Optional)")
+        kit.sectionTitle(box, "Overlay Picker & OEM Diagnostics")
         val labGroup = kit.group(box)
         val accessibilityAllowed = OeaFloatingWindows.isAccessibilityEnabled(this)
         kit.switchRow(
             labGroup,
             R.drawable.oic_accessibility_new,
-            "Legacy Floating Launcher Bar",
-            if (accessibilityAllowed) "Optional quick-launch overlay hosted via Accessibility" else "Off • Android's switch for OEA Floating Window is off — real-app floats & splits need it",
+            "Pocket App Picker Overlay",
+            if (accessibilityAllowed) "Show the floating app list; each phone app opens its Pocket"
+            else "Requires OEA Floating Window in Accessibility",
             OeaFloatingWindows.enabled(this)
         ) { on ->
-            if (!on) {
-                OeaFloatingWindows.setEnabled(this, false)
-            } else if (!accessibilityAllowed) {
-                OeaFloatingWindows.openSetup(this)
-            } else {
-                OeaFloatingWindows.setEnabled(this, true)
-            }
+            if (!on) OeaFloatingWindows.setEnabled(this, false)
+            else if (!accessibilityAllowed) OeaFloatingWindows.openSetup(this)
+            else OeaFloatingWindows.setEnabled(this, true)
             rerender()
         }
         kit.row(
             labGroup,
             R.drawable.oic_speed,
-            "VirtualDisplay Stage-B Diagnostics",
-            if (com.oea.launcher.multitask.projection.OeaProjectionDiagnostics.lastReportAt(this) == 0L)
-                "Test OEM private-display projection behavior"
-            else "Last report ${android.text.format.DateFormat.format("d MMM HH:mm", com.oea.launcher.multitask.projection.OeaProjectionDiagnostics.lastReportAt(this))}"
+            "Legacy VirtualDisplay Stage-B Diagnostics",
+            "Diagnostic only • Pocket never uses this projection path" +
+                com.oea.launcher.multitask.projection.OeaProjectionDiagnostics.lastReportAt(this)
+                    .takeIf { it != 0L }
+                    ?.let { " • last ${android.text.format.DateFormat.format("d MMM HH:mm", it)}" }
+                    .orEmpty()
         ) {
             val text = com.oea.launcher.multitask.projection.OeaProjectionDiagnostics.lastReport(this)
-            if (text != null) {
-                showStageBReportDialog("Stage-B report", text)
-            } else {
-                runProjectionDiagnostics()
-            }
+            if (text != null) showStageBReportDialog("Stage-B report", text)
+            else runProjectionDiagnostics()
         }
-
         present(page)
     }
 
@@ -3216,7 +3089,7 @@ open class OeaSystemToolsActivity : Activity() {
      * mid-run.
      */
     private fun runProjectionDiagnostics() {
-        val service = com.oea.launcher.multitask.projection.OeaLiveWindowManager.accessibilityService()
+        val service = com.oea.launcher.multitask.OeaFloatingWindowService.instance()
         if (service == null) {
             kit.confirm(
                 "Turn on OEA Floating Window first",
@@ -3336,27 +3209,6 @@ open class OeaSystemToolsActivity : Activity() {
                     toast("Report copied.")
                 }
             ))
-        }
-    }
-
-    /**
-     * Live-window details: each session's state and full launch evidence,
-     * with the stop-all action. This is where a truncated status line (e.g.
-     * a platform permission denial) can be read in full.
-     */
-    private fun showLiveWindowsDialog() {
-        val sessions = com.oea.launcher.multitask.projection.OeaLiveWindowManager.list()
-        if (sessions.isEmpty()) {
-            toast("No live windows right now.")
-            return
-        }
-        val details = sessions.joinToString("\n\n") { s ->
-            s.describe() + "\n" + s.evidence().joinToString("\n") { "  $it" }
-        }
-        kit.confirm("Live windows now", details, "Stop all", destructive = true) {
-            com.oea.launcher.multitask.projection.OeaLiveWindowManager.stopAll()
-            toast("All live windows closed.")
-            rerender()
         }
     }
 
@@ -3494,8 +3346,7 @@ open class OeaSystemToolsActivity : Activity() {
                         // so promising "allow overlay and it floats" for one of
                         // those was a promise this switch could not keep —
                         // launchDefault states what that case actually needs.
-                        if (OeaFloatingWindows.defaultMode(this) == OeaFloatingWindows.MODE_OEA &&
-                            app.packageName == packageName &&
+                        if (app.packageName == packageName &&
                             !OeaHnsFloatManager.canDrawFloating(this)
                         ) {
                             kit.confirm("Allow Display over other apps", "Grant OEA permission once so floating windows stay above other apps.", "Allow") {
@@ -3612,8 +3463,7 @@ open class OeaSystemToolsActivity : Activity() {
                         // asked for the overlay switch; every other app goes
                         // straight to launchDefault, which names the real gate
                         // (clone first, then OEA Floating Window).
-                        if (OeaFloatingWindows.defaultMode(this) == OeaFloatingWindows.MODE_OEA &&
-                            app.packageName == packageName &&
+                        if (app.packageName == packageName &&
                             !OeaHnsFloatManager.canDrawFloating(this)
                         ) {
                             kit.confirm("Allow Display over other apps", "Grant OEA permission once so floating windows stay above other apps.", "Allow") {
@@ -3640,55 +3490,31 @@ open class OeaSystemToolsActivity : Activity() {
     // ============================================================ split screen
 
     private fun showSplit() {
-        val isOeaMode = OeaFloatingWindows.defaultMode(this) == OeaFloatingWindows.MODE_OEA
-        // Real-app splits run through the OEA Floating Window service — "Ready /
-        // zero permissions" was only ever true while that service was bound (or
-        // for OEA's own apps), so both the subtitle and the banner answer from
-        // it live. (OEA Assistant, a different service, only matters for the
-        // Android-mode split toggle in the branch below.)
-        val floatServiceOn = OeaHnsFloatManager.floatServiceBound()
         val page = page(
             "Split screen",
-            when {
-                !isOeaMode -> "Android Split Screen active • uses system split & saved pairs"
-                floatServiceOn -> "OEA Split Screen active • runs through OEA Floating Window on any phone"
-                else -> "OEA Split Screen • turn on OEA Floating Window to split real apps"
-            }
+            "Pocket Split Screen • two live apps inside OEA, with no OEM split-screen permission"
         )
         val box = page.content
-        if (isOeaMode) {
-            kit.banner(
-                box,
-                if (floatServiceOn) R.drawable.oic_check_circle_fill else R.drawable.oic_warning_fill,
-                if (floatServiceOn) "OEA Split Screen Ready" else "OEA Split Screen Needs OEA Floating Window",
-                if (floatServiceOn) {
-                    "Both apps open side-by-side (or top-and-bottom) inside OEA's own split host with a live draggable divider, Swap button, and Pop-to-Float — even on phones that disable Android split screen."
-                } else {
-                    "Real apps only open side-by-side through OEA Floating Window — Android does not let OEA arrange two apps it does not own without it. Turn it on once, then choose your two apps."
-                },
-                if (floatServiceOn) OeaKit.Tone.SUCCESS else OeaKit.Tone.WARNING,
-                if (floatServiceOn) null else "Turn on"
-            ) {
-                if (!floatServiceOn) OeaFloatingWindows.openSetup(this)
-            }
-        } else {
-            when {
-                Build.VERSION.SDK_INT >= 32 -> kit.banner(box, R.drawable.oic_splitscreen, "Android split-screen request", "OEA asks Android to place both apps side by side; the device, OEM and each app decide whether it is allowed.", OeaKit.Tone.INFO)
-                OeaAssistant.isConnected() -> kit.banner(box, R.drawable.oic_splitscreen, "Split-screen request ready", "OEA Assistant can trigger Android's split toggle, but device and app policy can still reject it.", OeaKit.Tone.INFO)
-                else -> kit.banner(box, R.drawable.oic_accessibility_new, "OEA Assistant needed", "On Android 12 and older, OEA Assistant can trigger Android's split toggle. Switch to OEA Multitask in Settings › Multitasking if your phone blocks Android split screen.", OeaKit.Tone.INFO, "Turn on") { OeaAssistant.openSetup(this) }
-            }
-        }
-        box.addView(kit.primaryButton("Choose two apps", R.drawable.oic_splitscreen) { chooseSplitApps() }, LinearLayout.LayoutParams(-1, dp(50)).apply { bottomMargin = dp(6) })
+        kit.banner(
+            box,
+            R.drawable.oic_check_circle_fill,
+            "Pocket Split Screen is Ready",
+            "Both phone apps run in-process as their single Pocket instances, side-by-side in landscape or top-and-bottom in portrait. Drag the divider, Swap panes, or pop either app into its floating window and circular bubble.",
+            OeaKit.Tone.SUCCESS
+        )
+        box.addView(
+            kit.primaryButton("Choose two apps", R.drawable.oic_splitscreen) { chooseSplitApps() },
+            LinearLayout.LayoutParams(-1, dp(50)).apply { bottomMargin = dp(6) }
+        )
         val pairs = OeaWorkspaceStore.get(this).folders().filter { it.isPair }
         kit.sectionTitle(box, "App pairs on Home")
         if (pairs.isEmpty()) {
-            kit.note(box, "No pairs yet. After choosing two apps, tap Save pair to put a one-tap pair icon on Home.")
+            kit.note(box, "No pairs yet. Choose two apps and tap Save pair for one-tap Pocket Split from Home.")
         } else {
             val byKey = apps().associateBy { it.packageName + "/" + it.className }
             if (appsCache == null) {
-                if (appsLoading) {
-                    kit.note(box, "Loading app details for saved pairs…")
-                } else if (appsLoadFailed) {
+                if (appsLoading) kit.note(box, "Loading app details for saved pairs…")
+                else if (appsLoadFailed) {
                     kit.banner(box, R.drawable.oic_warning_fill, "Couldn't load pair details", appsLoadError ?: "Try again.", OeaKit.Tone.WARNING, "Retry") {
                         retryAppLoad()
                     }
@@ -3698,11 +3524,15 @@ open class OeaSystemToolsActivity : Activity() {
             pairs.forEach { pair ->
                 val members = pair.members.mapNotNull(byKey::get)
                 if (members.size < 2) return@forEach
-                kit.row(group, R.drawable.oic_splitscreen, pair.title.ifBlank { members.joinToString(" | ") { it.label } }, members.joinToString(" + ") { it.label }) {
+                kit.row(
+                    group,
+                    R.drawable.oic_splitscreen,
+                    pair.title.ifBlank { members.joinToString(" | ") { it.label } },
+                    members.joinToString(" + ") { it.label }
+                ) {
                     protectedLaunch(members[0]) {
                         protectedLaunch(members[1]) {
-                            val result = OeaSplitLauncher.launchPair(this, members[0], members[1])
-                            if (!result.success || result.message.startsWith("Turn on")) toast(result.message)
+                            toast(OeaSplitLauncher.launchPair(this, members[0], members[1]).message)
                         }
                     }
                 }
@@ -3710,24 +3540,27 @@ open class OeaSystemToolsActivity : Activity() {
         }
         kit.note(
             box,
-            if (isOeaMode) "OEA Multitask is selected: saved pairs and two-app splits open directly inside OEA Split Screen."
-            else "Android Multitask is selected: Android and your OEM control the system split-screen divider."
+            "Each platform owns one Pocket account, so the same phone app cannot fill both panes. Real clones remain separate installed apps when opened normally from Clones."
         )
         present(page)
     }
 
     private fun chooseSplitApps() {
-        val isOeaMode = OeaFloatingWindows.defaultMode(this) == OeaFloatingWindows.MODE_OEA
-        val choices = (requireApps() ?: return)
-            .let { all ->
-                if (isOeaMode) all.distinctBy { it.packageName + "/" + it.className }
-                else all.filter { it.packageName != packageName }.distinctBy { it.packageName }
-            }
+        val all = requireApps() ?: return
+        // Original + any number of real clones are one Split destination: the
+        // platform's Pocket. OEA's own mini-apps remain component-distinct.
+        fun family(app: OeaAppInfo): String {
+            if (app.packageName != packageName) return "platform:${app.packageName}"
+            val record = OeaHnsStore.cloneIdFromClass(app.className)
+                ?.let { OeaHnsStore.byId(this, it) }
+            if (record != null && !record.ownApp) return "platform:${record.sourcePackage}"
+            return "own:${app.className}"
+        }
+        val choices = all.distinctBy(::family)
         val keyFn: (OeaAppInfo) -> String = { it.packageName + "/" + it.className }
         kit.pickApps(
-            "Split Screen",
-            if (isOeaMode) "Select two apps to open side-by-side inside OEA Split Screen."
-            else "Select two apps for Android split screen.",
+            "Pocket Split Screen",
+            "Select two different apps to run live inside OEA.",
             choices,
             emptySet(),
             keyFn,
@@ -3735,28 +3568,30 @@ open class OeaSystemToolsActivity : Activity() {
             confirmLabel = "Continue"
         ) { picked ->
             if (picked.size != 2) {
-                toast("Choose two apps first.")
+                toast("Choose two different apps first.")
                 return@pickApps
             }
             val first = choices.first { keyFn(it) == picked.first() }
             val second = choices.first { keyFn(it) == picked.last() }
-            kit.sheet("${first.label} + ${second.label}", "Open them now, or save the pair to Home for one-tap launching.") { panel, dialog ->
+            kit.sheet(
+                "${first.label} + ${second.label}",
+                "Both phone apps use their Pocket accounts. Open now or save the pair to Home."
+            ) { panel, dialog ->
                 panel.addView(kit.buttonRow(
                     kit.quietButton("Save pair") {
                         dialog.dismiss()
                         OeaRuntime.engine(this).workspace.createPairFromSettings(first, second)
                         rerender()
                     },
-                    kit.primaryButton("Open now") {
+                    kit.primaryButton("Open Pocket Split") {
                         dialog.dismiss()
                         protectedLaunch(first) {
                             protectedLaunch(second) {
-                                val result = OeaSplitLauncher.launchPair(this, first, second)
-                                if (!result.success || result.message.startsWith("Turn on")) toast(result.message)
+                                toast(OeaSplitLauncher.launchPair(this, first, second).message)
                             }
                         }
                     }
-))
+                ))
             }
         }
     }
@@ -4251,7 +4086,7 @@ open class OeaSystemToolsActivity : Activity() {
                 requestPrivilege(privilege, grant)
             }
         }
-        kit.row(group, R.drawable.oic_select_window, "Floating methods", "Choose Android freeform or OEA Floating Workspace under Multitasking; each stays independent and optional") { navigate("multitasking") }
+        kit.row(group, R.drawable.oic_select_window, "Pocket Float & Split", "Open in-process Pocket windows, the overlay app picker, Split pairs and OEM diagnostics") { navigate("multitasking") }
         if (OeaAssistant.needsRestrictedSettingsHint() && !OeaAssistant.isEnabled(this)) kit.note(box, OeaAssistant.RESTRICTED_SETTINGS_HINT)
         if (!shell && !owner) {
             kit.note(box, "Two permissions can only be given by Android itself: \"Display over other apps\" and \"Usage access\". The pages above open exactly there, and OEA verifies the result when you come back. A helper app such as Shizuku would not change that — Android reserves these to the user, though root or device owner lets OEA do it alone.")

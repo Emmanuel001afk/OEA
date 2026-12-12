@@ -110,7 +110,6 @@ internal object OeaHnsCloneInstall {
     fun install(context: Context, prepared: Prepared, result: PendingIntent): Int {
         val app = context.applicationContext
         val installer = app.packageManager.packageInstaller
-            ?: throw Failure("This phone has no package installer, so nothing can be installed.")
 
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
         params.setAppPackageName(prepared.report.clonePackage)
@@ -355,8 +354,11 @@ internal object OeaHnsCloneInstall {
         phoneHasClonePackage: Boolean,
         signedByUs: Boolean
     ): OeaHnsStore.CloneRecord {
-        // OEA's own apps need no install, so there is nothing to reconcile.
+        // OEA's own apps and Pocket apps have no clone package to reconcile.
+        // A virtual record is also scrubbed here to heal builds that copied a
+        // same-source real clone's package onto it.
         if (record.ownApp) return record
+        if (record.virtual) return OeaHnsStore.normaliseRecord(record)
         if (record.installed) {
             // Recorded as installed. The record is only worth keeping when the phone
             // still has it and it is still ours: a package that is gone, or one that
@@ -373,6 +375,11 @@ internal object OeaHnsCloneInstall {
 
     /** Brings a clone record in line with what the phone actually has. */
     fun reconcile(context: Context, record: OeaHnsStore.CloneRecord): OeaHnsStore.CloneRecord {
+        if (record.virtual) {
+            val clean = OeaHnsStore.normaliseRecord(record)
+            if (clean != record) OeaHnsStore.update(context, clean)
+            return clean
+        }
         val found = clonePackageOnPhone(context, record)
         val ours = found != null && isOurClone(context, found)
         val updated = reconcileRecord(record, found != null, ours)

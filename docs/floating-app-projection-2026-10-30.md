@@ -1,5 +1,13 @@
 # OEA Floating App Projection — Research, Architecture and Incremental Implementation (2026-10-30)
 
+> **Historical investigation — superseded for normal Float/Split (2026-12-12).**
+> This document describes the former VirtualDisplay / live-window pipeline and
+> classes that have since been removed (`OeaLiveWindowManager`,
+> `OeaLiveWindowSession`, `OeaMultitaskLauncher`, `OeaCloneSplitActivity`).
+> Normal phone Float and Split now use mandatory in-process Pocket routing;
+> only the explicit Stage-B diagnostics experiment retains projection code.
+> Keep the device findings below as historical evidence, not current control flow.
+
 This document records Stage A (investigation) and Stage B (the feasibility
 instrument) for OEA's floating multitasking system, plus the implementation
 that came out of them. It separates **confirmed facts** (verified in AOSP

@@ -22,7 +22,6 @@ import android.widget.TextView
 import com.oea.launcher.R
 import com.oea.launcher.icons.OeaIconController
 import com.oea.launcher.multitask.OeaFloatingWindowService
-import com.oea.launcher.multitask.projection.OeaLiveWindowManager
 import kotlin.math.abs
 
 /**
@@ -77,9 +76,10 @@ object OeaHnsFloatManager {
         Build.VERSION.SDK_INT >= 26 && Settings.canDrawOverlays(context.applicationContext)
 
     /**
-     * True while the "OEA Floating Window" accessibility service is bound — the
-     * gate for live app windows and real-app splits, the paths that reach into
-     * an app OEA does not own and therefore cannot draw with the overlay alone.
+     * True while the "OEA Floating Window" accessibility service is bound.
+     * It is one of the two overlay hosts for in-process Float (the other is
+     * Android's "Display over other apps" grant). Full-screen and Split hosts
+     * are ordinary OEA Activities and do not require either overlay gate.
      *
      * This is NOT the service named "OEA Assistant" (lock, freezer, Android
      * split toggle): two separate switches, and naming this one "OEA Assistant"
@@ -132,28 +132,13 @@ object OeaHnsFloatManager {
      * If that clone is already floating, restores and brings it to front.
      */
     fun openFloating(context: Context, requested: OeaHnsStore.CloneRecord): FloatOutcome {
-        // Float-from-any-record targeting: with the pocket switch on, a float
-        // of the original or of any clone opens THE pocket instance — the
-        // account lives there. No swap (switch off, no pocket yet, or the
-        // record is the pocket) leaves `record` exactly as requested.
-        val record = OeaHnsStore.floatTarget(context, requested)
-        // An installed clone is a real app in its own process. OEA cannot mount its
-        // views, so it is shown on a private display instead — the same way any other
-        // real app is floated. The in-process window below is only for clones that
-        // are not installed yet, where the only honest content is the install button.
-        if (record.installed && !record.ownApp) {
-            // Nothing was ever mounted for this clone, so a host brought up by an
-            // earlier attempt must not be left holding a task behind the window.
-            OeaHnsFloatHostActivity.release()
-            val service = OeaFloatingWindowService.instance()
-                ?: return FloatOutcome(
-                    false,
-                    "Turn on OEA Floating Window so OEA can show ${record.displayLabel} in a window. " +
-                        "It is off right now — OEA needs it to reach into an app it does not own."
-                )
-            val message = OeaLiveWindowManager.start(service, record.installedPackage, record.displayLabel)
-            return FloatOutcome(OeaLiveWindowManager.find(record.installedPackage, null) != null, message)
-        }
+        // Every third-party Float target is a Pocket. Keep a second defensive
+        // guard here for malformed legacy records: this manager has no
+        // VirtualDisplay/projection branch at all.
+        val target = OeaHnsStore.floatTarget(context, requested)
+        val record = if (!target.virtual && !target.ownApp) {
+            OeaHnsStore.ensurePocket(context, target.sourcePackage, target.sourceClass, target.label)
+        } else target
 
         synchronized(sessions) {
             val existing = sessions.firstOrNull { it.clone.id == record.id }
@@ -172,9 +157,9 @@ object OeaHnsFloatManager {
         // OEA's own apps are Views and need an Activity to be built in. Without one
         // the only thing that could be drawn is a stand-in, and a stand-in is not the
         // app — so bring a host up first and mount into it when it is ready.
-        if (record.sourcePackage == context.applicationContext.packageName &&
-            !OeaHnsFloatHostActivity.alive()
-        ) {
+        val needsActivityHost = record.virtual ||
+            record.sourcePackage == context.applicationContext.packageName
+        if (needsActivityHost && !OeaHnsFloatHostActivity.alive()) {
             // Bring a host Activity up, then mount into it. If Android refuses to
             // start one, say so — a floating window that reports success and draws
             // nothing is worse than a clear failure.
@@ -228,8 +213,14 @@ object OeaHnsFloatManager {
         fun dp(v: Int): Int = (v * density + 0.5f).toInt()
 
         val slotIndex = synchronized(sessions) { sessions.size }
-        val initW = (metrics.widthPixels * 0.78f).toInt().coerceIn(dp(240), metrics.widthPixels - dp(12))
-        val initH = (metrics.heightPixels * 0.56f).toInt().coerceIn(dp(260), metrics.heightPixels - dp(48))
+        val widthFraction = if (record.virtual) 0.88f else 0.80f
+        val heightFraction = if (record.virtual) 0.64f else 0.58f
+        val maxInitW = (metrics.widthPixels - dp(12)).coerceAtLeast(1)
+        val maxInitH = (metrics.heightPixels - dp(48)).coerceAtLeast(1)
+        val initW = (metrics.widthPixels * widthFraction).toInt()
+            .coerceIn(dp(260).coerceAtMost(maxInitW), maxInitW)
+        val initH = (metrics.heightPixels * heightFraction).toInt()
+            .coerceIn(dp(320).coerceAtMost(maxInitH), maxInitH)
         val cascade = dp(18) * slotIndex
         val initX = ((metrics.widthPixels - initW) / 2 + cascade).coerceIn(0, (metrics.widthPixels - initW).coerceAtLeast(0))
         val initY = ((metrics.heightPixels - initH) / 4 + cascade).coerceIn(dp(24), (metrics.heightPixels - initH).coerceAtLeast(0))
@@ -250,7 +241,12 @@ object OeaHnsFloatManager {
             baseContext = overlayCtx,
             record = record,
             hostActivity = OeaHnsFloatHostActivity.companionActivity(),
-            onInstallRequested = { clone -> OeaHnsCloneInstall.request(overlayCtx, clone) }
+            hostActivityProvider = OeaHnsFloatHostActivity::companionActivity,
+            onInstallRequested = { clone -> OeaHnsCloneInstall.request(overlayCtx, clone) },
+            onRequestClose = {
+                sessionRef?.let { closeSession(overlayCtx.applicationContext, it) }
+            },
+            onRequestBackground = { sessionRef?.let(::minimiseSession) }
         )
 
         val windowRoot = object : FrameLayout(overlayCtx) {
@@ -269,11 +265,11 @@ object OeaHnsFloatManager {
             }
         }.apply {
             background = GradientDrawable(
-                GradientDrawable.Orientation.TL_BR,
-                intArrayOf(0xF5121A2B.toInt(), 0xF20B101C.toInt())
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(0xFA111827.toInt(), 0xFC090D16.toInt())
             ).apply {
-                cornerRadius = dp(20).toFloat()
-                setStroke(dp(1), 0x775BA8FF)
+                cornerRadius = dp(24).toFloat()
+                setStroke(dp(1), 0x42FFFFFF)
             }
             clipChildren = true
             clipToOutline = true
@@ -288,11 +284,12 @@ object OeaHnsFloatManager {
         val titleBar = LinearLayout(overlayCtx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(10), dp(6), dp(6), dp(6))
+            setPadding(dp(10), dp(4), dp(6), dp(4))
             background = GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(0xFF1A253D.toInt(), 0xDD131C30.toInt())
+                intArrayOf(0xF81B2436.toInt(), 0xF2121826.toInt())
             )
+            contentDescription = "${record.displayLabel} window. Drag to move; double-tap to shrink to a bubble."
         }
 
         val appIconView = ImageView(overlayCtx).apply {
@@ -308,7 +305,7 @@ object OeaHnsFloatManager {
             }
             scaleType = ImageView.ScaleType.FIT_CENTER
         }
-        titleBar.addView(appIconView, LinearLayout.LayoutParams(dp(22), dp(22)))
+        titleBar.addView(appIconView, LinearLayout.LayoutParams(dp(20), dp(20)))
         titleBar.addView(titleLabelView, LinearLayout.LayoutParams(0, -2, 1f))
 
         fun smallHeaderBtn(iconRes: Int, desc: String, onClick: () -> Unit): ImageView =
@@ -331,7 +328,7 @@ object OeaHnsFloatManager {
             smallHeaderBtn(R.drawable.oic_arrow_back, "Back") {
                 controller.goBack()
             },
-            LinearLayout.LayoutParams(dp(28), dp(28)).apply { marginEnd = dp(4) }
+            LinearLayout.LayoutParams(dp(30), dp(30)).apply { marginEnd = dp(4) }
         )
         // There is no reload button. A clone is a real app, not a page: reloading
         // is a browser concept, and the button used to sit next to a URL bar.
@@ -343,7 +340,7 @@ object OeaHnsFloatManager {
                 closeSession(overlayCtx.applicationContext, s)
                 OeaHnsHostActivity.open(overlayCtx.applicationContext, record.id)
             },
-            LinearLayout.LayoutParams(dp(28), dp(28)).apply { marginEnd = dp(4) }
+            LinearLayout.LayoutParams(dp(30), dp(30)).apply { marginEnd = dp(4) }
         )
 
         // Minimise to bubble
@@ -351,7 +348,7 @@ object OeaHnsFloatManager {
             smallHeaderBtn(R.drawable.oic_expand_more, "Minimise to bubble") {
                 sessionRef?.let { minimiseSession(it) }
             },
-            LinearLayout.LayoutParams(dp(28), dp(28)).apply { marginEnd = dp(4) }
+            LinearLayout.LayoutParams(dp(30), dp(30)).apply { marginEnd = dp(4) }
         )
 
         // Close window
@@ -359,28 +356,34 @@ object OeaHnsFloatManager {
             smallHeaderBtn(R.drawable.oic_close, "Close floating window") {
                 sessionRef?.let { closeSession(overlayCtx.applicationContext, it) }
             },
-            LinearLayout.LayoutParams(dp(28), dp(28))
+            LinearLayout.LayoutParams(dp(30), dp(30))
         )
 
-        stack.addView(titleBar, LinearLayout.LayoutParams(-1, dp(40)))
+        stack.addView(titleBar, LinearLayout.LayoutParams(-1, dp(38)))
         stack.addView(controller.rootView, LinearLayout.LayoutParams(-1, 0, 1f))
         windowRoot.addView(stack, FrameLayout.LayoutParams(-1, -1))
 
-        // Corner resize grip
-        val resizeHandle = FrameLayout(overlayCtx).apply {
-            val grip = View(overlayCtx).apply {
-                background = GradientDrawable().apply {
-                    cornerRadius = dp(4).toFloat()
-                    setColor(0x997AB8FF.toInt())
+        // Quiet three-line corner grip; the app itself remains the visual focus.
+        val resizeHandle = object : View(overlayCtx) {
+            private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                color = 0x99D8E6FF.toInt()
+                strokeWidth = dp(1).coerceAtLeast(1).toFloat()
+                strokeCap = android.graphics.Paint.Cap.ROUND
+            }
+
+            override fun onDraw(canvas: android.graphics.Canvas) {
+                super.onDraw(canvas)
+                for (i in 0..2) {
+                    val inset = dp(7 + i * 5).toFloat()
+                    val edge = dp(6).toFloat()
+                    canvas.drawLine(
+                        width - inset, height - edge,
+                        width - edge, height - inset, paint
+                    )
                 }
             }
-            addView(grip, FrameLayout.LayoutParams(dp(14), dp(14), Gravity.BOTTOM or Gravity.END).apply {
-                marginEnd = dp(5)
-                bottomMargin = dp(5)
-            })
-            contentDescription = "Drag to resize window"
-        }
-        windowRoot.addView(resizeHandle, FrameLayout.LayoutParams(dp(30), dp(30), Gravity.BOTTOM or Gravity.END))
+        }.apply { contentDescription = "Drag to resize ${record.displayLabel} window" }
+        windowRoot.addView(resizeHandle, FrameLayout.LayoutParams(dp(34), dp(34), Gravity.BOTTOM or Gravity.END))
 
         val winParams = WindowManager.LayoutParams(
             initW,
@@ -397,15 +400,18 @@ object OeaHnsFloatManager {
             softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
         }
 
-        // Minimised floating bubble
-        val bubbleSize = dp(52)
+        // Minimised floating app bubble: live session stays intact underneath.
+        val bubbleSize = dp(54)
         val bubbleRoot = FrameLayout(overlayCtx).apply {
-            background = GradientDrawable().apply {
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                intArrayOf(0xF5223047.toInt(), 0xF5101626.toInt())
+            ).apply {
                 shape = GradientDrawable.OVAL
-                setColor(0xEE162238.toInt())
-                setStroke(dp(2), 0xFF5BA8FF.toInt())
+                setStroke(dp(1), 0x887AB8FF.toInt())
             }
             elevation = dp(10).toFloat()
+            contentDescription = "${record.displayLabel} Pocket bubble. Tap to restore; drag to move."
             val bubbleIcon = ImageView(overlayCtx).apply {
                 val icons = OeaIconController.shared(overlayCtx.applicationContext)
                 val cached = icons.peek(record.sourcePackage, record.sourceClass.ifBlank { null })
@@ -418,7 +424,20 @@ object OeaHnsFloatManager {
                 }
                 scaleType = ImageView.ScaleType.FIT_CENTER
             }
-            addView(bubbleIcon, FrameLayout.LayoutParams(dp(32), dp(32), Gravity.CENTER))
+            addView(bubbleIcon, FrameLayout.LayoutParams(dp(34), dp(34), Gravity.CENTER))
+            addView(
+                View(overlayCtx).apply {
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(if (record.virtual) 0xFF6BE3B5.toInt() else 0xFF7AB8FF.toInt())
+                        setStroke(dp(2), 0xFF101726.toInt())
+                    }
+                },
+                FrameLayout.LayoutParams(dp(11), dp(11), Gravity.BOTTOM or Gravity.END).apply {
+                    marginEnd = dp(3)
+                    bottomMargin = dp(3)
+                }
+            )
             visibility = View.GONE
         }
         val bubbleParams = WindowManager.LayoutParams(
@@ -450,16 +469,64 @@ object OeaHnsFloatManager {
         installResizeTouch(overlayCtx, resizeHandle, created)
         installBubbleTouch(overlayCtx, bubbleRoot, created)
 
+        var windowAttached = false
+        var bubbleAttached = false
         return try {
             wm.addView(windowRoot, winParams)
+            windowAttached = true
             wm.addView(bubbleRoot, bubbleParams)
+            bubbleAttached = true
             synchronized(sessions) { sessions += created }
+            windowRoot.pivotX = initW / 2f
+            windowRoot.pivotY = dp(24).toFloat()
+            windowRoot.alpha = 0f
+            windowRoot.scaleX = 0.965f
+            windowRoot.scaleY = 0.965f
+            windowRoot.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(180L).start()
             OeaHnsKeepAliveService.sync(overlayCtx.applicationContext)
-            FloatOutcome(true, "Opened ${record.displayLabel} in OEA floating window.")
+            FloatOutcome(
+                true,
+                if (record.virtual) "Opened ${record.displayLabel} in its Pocket window."
+                else "Opened ${record.displayLabel} in OEA floating window."
+            )
         } catch (t: Throwable) {
+            if (windowAttached) runCatching { wm.removeViewImmediate(windowRoot) }
+            if (bubbleAttached) runCatching { wm.removeViewImmediate(bubbleRoot) }
             controller.destroy()
             OeaHnsKeepAliveService.sync(overlayCtx.applicationContext)
             FloatOutcome(false, "Could not attach floating window: ${t.message ?: t.javaClass.simpleName}")
+        }
+    }
+
+    /** Keeps overlays reachable after rotation and relays the change into Pocket. */
+    fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        activeSessions().forEach { session ->
+            session.controller.onConfigurationChanged(newConfig)
+            val ctx = session.windowView.context
+            val metrics = ctx.resources.displayMetrics
+            val wp = session.windowParams
+            val maxW = (metrics.widthPixels - dp(ctx, 12)).coerceAtLeast(1)
+            val maxH = (metrics.heightPixels - dp(ctx, 48)).coerceAtLeast(1)
+            wp.width = wp.width.coerceIn(dp(ctx, 220).coerceAtMost(maxW), maxW)
+            wp.height = wp.height.coerceIn(dp(ctx, 240).coerceAtMost(maxH), maxH)
+            wp.x = wp.x.coerceIn(0, (metrics.widthPixels - wp.width).coerceAtLeast(0))
+            wp.y = wp.y.coerceIn(
+                dp(ctx, 24).coerceAtMost((metrics.heightPixels - wp.height).coerceAtLeast(0)),
+                (metrics.heightPixels - wp.height).coerceAtLeast(0)
+            )
+            if (session.windowView.parent != null) {
+                runCatching { session.wm.updateViewLayout(session.windowView, wp) }
+            }
+
+            val bp = session.bubbleParams
+            val minBubbleY = dp(ctx, 24)
+            val maxBubbleY = (metrics.heightPixels - bp.height - dp(ctx, 24))
+                .coerceAtLeast(minBubbleY)
+            bp.x = bp.x.coerceIn(0, (metrics.widthPixels - bp.width).coerceAtLeast(0))
+            bp.y = bp.y.coerceIn(minBubbleY, maxBubbleY)
+            if (session.bubbleView.parent != null) {
+                runCatching { session.wm.updateViewLayout(session.bubbleView, bp) }
+            }
         }
     }
 
@@ -479,15 +546,28 @@ object OeaHnsFloatManager {
         if (session.minimised) return
         session.minimised = true
         setWindowKeyboardFocus(session, false)
+        session.bubbleParams.x =
+            (session.windowParams.x + session.windowParams.width - session.bubbleParams.width)
+                .coerceAtLeast(0)
+        session.bubbleParams.y = session.windowParams.y
+        runCatching { session.wm.updateViewLayout(session.bubbleView, session.bubbleParams) }
+        session.bubbleView.scaleX = 0.72f
+        session.bubbleView.scaleY = 0.72f
+        session.bubbleView.alpha = 0f
         session.windowView.visibility = View.GONE
+        session.controller.onHostStop()
         session.bubbleView.visibility = View.VISIBLE
+        session.bubbleView.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(160L).start()
     }
 
     fun restoreSession(session: FloatingSession) {
         if (!session.minimised) return
         session.minimised = false
+        session.bubbleView.animate().cancel()
         session.bubbleView.visibility = View.GONE
         session.windowView.visibility = View.VISIBLE
+        session.controller.onHostStart()
+        session.controller.onHostResume()
         setWindowKeyboardFocus(session, true)
     }
 
@@ -525,6 +605,7 @@ object OeaHnsFloatManager {
         var origX = 0
         var origY = 0
         var dragging = false
+        var lastTapAt = 0L
         handle.setOnTouchListener { _, ev ->
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
@@ -550,7 +631,17 @@ object OeaHnsFloatManager {
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val wasDragging = dragging
                     dragging = false
+                    if (ev.actionMasked == MotionEvent.ACTION_UP && !wasDragging) {
+                        val now = android.os.SystemClock.uptimeMillis()
+                        if (now - lastTapAt <= 320L) {
+                            lastTapAt = 0L
+                            minimiseSession(session)
+                        } else {
+                            lastTapAt = now
+                        }
+                    }
                     true
                 }
                 else -> false
@@ -592,14 +683,18 @@ object OeaHnsFloatManager {
         val slop = ViewConfiguration.get(ctx).scaledTouchSlop
         var downX = 0f
         var downY = 0f
+        var downAt = 0L
         var origX = 0
         var origY = 0
         var moved = false
+        var edgeSnap: android.animation.ValueAnimator? = null
         bubble.setOnTouchListener { _, ev ->
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    edgeSnap?.cancel()
                     downX = ev.rawX
                     downY = ev.rawY
+                    downAt = android.os.SystemClock.uptimeMillis()
                     origX = session.bubbleParams.x
                     origY = session.bubbleParams.y
                     moved = false
@@ -611,20 +706,33 @@ object OeaHnsFloatManager {
                     if (!moved && (abs(dx) > slop || abs(dy) > slop)) moved = true
                     if (moved) {
                         val m = ctx.resources.displayMetrics
-                        session.bubbleParams.x = (origX + dx).toInt().coerceIn(0, (m.widthPixels - session.bubbleParams.width).coerceAtLeast(0))
-                        session.bubbleParams.y = (origY + dy).toInt().coerceIn(0, (m.heightPixels - session.bubbleParams.height).coerceAtLeast(0))
+                        session.bubbleParams.x = (origX + dx).toInt()
+                            .coerceIn(0, (m.widthPixels - session.bubbleParams.width).coerceAtLeast(0))
+                        session.bubbleParams.y = (origY + dy).toInt()
+                            .coerceIn(dp(ctx, 24), (m.heightPixels - session.bubbleParams.height - dp(ctx, 24)).coerceAtLeast(dp(ctx, 24)))
                         runCatching { session.wm.updateViewLayout(session.bubbleView, session.bubbleParams) }
                     }
                     true
                 }
-                MotionEvent.ACTION_UP -> {
-                    if (!moved) {
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val elapsed = android.os.SystemClock.uptimeMillis() - downAt
+                    if (ev.actionMasked == MotionEvent.ACTION_UP && !moved && elapsed < 700L) {
                         restoreSession(session)
                     } else {
                         val m = ctx.resources.displayMetrics
                         val snapRight = session.bubbleParams.x + session.bubbleParams.width / 2 >= m.widthPixels / 2
-                        session.bubbleParams.x = if (snapRight) (m.widthPixels - session.bubbleParams.width - dp(ctx, 6)).coerceAtLeast(0) else dp(ctx, 6)
-                        runCatching { session.wm.updateViewLayout(session.bubbleView, session.bubbleParams) }
+                        val target = if (snapRight) {
+                            (m.widthPixels - session.bubbleParams.width - dp(ctx, 6)).coerceAtLeast(0)
+                        } else dp(ctx, 6)
+                        edgeSnap = android.animation.ValueAnimator.ofInt(session.bubbleParams.x, target).apply {
+                            duration = 180L
+                            interpolator = android.view.animation.DecelerateInterpolator()
+                            addUpdateListener { animator ->
+                                session.bubbleParams.x = animator.animatedValue as Int
+                                runCatching { session.wm.updateViewLayout(session.bubbleView, session.bubbleParams) }
+                            }
+                            start()
+                        }
                     }
                     true
                 }

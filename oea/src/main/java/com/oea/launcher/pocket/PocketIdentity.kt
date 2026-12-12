@@ -94,6 +94,45 @@ internal object PocketIdentities {
         }
     }
 
+    /**
+     * SharedPreferences files live in Android's per-process SharedPreferences
+     * directory, so namespace them by the same safe instance id and a hash of
+     * the app's requested file name. Two pockets that both ask for `session`
+     * can never read or overwrite each other's (or OEA's) preferences.
+     */
+    fun preferenceStoreName(
+        recordId: String,
+        requestedName: String,
+        deviceProtected: Boolean = false
+    ): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(requestedName.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        return preferenceFilePrefix(recordId) + (if (deviceProtected) "dp_" else "") + digest
+    }
+
+    fun preferenceFilePrefix(recordId: String): String = "oea_pocket_${safeId(recordId)}_"
+
+    /** Deletes only this pocket's directories and namespaced preferences. */
+    fun clear(filesDir: File, recordId: String) {
+        instanceRoot(filesDir, recordId).deleteRecursively()
+        val sharedPrefs = File(filesDir.parentFile, "shared_prefs")
+        val prefix = preferenceFilePrefix(recordId)
+        clearPreferenceXml(sharedPrefs, prefix)
+    }
+
+    /** Device-encrypted preferences live under /data/user_de, not filesDir.parent. */
+    fun clearDeviceProtectedPreferences(context: android.content.Context, recordId: String) {
+        val deviceFiles = context.createDeviceProtectedStorageContext().filesDir
+        clearPreferenceXml(File(deviceFiles.parentFile, "shared_prefs"), preferenceFilePrefix(recordId))
+    }
+
+    private fun clearPreferenceXml(directory: File, prefix: String) {
+        directory.listFiles()?.forEach { file ->
+            if (file.name.startsWith(prefix) && file.name.endsWith(".xml")) file.delete()
+        }
+    }
+
     /** Builds the identity for one pocket instance; creates its directories. */
     fun build(
         filesDir: File,

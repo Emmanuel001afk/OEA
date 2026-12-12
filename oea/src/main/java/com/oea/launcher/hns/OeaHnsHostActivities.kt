@@ -20,9 +20,7 @@ import android.widget.TextView
 import com.oea.launcher.R
 import com.oea.launcher.fault.OeaFaultShield
 import com.oea.launcher.icons.OeaIconController
-import com.oea.launcher.multitask.OeaFloatingWindowService
-import com.oea.launcher.multitask.projection.OeaLiveWindowManager
-import com.oea.launcher.multitask.projection.OeaLiveWindowSession
+import com.oea.launcher.pocket.PocketResultRouter
 import com.oea.launcher.ui.OeaInsets
 import com.oea.launcher.ui.OeaKit
 import com.oea.launcher.ui.OeaPalette
@@ -87,7 +85,9 @@ class OeaHnsHostActivity : Activity() {
             baseContext = this,
             record = record,
             hostActivity = this,
-            onInstallRequested = { clone -> OeaHnsCloneInstall.request(this, clone) }
+            onInstallRequested = { clone -> OeaHnsCloneInstall.request(this, clone) },
+            onRequestClose = { if (!isFinishing) finish() },
+            onRequestBackground = { moveTaskToBack(true) }
         )
         controller = mounted
 
@@ -145,7 +145,7 @@ class OeaHnsHostActivity : Activity() {
         // More options (install clone, close)
         bar.addView(
             kit.circleIconButton(R.drawable.oic_more_vert, "Clone options", palette.cardHigh, palette.text) {
-                kit.sheet(record.displayLabel, "H&S Clone") { panel, dialog ->
+                kit.sheet(record.displayLabel, if (record.virtual) "Pocket app" else "H&S Clone") { panel, dialog ->
                     val g = kit.group(panel)
                     val latest = OeaHnsStore.byId(this, record.id) ?: record
                     if (!latest.installed && !latest.virtual) {
@@ -153,7 +153,7 @@ class OeaHnsHostActivity : Activity() {
                             g,
                             R.drawable.oic_check_circle_fill,
                             "Install ${latest.displayLabel}",
-                            "Patches, signs and installs the real clone so OEA can float it"
+                            "Patches, signs and installs a separate real clone that Android can launch"
                         ) {
                             dialog.dismiss()
                             OeaHnsCloneInstall.request(this, latest)
@@ -177,11 +177,45 @@ class OeaHnsHostActivity : Activity() {
         return root
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        controller?.onConfigurationChanged(newConfig)
+        controller?.rootView?.requestLayout()
+        controller?.rootView?.requestApplyInsets()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (PocketResultRouter.dispatch(this, requestCode, resultCode, data)) return
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+    }
+
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         if (controller?.goBack() == true) return
         @Suppress("DEPRECATION")
         super.onBackPressed()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        controller?.onHostStart()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        controller?.onHostResume()
+    }
+
+    override fun onPause() {
+        controller?.onHostPause()
+        super.onPause()
+    }
+
+    override fun onStop() {
+        controller?.onHostStop()
+        super.onStop()
     }
 
     override fun onDestroy() {
@@ -217,14 +251,6 @@ class OeaHnsSplitActivity : Activity() {
 
     private var topController: OeaHnsRuntime.SessionController? = null
     private var bottomController: OeaHnsRuntime.SessionController? = null
-    /**
-     * Live windows showing an installed clone inside a pane.
-     *
-     * A clone is a real app, so the pane hosts it on a display OEA owns rather than
-     * mounting its views — OEA cannot mount another app's views, and a pane that
-     * pretended otherwise showed the notice instead of the app.
-     */
-    private val paneSessions = ArrayList<OeaLiveWindowSession?>()
     private var splitRatio: Float = 0.50f
     private var topId: String = ""
     private var bottomId: String = ""
@@ -237,6 +263,15 @@ class OeaHnsSplitActivity : Activity() {
             bottomId = savedInstanceState?.getString(STATE_BOTTOM, null)
                 ?: intent.getStringExtra(EXTRA_BOTTOM_CLONE_ID).orEmpty()
             splitRatio = savedInstanceState?.getFloat(STATE_RATIO, 0.50f) ?: 0.50f
+            if (android.os.Build.VERSION.SDK_INT >= 33) {
+                runCatching {
+                    onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                        android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT
+                    ) {
+                        if (bottomController?.goBack() != true && topController?.goBack() != true) finish()
+                    }
+                }
+            }
             renderSplit()
         }
         if (!ok) finish()
@@ -250,22 +285,40 @@ class OeaHnsSplitActivity : Activity() {
         renderSplit()
     }
 
-    private fun renderSplit() {
-        topController?.destroy()
-        bottomController?.destroy()
-        topController = null
-        bottomController = null
-        // A re-render (a swap, a resize, a new intent) must not leave the previous
-        // pane windows running with nothing attached to them.
-        paneSessions.forEach { session -> session?.let { OeaLiveWindowManager.stop(it) } }
-        paneSessions.clear()
-
-        val topRec = OeaHnsStore.byId(this, topId)
-        val botRec = OeaHnsStore.byId(this, bottomId)
+    private fun renderSplit(reuseControllers: Boolean = false) {
+        if (!reuseControllers || topController == null || bottomController == null) {
+            topController?.destroy()
+            bottomController?.destroy()
+            topController = null
+            bottomController = null
+        }
+        // Direct intents are normalised here as well as in OeaSplitLauncher:
+        // no caller can sneak an installed clone back onto a VirtualDisplay.
+        val topRec = OeaHnsStore.byId(this, topId)?.let { OeaHnsStore.floatTarget(this, it) }
+        val botRec = OeaHnsStore.byId(this, bottomId)?.let { OeaHnsStore.floatTarget(this, it) }
         if (topRec == null || botRec == null) {
+            topController?.destroy()
+            bottomController?.destroy()
+            topController = null
+            bottomController = null
             finish()
             return
         }
+        if (topRec.virtual && botRec.virtual && topRec.sourcePackage == botRec.sourcePackage) {
+            topController?.destroy()
+            bottomController?.destroy()
+            topController = null
+            bottomController = null
+            android.widget.Toast.makeText(
+                this,
+                "${topRec.displayLabel} has one Pocket instance. Choose a different app for the other pane.",
+                android.widget.Toast.LENGTH_LONG
+            ).show()
+            finish()
+            return
+        }
+        topId = topRec.id
+        bottomId = botRec.id
 
         val palette = OeaTheme.resolve(this)
         OeaInsets.edgeToEdge(window, lightBars = !palette.dark)
@@ -282,32 +335,39 @@ class OeaHnsSplitActivity : Activity() {
             insets
         }
 
-        val c1 = OeaHnsRuntime.mount(
+        fun closeTopPane() {
+            if (isFinishing || isDestroyed) return
+            val keep = bottomId
+            finish()
+            OeaHnsHostActivity.open(this, keep)
+        }
+        fun closeBottomPane() {
+            if (isFinishing || isDestroyed) return
+            val keep = topId
+            finish()
+            OeaHnsHostActivity.open(this, keep)
+        }
+        val c1 = topController ?: OeaHnsRuntime.mount(
             baseContext = this,
             record = topRec,
             hostActivity = this,
-            onInstallRequested = { clone -> OeaHnsCloneInstall.request(this, clone) }
+            onInstallRequested = { clone -> OeaHnsCloneInstall.request(this, clone) },
+            onRequestClose = ::closeTopPane,
+            onRequestBackground = { moveTaskToBack(true) }
         )
-        val c2 = OeaHnsRuntime.mount(
+        val c2 = bottomController ?: OeaHnsRuntime.mount(
             baseContext = this,
             record = botRec,
             hostActivity = this,
-            onInstallRequested = { clone -> OeaHnsCloneInstall.request(this, clone) }
+            onInstallRequested = { clone -> OeaHnsCloneInstall.request(this, clone) },
+            onRequestClose = ::closeBottomPane,
+            onRequestBackground = { moveTaskToBack(true) }
         )
         topController = c1
         bottomController = c2
 
-        val paneA = buildPane(kit, palette, topRec, c1, onClosePane = {
-            // Closing one pane promotes the other to full-screen!
-            val keep = bottomId
-            finish()
-            OeaHnsHostActivity.open(this, keep)
-        })
-        val paneB = buildPane(kit, palette, botRec, c2, onClosePane = {
-            val keep = topId
-            finish()
-            OeaHnsHostActivity.open(this, keep)
-        })
+        val paneA = buildPane(kit, palette, topRec, c1, onClosePane = ::closeTopPane)
+        val paneB = buildPane(kit, palette, botRec, c2, onClosePane = ::closeBottomPane)
 
         // Draggable divider with Swap pill
         val divider = FrameLayout(this).apply {
@@ -331,7 +391,12 @@ class OeaHnsSplitActivity : Activity() {
                             val tmp = topId
                             topId = bottomId
                             bottomId = tmp
-                            renderSplit()
+                            // Re-attach the live controllers in opposite slots;
+                            // remounting would reset both apps to their launchers.
+                            val previousTop = topController
+                            topController = bottomController
+                            bottomController = previousTop
+                            renderSplit(reuseControllers = true)
                         }
                     }
                 )
@@ -357,8 +422,9 @@ class OeaHnsSplitActivity : Activity() {
 
         divider.setOnTouchListener { _, ev ->
             if (ev.actionMasked == MotionEvent.ACTION_MOVE) {
+                val location = IntArray(2).also(root::getLocationOnScreen)
                 val total = (if (landscape) root.width else root.height).coerceAtLeast(1)
-                val pos = if (landscape) (ev.rawX - root.paddingLeft) else (ev.rawY - root.paddingTop)
+                val pos = if (landscape) ev.rawX - location[0] else ev.rawY - location[1]
                 applyWeights(pos / total.toFloat())
                 true
             } else {
@@ -442,63 +508,30 @@ class OeaHnsSplitActivity : Activity() {
 
         box.addView(strip, LinearLayout.LayoutParams(-1, kit.dp(34)))
 
-        // An installed clone is a separate app: its views are not OEA's to mount, so
-        // the runtime hands back a notice. This pane is where that notice was a dead
-        // end — the split screen showed two honest sentences and neither app.
-        //
-        // OEA's own live-window machinery already knows how to show a foreign app in
-        // a rectangle OEA owns, which is exactly what half a split screen is. The
-        // pane is filled after layout, when its pixel size is known, and the session
-        // renders into it for as long as the split is open.
-        if (OeaHnsRuntime.howToShow(record) == OeaHnsRuntime.Hosted.LIVE_WINDOW) {
-            val paneHost = FrameLayout(this)
-            box.addView(paneHost, LinearLayout.LayoutParams(-1, 0, 1f))
-            paneHost.post {
-                val service = OeaFloatingWindowService.instance()
-                if (service == null) {
-                    // No service to host a display. Say the real reason instead of
-                    // Leaving a blank rectangle where an app should be.
-                    paneHost.addView(
-                        OeaHnsRuntime.mount(
-                            baseContext = this,
-                            record = record,
-                            hostActivity = this,
-                            onInstallRequested = null
-                        ).rootView,
-                        FrameLayout.LayoutParams(-1, -1)
-                    )
-                    return@post
-                }
-                if (paneHost.width <= 0 || paneHost.height <= 0) return@post
-                val session = OeaLiveWindowManager.startInPane(
-                    service = service,
-                    parent = paneHost,
-                    width = paneHost.width,
-                    height = paneHost.height,
-                    packageName = record.installedPackage,
-                    appLabel = record.displayLabel
-                )
-                paneSessions.add(session)
-                if (session == null) {
-                    paneHost.addView(
-                        TextView(this).apply {
-                            text = OeaLiveWindowManager.message
-                            textSize = 13f
-                            setTextColor(palette.textSecondary)
-                            gravity = Gravity.CENTER
-                            setPadding(kit.dp(20), kit.dp(20), kit.dp(20), kit.dp(20))
-                        },
-                        FrameLayout.LayoutParams(-1, -1)
-                    )
-                }
-            }
-            return box
-        }
-
+        // Swap and configuration relayout reuse the live controller. Detach its
+        // root from the previous pane before giving it to the new hierarchy.
+        (ctrl.rootView.parent as? android.view.ViewGroup)?.removeView(ctrl.rootView)
         box.addView(ctrl.rootView, LinearLayout.LayoutParams(-1, 0, 1f))
         return box
     }
 
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // This Activity declares the size/orientation configChanges in the
+        // manifest. Keep both Pocket stacks alive and relay the change so
+        // AndroidX/Fragment UIs update without returning to their first screen.
+        topController?.onConfigurationChanged(newConfig)
+        bottomController?.onConfigurationChanged(newConfig)
+        renderSplit(reuseControllers = true)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (PocketResultRouter.dispatch(this, requestCode, resultCode, data)) return
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+    }
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putString(STATE_TOP, topId)
@@ -515,14 +548,35 @@ class OeaHnsSplitActivity : Activity() {
         super.onBackPressed()
     }
 
+    override fun onStart() {
+        super.onStart()
+        topController?.onHostStart()
+        bottomController?.onHostStart()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        topController?.onHostResume()
+        bottomController?.onHostResume()
+    }
+
+    override fun onPause() {
+        topController?.onHostPause()
+        bottomController?.onHostPause()
+        super.onPause()
+    }
+
+    override fun onStop() {
+        topController?.onHostStop()
+        bottomController?.onHostStop()
+        super.onStop()
+    }
+
     override fun onDestroy() {
         topController?.destroy()
         bottomController?.destroy()
         topController = null
         bottomController = null
-        // Closing the split closes the apps it was showing.
-        paneSessions.forEach { session -> session?.let { OeaLiveWindowManager.stop(it) } }
-        paneSessions.clear()
         super.onDestroy()
     }
 

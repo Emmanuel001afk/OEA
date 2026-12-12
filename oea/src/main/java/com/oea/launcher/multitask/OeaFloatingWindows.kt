@@ -7,10 +7,8 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.provider.Settings
 import com.oea.launcher.hns.OeaHnsFloatManager
-import com.oea.launcher.hns.OeaHnsCloneInstall
 import com.oea.launcher.hns.OeaHnsStore
 import com.oea.launcher.model.OeaAppInfo
-import com.oea.launcher.multitask.projection.OeaLiveWindowManager
 
 /**
  * Entry point for OEA's Floating Multitasking Window.
@@ -30,20 +28,10 @@ import com.oea.launcher.multitask.projection.OeaLiveWindowManager
  *      the window should actually be drawn once the service binds.
  */
 object OeaFloatingWindows {
+    data class Result(val success: Boolean, val message: String)
+
     private const val PREFS = "oea_floating_window"
     private const val KEY_ENABLED = "floating_window_enabled"
-    private const val KEY_DEFAULT_MODE = "floating_window_default_mode"
-
-    /** The selected default is explicit; never silently request the other service as fallback. */
-    const val MODE_NATIVE = "native"
-    /** Alias for [MODE_NATIVE] representing Android's system freeform / split-screen engine. */
-    const val MODE_ANDROID = MODE_NATIVE
-    const val MODE_OEA = "oea"
-    fun defaultMode(context: Context): String =
-        prefs(context).getString(KEY_DEFAULT_MODE, MODE_OEA)?.takeIf { it == MODE_NATIVE || it == MODE_OEA } ?: MODE_OEA
-    fun setDefaultMode(context: Context, mode: String) {
-        prefs(context).edit().putString(KEY_DEFAULT_MODE, if (mode == MODE_OEA) MODE_OEA else MODE_NATIVE).apply()
-    }
     private const val KEY_WIDTH = "floating_window_width"
     private const val KEY_HEIGHT = "floating_window_height"
     private const val KEY_X = "floating_window_x"
@@ -57,138 +45,84 @@ object OeaFloatingWindows {
     /** True when the user wants the floating window on. */
     fun enabled(context: Context) = prefs(context).getBoolean(KEY_ENABLED, false)
 
-    /**
-     * Resolves an H&S [OeaHnsStore.CloneRecord] for [app] when running in [MODE_OEA].
-     * If [app] is already an H&S virtual clone entry, returns it directly; otherwise
-     * returns the linked clone or seamlessly auto-provisions one if [OeaHnsStore.autoCloneOnMultitask]
-     * is enabled (default true).
-     */
-    /**
-     * The clone that stands for a package, named by package rather than by app entry.
-     *
-     * Settings and the split launcher only know a package name, so they cannot use
-     * [resolveOeaClone]. This resolves the same way — an existing clone of that
-     * package, else a new one when auto-clone is on — and returns null when there is
-     * nothing and OEA is not allowed to create it.
-     */
+    /** Maps a tapped real clone back to the one Pocket of its source app. */
+    private fun pocketTargetOf(
+        context: Context,
+        record: OeaHnsStore.CloneRecord
+    ): OeaHnsStore.CloneRecord = OeaHnsStore.floatTarget(context, record)
+
+    /** Package-name form used by Settings, saved pairs and voice commands. */
     fun resolveOeaCloneByPackage(
         context: Context,
         packageName: String,
         label: String
     ): OeaHnsStore.CloneRecord? {
-        // An installed clone asked for by its own package targets its record —
-        // never a fresh clone of the clone.
-        OeaHnsStore.findByInstalledPackage(context, packageName)?.let { return it }
-        OeaHnsStore.findForApp(context, packageName, null)?.let { return it }
-        if (!OeaHnsStore.autoCloneOnMultitask(context)) return null
-        return OeaHnsStore.ensureClone(
-            context = context,
-            packageName = packageName,
-            className = "",
-            label = label,
-            showInLauncher = false
-        )
+        if (packageName.isBlank()) return null
+        OeaHnsStore.findByInstalledPackage(context, packageName)?.let {
+            return pocketTargetOf(context, it)
+        }
+        if (packageName != context.packageName) {
+            return OeaHnsStore.ensurePocket(context, packageName, "", label)
+        }
+        return OeaHnsStore.findForApp(context, packageName, null)
     }
 
     fun resolveOeaClone(context: Context, app: OeaAppInfo): OeaHnsStore.CloneRecord? {
         OeaHnsStore.cloneIdFromClass(app.className)?.let { cid ->
-            OeaHnsStore.byId(context, cid)?.let { return it }
+            OeaHnsStore.byId(context, cid)?.let { return pocketTargetOf(context, it) }
         }
-        // Same rule as above, for taps that carry a component: if this package
-        // IS an installed clone, it already has a record — auto-provisioning
-        // here would file a clone of the clone and multiply replicas forever.
-        OeaHnsStore.findByInstalledPackage(context, app.packageName)?.let { return it }
-        OeaHnsStore.findForApp(context, app.packageName, app.className)?.let { return it }
-        if (!OeaHnsStore.autoCloneOnMultitask(context)) return null
-        return OeaHnsStore.ensureClone(
-            context = context,
-            packageName = app.packageName,
-            className = app.className,
-            label = app.label,
-            showInLauncher = false
-        )
-    }
-
-    /** Routes floating-window requests strictly through the user's selected default mode. */
-    fun launchDefault(context: Context, app: OeaAppInfo): OeaMultitaskLauncher.Result {
-        if (defaultMode(context) == MODE_NATIVE) {
-            return OeaMultitaskLauncher.launchFloating(context, app)
+        // Floating an installed clone targets the Pocket of its SOURCE app,
+        // never a clone-of-a-clone and never the real clone's own account.
+        OeaHnsStore.findByInstalledPackage(context, app.packageName)?.let {
+            return pocketTargetOf(context, it)
         }
-        // MODE_OEA. OEA's own mini-apps float natively: their Views are OEA's, so
-        // they go straight into an OEA overlay window with no projection at all.
-        if (app.packageName == context.packageName) {
-            if (!OeaHnsFloatManager.canDrawFloating(context)) {
-                return OeaMultitaskLauncher.Result(
-                    false,
-                    "Allow \"Display over other apps\" once in OEA Settings › Multitasking so OEA can draw floating windows."
-                )
-            }
-            val clone = resolveOeaClone(context, app)
-                ?: return OeaMultitaskLauncher.Result(
-                    false,
-                    "${app.label} has no H&S workspace instance yet. Clone it in H&S or enable Auto-prepare in H&S Settings."
-                )
-            val out = OeaHnsFloatManager.openFloating(context, clone)
-            return OeaMultitaskLauncher.Result(out.success, out.message)
+        if (app.packageName != context.packageName) {
+            return OeaHnsStore.ensurePocket(context, app.packageName, app.className, app.label)
         }
-
-        // Everything else is a real app, and OEA cannot host a real app's views.
-        // It can only host a clone of it, on a display OEA owns.
-        val clone = resolveOeaClone(context, app)
-            ?: return OeaMultitaskLauncher.Result(
-                false,
-                "${app.label} has no H&S clone yet. Clone it in H&S, or turn on Auto-prepare in H&S Settings."
+        return OeaHnsStore.findForApp(context, app.packageName, app.className)
+            ?: OeaHnsStore.ensureClone(
+                context = context,
+                packageName = app.packageName,
+                className = app.className,
+                label = app.label,
+                showInLauncher = false
             )
-        return launchClone(context, clone)
     }
 
     /**
-     * Floats [clone] as a real app on a private display, or starts cloning it if it
-     * has not been installed yet.
-     *
-     * There is no third branch. A clone that is not installed cannot be drawn, and
-     * the one thing this must never do is draw a browser in its place.
+     * Float is always Pocket for a phone app, regardless of an old persisted
+     * mode/engine opt-out. OEA's own mini-apps are already in-process Views.
      */
-    private fun launchClone(context: Context, clone: OeaHnsStore.CloneRecord): OeaMultitaskLauncher.Result {
-        // Float-from-any-record targeting: with the pocket switch on, floating
-        // the original or any clone opens THE pocket instance.
-        val target = OeaHnsStore.floatTarget(context, clone)
-        if (target.virtual) {
-            if (!OeaHnsStore.virtualEngineEnabled(context)) {
-                // A pocket record with the switch off has no package to put on
-                // a display and nothing to install — routing it to the cloner
-                // (the branch below) would send the user to install a package
-                // that must never exist.
-                return OeaMultitaskLauncher.Result(
-                    true,
-                    "${target.displayLabel} runs inside OEA as a pocket app — there is " +
-                        "nothing to install. Open it from H&S."
-                )
-            }
-            // The switch is on: float the pocket itself — openFloating mounts
-            // it in-process through the same session path as any pocket window.
-            val out = OeaHnsFloatManager.openFloating(context, target)
-            return OeaMultitaskLauncher.Result(out.success, out.message)
-        }
-        if (!target.installed) {
-            // thenFloat: the user asked to float this app. Installing it is the
-            // means, so the window opens itself the moment Android finishes.
-            OeaHnsCloneInstall.request(context, target, thenFloat = true)
-            return OeaMultitaskLauncher.Result(
-                true,
-                "${target.displayLabel} is being cloned now. Android will ask you to confirm the install, " +
-                    "and the window opens as soon as it finishes."
-            )
-        }
-        val service = OeaFloatingWindowService.instance()
-            ?: return OeaMultitaskLauncher.Result(
+    fun launchDefault(context: Context, app: OeaAppInfo): Result =
+        launchInOea(context, app)
+
+    /** OEA-engine float door shared by Home, Overview, H&S and the workspace. */
+    fun launchInOea(context: Context, app: OeaAppInfo): Result {
+        if (!OeaHnsFloatManager.canDrawFloating(context)) {
+            return Result(
                 false,
-                "Turn on OEA Floating Window so OEA can show ${target.displayLabel} in a window. " +
-                    "It is off right now — OEA needs it to reach into an app it does not own."
+                "Allow \"Display over other apps\" for OEA, or turn on OEA Floating Window in Accessibility, so Pocket windows can stay above apps."
             )
-        val message = OeaLiveWindowManager.start(service, target.installedPackage, target.displayLabel)
-        val started = OeaLiveWindowManager.find(target.installedPackage, null) != null
-        return OeaMultitaskLauncher.Result(started, message)
+        }
+        val clone = resolveOeaClone(context, app)
+            ?: return Result(false, "${app.label} cannot be prepared for Pocket.")
+        return launchRecord(context, clone)
+    }
+
+    /** Record-shaped doors (Clones, Secret Vault, pair pickers) use the same resolver. */
+    fun launchRecord(
+        context: Context,
+        clone: OeaHnsStore.CloneRecord
+    ): Result {
+        if (!OeaHnsFloatManager.canDrawFloating(context)) {
+            return Result(
+                false,
+                "Allow \"Display over other apps\" for OEA, or turn on OEA Floating Window in Accessibility, so Pocket windows can stay above apps."
+            )
+        }
+        val target = OeaHnsStore.floatTarget(context, clone)
+        val out = OeaHnsFloatManager.openFloating(context, target)
+        return Result(out.success, out.message)
     }
 
     /** Opens [app] on the legacy accessibility floating workspace when explicitly requested. */

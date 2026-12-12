@@ -263,16 +263,15 @@ jobs:
           grep -Fq "fun restoreIfOrphaned" $SRC/gameboost/OeaGameBoostSessionState.kt
           grep -Fq "class OeaGameBoostActivity" $SRC/gameboost/OeaGameBoostActivity.kt
           grep -Fq "OeaGameBoostService.ACTION_REFRESH" $SRC/gameboost/OeaGameBoostActivity.kt
-          grep -Fq "calculateLaunchBounds" $SRC/multitask/OeaMultitaskLauncher.kt
-          grep -Fq "options.launchBounds = bounds" $SRC/multitask/OeaMultitaskLauncher.kt
-          grep -Fq "Intent.FLAG_ACTIVITY_NEW_TASK" $SRC/multitask/OeaMultitaskLauncher.kt
-          ! grep -Fq "Intent.FLAG_ACTIVITY_CLEAR_TOP" $SRC/multitask/OeaMultitaskLauncher.kt
-          grep -Fq "currentWindowMetrics.bounds" $SRC/multitask/OeaMultitaskLauncher.kt
-          grep -Fq '"small" -> 320 to 440' $SRC/multitask/OeaMultitaskLauncher.kt
-          grep -Fq '"medium" -> 420 to 560' $SRC/multitask/OeaMultitaskLauncher.kt
-          grep -Fq '"large" -> 520 to 700' $SRC/multitask/OeaMultitaskLauncher.kt
-          grep -Fq "android.software.freeform_window_management" $SRC/multitask/OeaMultitaskLauncher.kt
-          grep -Fq "android.activity.windowingMode" $SRC/multitask/OeaMultitaskLauncher.kt
+          # Phone-app Float and Split are always in-process Pocket. Native
+          # freeform and OEM split/projection are not alternate routing modes.
+          grep -Fq "fun floatTarget(context: Context, of: CloneRecord): CloneRecord" $SRC/hns/OeaHnsStore.kt
+          grep -Fq "return ensurePocket(context, of.sourcePackage" $SRC/hns/OeaHnsStore.kt
+          grep -Fq "PocketSession.openAsync(" $SRC/hns/OeaHnsRuntime.kt
+          grep -Fq "OeaHnsSplitActivity.open(context, first.id, second.id)" $SRC/split/OeaSplitLauncher.kt
+          ! grep -Fq "launchDisplayId" $SRC/hns/OeaHnsFloatManager.kt
+          ! grep -Fq "FLAG_ACTIVITY_LAUNCH_ADJACENT" $SRC/split/OeaSplitLauncher.kt
+          test ! -e $SRC/multitask/OeaMultitaskLauncher.kt
           # One resolver decides what "this app" means for every multitasking
           # surface. A package-level answer opened OEA Home for every OEA tool,
           # because they all share one package, and gave up when an update
@@ -284,25 +283,15 @@ jobs:
           # has to prefer the activities that are not home screens.
           grep -Fq "Intent.CATEGORY_HOME" $SRC/multitask/OeaMultitaskIntents.kt
           grep -Fq "private fun ranked(context: Context, packageName: String)" $SRC/multitask/OeaMultitaskIntents.kt
-          grep -Fq "OeaMultitaskIntents.resolve(context, app)" $SRC/multitask/OeaMultitaskLauncher.kt
-          grep -Fq "OeaMultitaskIntents.record(context, app)" $SRC/multitask/OeaMultitaskLauncher.kt
-          grep -Fq "OeaMultitaskIntents.resolve(service, packageName, className)" $SRC/multitask/projection/OeaLiveWindowManager.kt
-          grep -Fq "OeaMultitaskIntents.record(service, packageName, activityName)" $SRC/multitask/projection/OeaLiveWindowManager.kt
-          grep -Fq "OeaMultitaskIntents.resolve(context, first)" $SRC/split/OeaSplitLauncher.kt
           # No multitasking surface may ask the package instead of the component.
-          ! grep -Fq "getLaunchIntentForPackage" $SRC/multitask/OeaMultitaskLauncher.kt
           ! grep -Fq "getLaunchIntentForPackage" $SRC/split/OeaSplitLauncher.kt
-          ! grep -Fq "getLaunchIntentForPackage" $SRC/multitask/projection/OeaLiveWindowManager.kt
           # The OEA floating workspace must remember which app was asked for.
           grep -Fq "service.openApp(app)" $SRC/multitask/OeaFloatingWindows.kt
           grep -Fq "fun openApp(app: OeaAppInfo)" $SRC/multitask/OeaFloatingWindowService.kt
-          # Pairing and live windows are per component, not per package.
-          grep -Fq "fun find(pkg: String, className: String?)" $SRC/multitask/projection/OeaLiveWindowManager.kt
-          grep -Fq "first.packageName == second.packageName && first.className == second.className" $SRC/split/OeaSplitLauncher.kt
-          grep -Fq "Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT" $SRC/split/OeaSplitLauncher.kt
+          # OEA mini-apps pair per component; phone platforms cannot occupy both panes.
+          grep -Fq "fun isDuplicatePlatform(" $SRC/split/OeaSplitLauncher.kt
           ! grep -Fq "Intent.FLAG_ACTIVITY_CLEAR_TOP" $SRC/split/OeaSplitLauncher.kt
-          grep -Fq "toggleSplitScreen" $SRC/split/OeaSplitLauncher.kt
-          # Live windows: the projection must be able to SEE the private
+          # Stage-B diagnostics only: the probe must be able to SEE the private
           # display. AccessibilityService.getWindows() returns the phone
           # screen's windows only (verified in AccessibilityInteractionClient
           # on Android 13/14/15), so a window-verified launch, watchdog and
@@ -317,11 +306,7 @@ jobs:
           grep -Fq "object OeaProjectionPolicy" $SRC/multitask/projection/OeaProjectionPolicy.kt
           grep -Fq "fun check(context: Context, packageName: String, className: String?)" $SRC/multitask/projection/OeaProjectionPolicy.kt
           grep -Fq "FLAG_ALLOW_EMBEDDED = 0x80000000" $SRC/multitask/projection/OeaProjectionPolicy.kt
-          grep -Fq "OeaProjectionPolicy.check(service, packageName, activityName)" $SRC/multitask/projection/OeaLiveWindowManager.kt
           grep -Fq "OeaProjectionPolicy.check(service, packageName, activityName)" $SRC/multitask/projection/OeaProjectionLaunch.kt
-          # No live window may claim to be live without a picture in it.
-          grep -Fq "awaitNewFrameSince" $SRC/multitask/projection/OeaLiveWindowSession.kt
-          grep -Fq "startReaderDrain()" $SRC/multitask/projection/OeaLiveWindowSession.kt
           # OEA's own apps must declare allowEmbedded to be projectable.
           grep -Fq 'android:allowEmbedded="true"' oea/src/main/AndroidManifest.xml
           # Picture-in-picture on a phone Android gave none. FEATURE_PICTURE_IN_PICTURE
@@ -1806,30 +1791,26 @@ jobs:
           grep -Fq 'if (handleResult(intent)) return@guard' "$CIA"
           ! grep -Fq 'finish = ' "$CIA"
           ! grep -Fq 'Toast.LENGTH_LONG' "$CIA"
-          # H&S keeps one set of clones in two areas — and since Pocket got its own
-          # tab, the separation is structural: the Clones shelf filters to
-          # Section.GENERAL (the original app never sits in the clone list), while
-          # auto-cloning files what multitasking made into Pocket, its own tab.
-          # Moving between the two is a filing change only.
+          # Pocket and Clones are different engines, not movable filing labels:
+          # one virtual Pocket per platform, real clones stay on the GENERAL shelf.
           HNS=oea/src/main/java/com/oea/launcher/hns/OeaHnsApp.kt
           HST=oea/src/main/java/com/oea/launcher/hns/OeaHnsStore.kt
           SPL=oea/src/main/java/com/oea/launcher/split/OeaSplitLauncher.kt
           grep -Fq 'enum class Section' "$HST"
           grep -Fq 'POCKET,' "$HST"
-          grep -Fq 'section: Section = Section.POCKET' "$HST"
-          grep -Fq 'fun moveToSection(context: Context, cloneId: String, section: Section): CloneRecord?' "$HST"
-          grep -Fq 'return clone.copy(section = section).also { update(context, it) }' "$HST"
-          grep -Fq 'if (inPocket) "Move to Clones" else "Move to Pocket"' "$HNS"
-          grep -Fq 'OeaHnsStore.moveToSection(host, clone.id, target)' "$HNS"
-          grep -Fq 'R.drawable.oic_drive_file_move' "$HNS"
-          # Pocket is its own nav destination with its own renderer...
+          grep -Fq 'internal fun normaliseRecord(record: CloneRecord): CloneRecord' "$HST"
+          grep -Fq 'internal fun virtualRecord(' "$HST"
+          grep -Fq 'records.filter { !it.virtual && it.shelfLine < 0 }' "$HST"
+          grep -Fq 'PocketSession.reset(cloneId)' "$HST"
+          ! grep -Fq 'fun moveToSection(' "$HST"
+          ! grep -Fq 'Move to Pocket' "$HNS"
           grep -Fq 'NavItem("pocket", "Pocket"' "$HNS"
           grep -Fq '"pocket" -> {' "$HNS"
           grep -Fq 'renderPocketTab(host, kit, body, worker, ::toast, renderActive)' "$HNS"
           grep -Fq '"Pocket (${pocket.size})"' "$HNS"
-          # ...and the Clones shelf lists Section.GENERAL only.
           grep -Fq '.filter { it.section == OeaHnsStore.Section.GENERAL }' "$HNS"
-          grep -Fq 'section = OeaHnsStore.Section.POCKET' "$SPL"
+          grep -Fq 'OeaHnsStore.floatTarget(context, requestedFirst)' "$SPL"
+          ! grep -Fq 'section = OeaHnsStore.Section.POCKET' "$SPL"
       - name: Clone manifest binary-XML tests
         run: |
           set -o pipefail
@@ -1888,6 +1869,43 @@ jobs:
             done
             exit 1
           fi
+      - name: Pocket routing, storage and framework policy tests
+        run: |
+          set -o pipefail
+          if ! ./gradlew :oea:testDebugUnitTest \
+            --tests 'com.oea.launcher.pocket.*' \
+            --tests 'com.oea.launcher.hns.PocketUiRulesTest' \
+            --tests 'com.oea.launcher.hns.PocketSplitPolicyTest' \
+            --tests 'com.oea.launcher.hns.OeaHnsVirtualEngineTest' \
+            --tests 'com.oea.launcher.hns.OeaHnsCloneReconcileTest' \
+            --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle-pocket.log"; then
+            { grep -E '^e: |FAILED|AssertionError|Exception:|What went wrong' "$RUNNER_TEMP/gradle-pocket.log" || true; } | head -60 | while IFS= read -r line; do
+              printf '::error::%s\n' "${line//%/%25}"
+            done
+            exit 1
+          fi
+      - name: Verify Pocket isolation and scoped framework access
+        run: |
+          set -euo pipefail
+          PK=oea/src/main/java/com/oea/launcher/pocket
+          grep -Fq 'org.lsposed.hiddenapibypass:hiddenapibypass' gradle/libs.versions.toml
+          grep -Fq 'hiddenApiBypass = "6.2"' gradle/libs.versions.toml
+          grep -Fq 'implementation libs.android.hidden.api.bypass' oea/build.gradle
+          grep -Fq 'HiddenApiBypass' oea/proguard-rules.pro
+          grep -Fq 'credentialProtectedDataDir = identity.dataDir.absolutePath' "$PK/PocketEnvironment.kt"
+          grep -Fq 'deviceProtectedDataDir = File(identity.dataDir, "device_protected").absolutePath' "$PK/PocketEnvironment.kt"
+          grep -Fq 'override fun getPackageManager(): PackageManager = environment.sourceContext.packageManager' "$PK/PocketContext.kt"
+          grep -Fq 'process-wide static cache' "$PK/PocketContext.kt"
+          grep -Fq 'ActivityClientControllerSingleton' "$PK/PocketFrameworkAccess.kt"
+          ! grep -Fq '"L"' "$PK/PocketFrameworkAccess.kt"
+          grep -Fq 'proxy === args.firstOrNull()' "$PK/PocketClientBridge.kt"
+          grep -Fq 'PocketStoragePolicy.child' "$PK/PocketContext.kt"
+          grep -Fq 'performRestart' "$PK/PocketActivityStack.kt"
+          grep -Fq 'PocketResultRouter.dispatch' oea/src/main/java/com/oea/launcher/hns/OeaHnsHostActivities.kt
+          grep -Fq 'PocketResultHostKey(taskId, javaClass.name)' "$PK/PocketResultRouter.kt"
+          grep -Fq 'controller?.onConfigurationChanged(newConfig)' oea/src/main/java/com/oea/launcher/hns/OeaHnsHostActivities.kt
+          grep -Fq 'renderSplit(reuseControllers = true)' oea/src/main/java/com/oea/launcher/hns/OeaHnsHostActivities.kt
+          grep -Fq 'OeaHnsFloatManager.onConfigurationChanged(newConfig)' oea/src/main/java/com/oea/launcher/hns/OeaHnsFloatHostActivity.kt
       - name: EMAGE detail tests
         run: |
           set -o pipefail
@@ -2046,12 +2064,13 @@ jobs:
           grep -Fq 'enum class Hosted' "$RT"
           grep -Fq 'fun howToShow(record: OeaHnsStore.CloneRecord): Hosted' "$RT"
           grep -Fq 'if (howToShow(record) == Hosted.NOT_INSTALLED)' "$RT"
-          grep -Fq 'OeaHnsRuntime.howToShow(record) == OeaHnsRuntime.Hosted.LIVE_WINDOW' "$HO"
-          # A split pane hosts the installed clone on a display OEA owns, instead of
-          # filling the pane with a notice about it.
-          grep -Fq 'OeaLiveWindowManager.startInPane(' "$HO"
-          grep -Fq 'private val paneSessions' "$HO"
-          grep -Fq 'OeaLiveWindowManager.stop(it)' "$HO"
+          grep -Fq 'if (howToShow(record) == Hosted.VIRTUAL)' "$RT"
+          # Float/Split resolve real clones back to Pocket; direct intents into
+          # the two-pane host are normalised there as a second defensive gate.
+          grep -Fq 'OeaHnsStore.floatTarget(this, it)' "$HO"
+          grep -Fq 'PocketResultRouter.dispatch' "$HO"
+          grep -Fq 'onHostStop()' "$HO"
+          grep -Fq 'onHostResume()' "$FL"
           # The installed notice offers the action that actually opens the clone.
           grep -Fq 'private fun buildInstalledCloneNotice(' "$RT"
           # The float host is a host, not a screen: no focus, nothing in Recents.

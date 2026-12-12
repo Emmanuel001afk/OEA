@@ -14,8 +14,8 @@ import com.oea.launcher.R
 
 /**
  * Lightweight foreground keep-alive service active ONLY while one or more app
- * windows are open above other apps — the in-process H&S floating windows and
- * the live projection windows that host real installed apps — so Android Go /
+ * windows are open above other apps — in-process Pocket and OEA mini-app
+ * floating windows — so Android Go /
  * OEM memory managers do not kill OEA's process while a heavy app (WhatsApp, a
  * game) is being hosted. Live windows were unprotected until now: OEA's process
  * is an ordinary background accessibility service, and hosting a large app
@@ -29,7 +29,6 @@ class OeaHnsKeepAliveService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_CLOSE_ALL) {
             OeaHnsFloatManager.closeAll(applicationContext)
-            com.oea.launcher.multitask.projection.OeaLiveWindowManager.stopAll()
             stopSelf()
             return START_NOT_STICKY
         }
@@ -108,9 +107,6 @@ class OeaHnsKeepAliveService : Service() {
             }
         }
 
-        /** Every window type that dies with the process: in-process floats plus live app windows. */
-        private fun activeCount(): Int =
-            OeaHnsFloatManager.count() +
-                com.oea.launcher.multitask.projection.OeaLiveWindowManager.list().size
+        private fun activeCount(): Int = OeaHnsFloatManager.count()
     }
 }

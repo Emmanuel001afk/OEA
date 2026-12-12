@@ -37,6 +37,12 @@ internal object OeaHnsCloneLauncher {
             if (runCatching { context.startActivity(own) }.isSuccess) return
             // The component is gone (renamed build); fall through to the host.
         }
+        // Pocket records always use the in-process H&S host, even if a stale
+        // record from an older build still carries a clone package string.
+        if (record.virtual) {
+            OeaHnsHostActivity.open(context, record.id)
+            return
+        }
         if (record.installed) {
             if (launchInstalled(context, record)) return
             // The package is recorded as installed but Android no longer has it —

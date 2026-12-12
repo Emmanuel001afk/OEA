@@ -2,6 +2,8 @@ package com.oea.launcher.hns
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.oea.launcher.pocket.PocketIdentities
+import com.oea.launcher.pocket.PocketSession
 import com.oea.launcher.runtime.OeaRuntime
 import org.json.JSONArray
 import org.json.JSONObject
@@ -22,18 +24,9 @@ object OeaHnsStore {
 
     private const val PREFS = "oea_hns_store"
     private const val KEY_CLONES = "clones_v1"
-    private const val KEY_AUTO_CLONE_ON_MULTITASK = "auto_clone_on_multitask"
     private const val KEY_LOCK_CLONES_TOO = "lock_clones_behind_pin"
     private const val KEY_BADGE_CLONES = "badge_clone_icons"
-    private const val KEY_VIRTUAL_ENGINE = "virtual_engine"
     private const val CLONE_ROOT_DIR = "hns_clones"
-
-    /**
-     * The pocket engine flag's default: **off**. Nothing creates or runs a
-     * virtual record until the user switches it on, so every existing install,
-     * clone and float path keeps behaving exactly as before.
-     */
-    internal const val VIRTUAL_ENGINE_DEFAULT = false
 
     /** Virtual class prefix recognised by OeaAppModel, OeaIconController and OeaWorkspace. */
     const val VIRTUAL_CLASS_PREFIX = "com.oea.launcher.hns.CloneEntry."
@@ -153,7 +146,14 @@ object OeaHnsStore {
          * "Install Notes" for an app already running inside OEA, and Float
          * on an own-app row opened the install screen instead of the window.
          */
-        val installed: Boolean get() = ownApp || installedPackage.isNotBlank()
+        val installed: Boolean
+            get() = when {
+                // Nothing is installed for a Pocket, even if an older build
+                // accidentally copied a real clone's package onto this record.
+                virtual -> false
+                ownApp -> true
+                else -> installedPackage.isNotBlank()
+            }
 
         /** True for a pocket-engine record: runs inside OEA, never installed. */
         val virtual: Boolean get() = engine == Engine.VIRTUAL
@@ -164,7 +164,7 @@ object OeaHnsStore {
             }
 
         val visibleOnLauncher: Boolean
-            get() = showInLauncher && !secret
+            get() = showInLauncher && !secret && !virtual
 
         val virtualClassName: String
             get() = VIRTUAL_CLASS_PREFIX + id
@@ -175,18 +175,6 @@ object OeaHnsStore {
 
     fun cloneDataRoot(context: Context, cloneId: String): File =
         File(File(context.applicationContext.filesDir, CLONE_ROOT_DIR), cloneId).apply { mkdirs() }
-
-    /**
-     * When true (default), tapping Float or Split on any Home app while OEA Multitask
-     * is selected automatically provisions its H&S workspace instance if one does not
-     * exist yet — so floating and split-screen happen immediately with zero friction.
-     */
-    fun autoCloneOnMultitask(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_AUTO_CLONE_ON_MULTITASK, true)
-
-    fun setAutoCloneOnMultitask(context: Context, enabled: Boolean) {
-        prefs(context).edit().putBoolean(KEY_AUTO_CLONE_ON_MULTITASK, enabled).apply()
-    }
 
     /** Optional switch to require the Secret PIN before opening Clones tab inside H&S too. */
     fun lockClonesTab(context: Context): Boolean =
@@ -209,64 +197,99 @@ object OeaHnsStore {
         prefs(context).edit().putBoolean(KEY_BADGE_CLONES, enabled).apply()
     }
 
-    /**
-     * The pocket engine switch (H&S settings, slice 5 wires the UI): when
-     * false — the default — no virtual record can be created or started, and
-     * a leftover one says so instead of pretending to be installable. The
-     * runtime never uses this to decide install paths: a record whose engine
-     * is [Engine.VIRTUAL] is virtual whether the switch is on or off.
-     */
-    fun virtualEngineEnabled(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_VIRTUAL_ENGINE, VIRTUAL_ENGINE_DEFAULT)
-
-    fun setVirtualEngineEnabled(context: Context, enabled: Boolean) {
-        prefs(context).edit().putBoolean(KEY_VIRTUAL_ENGINE, enabled).apply()
-    }
-
     // ------------------------------------------------- Pocket (virtual) entries
+
+    /**
+     * Enforces the Pocket invariants at every persistence and routing boundary.
+     * In particular, a real clone's deterministic package must never be copied
+     * onto the virtual record for the same source app: doing that made Float
+     * choose the old VirtualDisplay projection path.
+     */
+    internal fun normaliseRecord(record: CloneRecord): CloneRecord {
+        if (!record.virtual) {
+            // Older multitask builds filed real INSTALL records under Pocket.
+            // The areas are distinct engines now; keep those real apps visible
+            // and manageable in Clones instead of hiding them from both tabs.
+            return if (record.section == Section.POCKET) {
+                record.copy(section = Section.GENERAL)
+            } else record
+        }
+        return record.copy(
+            installedPackage = "",
+            showInLauncher = false,
+            section = Section.POCKET
+        )
+    }
 
     /** The pocket entry for [sourcePackage], if there is one — one per platform. */
     internal fun findVirtual(records: List<CloneRecord>, sourcePackage: String): CloneRecord? =
         records.firstOrNull { it.virtual && it.sourcePackage == sourcePackage }
 
     /**
-     * Float-from-any-record targeting, the pure rule: with the pocket switch
-     * on and a pocket entry for the platform, the float door shows THE pocket
-     * instance — from the original, from any clone of it, from anywhere.
-     *
-     * Null means no swap: the switch is off (every record floats exactly as
-     * it always did), the platform has no pocket yet, or the record *is* the
-     * pocket (floating it opens it — no indirection through itself).
+     * Pure lookup rule: an original or any real clone resolves to the one
+     * Pocket of its source platform. A Pocket and an OEA mini-app are already
+     * their own targets. Null means the caller must provision the Pocket.
      */
     internal fun pocketFloatTarget(
         records: List<CloneRecord>,
-        of: CloneRecord,
-        flagOn: Boolean
+        of: CloneRecord
     ): CloneRecord? {
-        if (!flagOn || of.virtual) return null
+        if (of.virtual || of.ownApp) return null
         return findVirtual(records, of.sourcePackage)
     }
 
-    /** The swap every float entry point applies, over the live record list. */
-    fun floatTarget(context: Context, of: CloneRecord): CloneRecord =
-        pocketFloatTarget(list(context), of, virtualEngineEnabled(context)) ?: of
-
     /**
-     * The pocket a float of [sourcePackage] must open, for doors that hold
-     * an app rather than a record (the OEA FLOAT workspace panel, the ball):
-     * the switch decides whether the feature is on at all, and only a real
-     * pocket entry — never a clone, never the original — answers. Null means
-     * "float it the way it always floated".
+     * The one target every Float door uses. Unlike the old opt-in resolver,
+     * this also auto-provisions on first use and repairs a blank component on
+     * an existing package-only Pocket. It never returns a real clone for a
+     * third-party phone app, so VirtualDisplay cannot be selected by accident.
      */
+    fun floatTarget(context: Context, of: CloneRecord): CloneRecord {
+        if (of.virtual || of.ownApp || of.sourcePackage == context.packageName) return of
+        return ensurePocket(context, of.sourcePackage, of.sourceClass, of.label)
+    }
+
+    /** Package lookup used by package-only doors such as voice/saved pairs. */
     internal fun pocketForFloat(
         records: List<CloneRecord>,
-        sourcePackage: String,
-        flagOn: Boolean
-    ): CloneRecord? = if (flagOn) findVirtual(records, sourcePackage) else null
+        sourcePackage: String
+    ): CloneRecord? = findVirtual(records, sourcePackage)
 
-    /** Context-side lookup used by the workspace panel and the ball. */
+    /**
+     * Returns the platform's single Pocket, filling in a launcher component
+     * when known or creating it on the first Float/Split.
+     */
+    @Synchronized
+    fun ensurePocket(
+        context: Context,
+        packageName: String,
+        className: String = "",
+        label: String = packageName
+    ): CloneRecord {
+        pocketEntryFor(context, packageName)?.let { existing ->
+            if (existing.sourceClass.isBlank() && className.isNotBlank()) {
+                return existing.copy(sourceClass = className).also { update(context, it) }
+            }
+            return existing
+        }
+        var resolvedClass = className
+        var resolvedLabel = label
+        if (resolvedClass.isBlank() || resolvedLabel.isBlank() || resolvedLabel == packageName) {
+            runCatching {
+                val pm = context.packageManager
+                val launch = pm.getLaunchIntentForPackage(packageName)
+                if (resolvedClass.isBlank()) resolvedClass = launch?.component?.className.orEmpty()
+                if (resolvedLabel.isBlank() || resolvedLabel == packageName) {
+                    resolvedLabel = pm.getApplicationInfo(packageName, 0).loadLabel(pm).toString()
+                }
+            }
+        }
+        return createVirtual(context, packageName, resolvedClass, resolvedLabel)
+    }
+
     fun pocketForFloat(context: Context, sourcePackage: String): CloneRecord? =
-        pocketForFloat(list(context), sourcePackage, virtualEngineEnabled(context))
+        if (sourcePackage.isBlank() || sourcePackage == context.packageName) null
+        else ensurePocket(context, sourcePackage)
 
     /**
      * The record shape for a pocket entry: virtual engine, the Pocket area,
@@ -308,13 +331,14 @@ object OeaHnsStore {
      * singular. Callers that want to *tell* the user it already exists check
      * [pocketEntryFor] first; this never makes a duplicate either way.
      */
+    @Synchronized
     fun createVirtual(
         context: Context,
         packageName: String,
         className: String,
         label: String
     ): CloneRecord {
-        findVirtual(list(context), packageName)?.let { return it }
+        findVirtual(list(context), packageName)?.let { return normaliseRecord(it) }
         val record = virtualRecord(
             id = "v" + System.currentTimeMillis().toString(36) + "_" + (100..999).random(),
             packageName = packageName,
@@ -322,7 +346,7 @@ object OeaHnsStore {
             label = label,
             now = System.currentTimeMillis()
         )
-        cloneDataRoot(context, record.id)
+        PocketIdentities.ensureDirs(context.applicationContext.filesDir, record.id)
         val current = list(context).toMutableList()
         current.add(0, record)
         saveAll(context, current)
@@ -345,13 +369,13 @@ object OeaHnsStore {
     /** [effectiveShelfLine] for a whole shelf in one pass. */
     fun shelfLinesOf(records: List<CloneRecord>): Map<String, Int> {
         val out = HashMap<String, Int>(records.size)
-        records.filter { it.shelfLine < 0 }
+        records.filter { !it.virtual && it.shelfLine < 0 }
             .groupBy { it.sourcePackage }
             .forEach { (_, siblings) ->
                 siblings.sortedBy { it.createdAt }.forEachIndexed { i, r -> out[r.id] = i }
             }
         records.forEach { r ->
-            if (r.shelfLine >= 0) out[r.id] = r.shelfLine
+            if (!r.virtual && r.shelfLine >= 0) out[r.id] = r.shelfLine
         }
         return out
     }
@@ -369,22 +393,24 @@ object OeaHnsStore {
                 val o = arr.optJSONObject(idx) ?: return@mapNotNull null
                 val id = o.optString("id").takeIf { it.isNotBlank() } ?: return@mapNotNull null
                 val pkg = o.optString("pkg").takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                CloneRecord(
-                    id = id,
-                    sourcePackage = pkg,
-                    sourceClass = o.optString("cls", ""),
-                    label = o.optString("label", pkg),
-                    customLabel = o.optString("customLabel", ""),
-                    installedPackage = o.optString("clonePkg", ""),
-                    showInLauncher = o.optBoolean("showInLauncher", false),
-                    secret = o.optBoolean("secret", false),
-                    importedApkPath = o.optString("apkPath", ""),
-                    section = Section.from(o.optString("section", "general")),
-                    shelfLine = o.optInt("shelfLine", -1),
-                    ownApp = o.optBoolean("ownApp", false),
-                    engine = Engine.from(o.optString("engine", "install")),
-                    createdAt = o.optLong("createdAt", 0L),
-                    lastOpenedAt = o.optLong("lastOpenedAt", 0L)
+                normaliseRecord(
+                    CloneRecord(
+                        id = id,
+                        sourcePackage = pkg,
+                        sourceClass = o.optString("cls", ""),
+                        label = o.optString("label", pkg),
+                        customLabel = o.optString("customLabel", ""),
+                        installedPackage = o.optString("clonePkg", ""),
+                        showInLauncher = o.optBoolean("showInLauncher", false),
+                        secret = o.optBoolean("secret", false),
+                        importedApkPath = o.optString("apkPath", ""),
+                        section = Section.from(o.optString("section", "general")),
+                        shelfLine = o.optInt("shelfLine", -1),
+                        ownApp = o.optBoolean("ownApp", false),
+                        engine = Engine.from(o.optString("engine", "install")),
+                        createdAt = o.optLong("createdAt", 0L),
+                        lastOpenedAt = o.optLong("lastOpenedAt", 0L)
+                    )
                 )
             }
         }.getOrDefault(emptyList())
@@ -401,7 +427,10 @@ object OeaHnsStore {
         cloneIdFromClass(className)?.let { explicit ->
             byId(context, explicit)?.let { return it }
         }
-        val all = list(context).filterNot { it.secret }
+        // This lookup is for REAL clone/workspace records. Pocket has its own
+        // [findVirtual] lookup; mixing the two made a virtual row at the front
+        // of the list hide every real clone of the same app.
+        val all = list(context).filterNot { it.secret || it.virtual }
         if (!className.isNullOrBlank()) {
             all.firstOrNull { it.sourcePackage == packageName && it.sourceClass == className }?.let { return it }
             // A clone made from a standalone .apk has no component name, so it
@@ -428,9 +457,11 @@ object OeaHnsStore {
     fun findByInstalledPackage(context: Context, packageName: String): CloneRecord? {
         if (packageName.isBlank()) return null
         return list(context).firstOrNull {
-            it.installedPackage == packageName ||
-                (it.installedPackage.isBlank() &&
-                    runCatching { OeaHnsCloneInstall.clonePackageOf(it) }.getOrNull() == packageName)
+            !it.virtual && (
+                it.installedPackage == packageName ||
+                    (it.installedPackage.isBlank() &&
+                        runCatching { OeaHnsCloneInstall.clonePackageOf(it) }.getOrNull() == packageName)
+                )
         }
     }
 
@@ -442,18 +473,9 @@ object OeaHnsStore {
         className: String,
         label: String,
         showInLauncher: Boolean = false,
-        section: Section = Section.POCKET
+        section: Section = Section.GENERAL
     ): CloneRecord {
         findForApp(context, packageName, className)?.let { return it }
-        // One Pocket clone per source app, whatever component asked. The Pocket
-        // is multitasking's working set — one clone that float and split
-        // reuse — so a component mismatch must return the clone already filed
-        // instead of minting another replica of the same app.
-        if (section == Section.POCKET) {
-            list(context).firstOrNull {
-                !it.secret && it.section == Section.POCKET && it.sourcePackage == packageName
-            }?.let { return it }
-        }
         return createClone(
             context = context,
             packageName = packageName,
@@ -480,29 +502,30 @@ object OeaHnsStore {
     ): CloneRecord {
         val current = list(context).toMutableList()
         val cleanId = "c" + System.currentTimeMillis().toString(36) + "_" + (100..999).random()
-        // Numbering belongs to the Clones shelf and starts at #1: a first clone
-        // that displayed under the source app's plain label looked like the
-        // original sitting in the clone list, and Pocket clones (one per app,
-        // hidden) never need a suffix at all.
+        // Numbering belongs to real Clones and starts at #1. Pocket records
+        // (one per platform, never on this shelf) do not consume a number.
         val existingGeneral = current.count {
-            it.sourcePackage == packageName && it.section == Section.GENERAL && !it.secret
+            !it.virtual && it.sourcePackage == packageName &&
+                it.section == Section.GENERAL && !it.secret
         }
         val effectiveCustom = when {
             customLabel.isNotBlank() -> customLabel.trim()
             section == Section.GENERAL && !secret -> "$label #${existingGeneral + 1}"
             else -> ""
         }
+        val own = packageName == context.packageName
+        val effectiveSection = if (section == Section.POCKET) Section.GENERAL else section
         val record = CloneRecord(
             id = cleanId,
             sourcePackage = packageName,
-            ownApp = packageName == context.packageName,
+            ownApp = own,
             sourceClass = className,
             label = label.ifBlank { packageName },
             customLabel = effectiveCustom,
             showInLauncher = if (secret) false else showInLauncher,
             secret = secret,
             importedApkPath = importedApkPath,
-            section = section,
+            section = effectiveSection,
             shelfLine = shelfLine,
             createdAt = System.currentTimeMillis()
         )
@@ -516,31 +539,13 @@ object OeaHnsStore {
     @Synchronized
     fun update(context: Context, updated: CloneRecord) {
         val previous = byId(context, updated.id)
-        val normalised = if (updated.secret) updated.copy(showInLauncher = false) else updated
+        val safe = normaliseRecord(updated)
+        val normalised = if (safe.secret) safe.copy(showInLauncher = false) else safe
         val next = list(context).map { if (it.id == normalised.id) normalised else it }
         saveAll(context, next)
         if (previous?.visibleOnLauncher != normalised.visibleOnLauncher || previous.customLabel != normalised.customLabel) {
             notifyLauncherCatalogue(context)
         }
-    }
-
-    /**
-     * Files a clone in the other area, and changes nothing else about it.
-     *
-     * The two areas are two ways of looking at the same clones, not two kinds of
-     * clone: [Section.POCKET] is where multitasking files what it made on its own
-     * when the user floated or split an app, and [Section.GENERAL] is the unlimited
-     * shelf for clones asked for by name. So moving is a filing change only — the
-     * installed app, its data, its signing identity and its Home icon are untouched,
-     * and nothing is re-cloned or reinstalled.
-     *
-     * @return the record as it now stands, or null if there is no such clone.
-     */
-    @Synchronized
-    fun moveToSection(context: Context, cloneId: String, section: Section): CloneRecord? {
-        val clone = byId(context, cloneId) ?: return null
-        if (clone.section == section) return clone
-        return clone.copy(section = section).also { update(context, it) }
     }
 
     @Synchronized
@@ -554,17 +559,20 @@ object OeaHnsStore {
     @Synchronized
     fun delete(context: Context, cloneId: String) {
         val removed = byId(context, cloneId)
+        if (removed?.virtual == true) PocketSession.reset(cloneId)
         val next = list(context).filterNot { it.id == cloneId }
         saveAll(context, next)
         runCatching {
             File(File(context.applicationContext.filesDir, CLONE_ROOT_DIR), cloneId).deleteRecursively()
+            PocketIdentities.clear(context.applicationContext.filesDir, cloneId)
+            PocketIdentities.clearDeviceProtectedPreferences(context.applicationContext, cloneId)
         }
-        // The clone is an installed app, not a row. Deleting the row alone left the
-        // package on the phone, and the next attempt to clone the same app collided
-        // with the copy OEA had just forgotten — Android refusing to install over a
-        // package signed with a different key, and H&S meanwhile listing the app as
-        // "Not installed yet".
-        removed?.let { OeaHnsCloneInstall.uninstall(context, OeaHnsCloneInstall.clonePackageOf(it)) }
+        // Only a REAL clone has a package to remove. Uninstalling the
+        // deterministic clone name for a Pocket record could delete the user's
+        // separate real clone of the same source app.
+        removed?.takeIf { !it.virtual && !it.ownApp }?.let {
+            OeaHnsCloneInstall.uninstall(context, OeaHnsCloneInstall.clonePackageOf(it))
+        }
         if (removed?.visibleOnLauncher == true) notifyLauncherCatalogue(context)
     }
 
@@ -572,14 +580,21 @@ object OeaHnsStore {
     @Synchronized
     fun resetCloneData(context: Context, cloneId: String) {
         runCatching {
+            val record = byId(context, cloneId)
+            if (record?.virtual == true) PocketSession.reset(cloneId)
             val dir = File(File(context.applicationContext.filesDir, CLONE_ROOT_DIR), cloneId)
-            val keepApk = byId(context, cloneId)?.importedApkPath.orEmpty()
+            val keepApk = record?.importedApkPath.orEmpty()
             dir.listFiles()?.forEach { child ->
                 if (keepApk.isBlank() || child.absolutePath != keepApk) {
                     child.deleteRecursively()
                 }
             }
             dir.mkdirs()
+            if (record?.virtual == true) {
+                PocketIdentities.clear(context.applicationContext.filesDir, cloneId)
+                PocketIdentities.clearDeviceProtectedPreferences(context.applicationContext, cloneId)
+                PocketIdentities.ensureDirs(context.applicationContext.filesDir, cloneId)
+            }
         }
     }
 
