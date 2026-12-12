@@ -2199,8 +2199,8 @@ Examples:
                     val floatServiceOn = OeaHnsFloatManager.floatServiceBound()
                     val activeFloats = OeaHnsFloatManager.count()
                     val records = OeaHnsStore.list(ctx)
-                    val pockets = records.count { it.virtual }
-                    val clones = records.count { !it.virtual }
+                    val pockets = com.oea.launcher.pocket.PocketStore.list(ctx).size
+                    val clones = records.size
                     "Engine: Pocket in-process Float & Split (always)\n" +
                         "Display over other apps: ${if (overlayOk) "granted" else "not granted"}\n" +
                         "OEA Floating Window (accessibility): ${if (floatServiceOn) "on" else "off"}\n" +

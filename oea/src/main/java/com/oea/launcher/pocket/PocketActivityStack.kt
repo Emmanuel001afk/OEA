@@ -17,7 +17,6 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.widget.FrameLayout
-import com.oea.launcher.hns.OeaHnsStore
 import java.lang.reflect.InvocationTargetException
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -36,7 +35,7 @@ internal class PocketStepException(val stage: Stage, cause: Throwable) : Runtime
  */
 @SuppressLint("ClickableViewAccessibility")
 internal class PocketActivityStack(
-    private val record: OeaHnsStore.CloneRecord,
+    private val record: PocketStore.PocketRecord,
     private val environment: PocketEnvironment,
     private val baseContext: Context,
     private val hostActivity: Activity?,

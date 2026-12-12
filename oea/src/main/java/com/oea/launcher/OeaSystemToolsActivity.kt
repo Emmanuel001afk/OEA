@@ -49,6 +49,8 @@ import com.oea.launcher.gameboost.OeaGameBoostActivity
 import com.oea.launcher.gameboost.OeaGameBoostStore
 import com.oea.launcher.hns.OeaHnsFloatManager
 import com.oea.launcher.hns.OeaHnsStore
+import com.oea.launcher.hns.OeaOriginalAppPicker
+import com.oea.launcher.hns.OeaAppPickPurpose
 import com.oea.launcher.miniapps.OeaMiniApps
 import com.oea.launcher.multitask.OeaFloatingWindows
 import com.oea.launcher.icons.OeaIconController
@@ -65,6 +67,7 @@ import com.oea.launcher.privilege.OeaPrivileges
 import com.oea.launcher.privilege.Privilege
 import com.oea.launcher.runtime.OeaRuntime
 import com.oea.launcher.split.OeaSplitLauncher
+import com.oea.launcher.pocket.PocketStore
 import com.oea.launcher.ui.OeaInsets
 import com.oea.launcher.miniapps.OeaMiniAppSwitches
 import com.oea.launcher.ui.OeaKit
@@ -2977,15 +2980,14 @@ open class OeaSystemToolsActivity : Activity() {
         val floatServiceOn = OeaHnsFloatManager.floatServiceBound()
         val canFloat = OeaHnsFloatManager.canDrawFloating(this)
         val activeFloats = OeaHnsFloatManager.activeSessions()
-        val records = OeaHnsStore.list(this)
-        val pocketCount = records.count { it.virtual && !it.secret }
-        val cloneCount = records.count { !it.virtual && !it.ownApp && !it.secret }
+        val pocketCount = PocketStore.list(this).size
+        val cloneCount = OeaHnsStore.list(this).count { !it.secret }
 
         kit.banner(
             box,
             if (canFloat) R.drawable.oic_check_circle_fill else R.drawable.oic_splitscreen,
             if (canFloat) "Pocket Float & Split are Ready" else "Pocket Split is Ready • Float Needs One Switch",
-            "Phone apps always open their single in-process Pocket account when you Float or Split — from the original or any real clone. " +
+            "Choose only original phone apps for Float or Split; each opens its single Pocket account. Real clones remain direct standalone apps. " +
                 "Split needs no special access. Float uses Display over other apps or OEA Floating Window; neither uses Android freeform, OEM split-screen or VirtualDisplay.",
             if (canFloat) OeaKit.Tone.SUCCESS else OeaKit.Tone.INFO,
             if (canFloat) null else "Set up Float"
@@ -3001,7 +3003,7 @@ open class OeaSystemToolsActivity : Activity() {
             R.drawable.oic_grid_view,
             "Always one Pocket per phone app",
             "$pocketCount Pocket app(s) • first Float/Split prepares automatically; $cloneCount real clone(s) stay separate in Clones"
-        ) { OeaMiniApps.open(this, "voice") }
+        ) { OeaMiniApps.open(this, "hns") }
         kit.row(
             group,
             R.drawable.oic_layers,
@@ -3045,7 +3047,7 @@ open class OeaSystemToolsActivity : Activity() {
             R.drawable.oic_shield,
             "Open H&S (Clones, Pocket & Secret Vault)",
             "Sign in to Pocket apps, manage real clones, or protect workspaces with a PIN"
-        ) { OeaMiniApps.open(this, "voice") }
+        ) { OeaMiniApps.open(this, "hns") }
 
         kit.sectionTitle(box, "Overlay Picker & OEM Diagnostics")
         val labGroup = kit.group(box)
@@ -3296,16 +3298,10 @@ open class OeaSystemToolsActivity : Activity() {
         }
 
         fun splitWith(current: OeaAppInfo) {
-            // Keyed by component, not package: OEA's own apps all share one
-            // package, so a package key made them indistinguishable here.
-            val keyOf = { app: OeaAppInfo -> app.packageName + "/" + app.className }
-            val others = choices.filter { keyOf(it) != keyOf(current) }
-            kit.pickApps("Split ${current.label} with…", null, others, emptySet(), keyOf, multi = false) { chosen ->
-                val other = others.firstOrNull { keyOf(it) in chosen } ?: return@pickApps
+            OeaOriginalAppPicker.show(this, kit, appQueryWorker, OeaAppPickPurpose.MULTITASK) { other ->
                 protectedLaunch(current) {
                     protectedLaunch(other) {
-                        val result = OeaSplitLauncher.launchPair(this, current, other)
-                        if (!result.success || result.message.startsWith("Turn on")) toast(result.message)
+                        toast(OeaSplitLauncher.launchPair(this@OeaSystemToolsActivity, current, other).message)
                     }
                 }
             }
@@ -3546,52 +3542,28 @@ open class OeaSystemToolsActivity : Activity() {
     }
 
     private fun chooseSplitApps() {
-        val all = requireApps() ?: return
-        // Original + any number of real clones are one Split destination: the
-        // platform's Pocket. OEA's own mini-apps remain component-distinct.
-        fun family(app: OeaAppInfo): String {
-            if (app.packageName != packageName) return "platform:${app.packageName}"
-            val record = OeaHnsStore.cloneIdFromClass(app.className)
-                ?.let { OeaHnsStore.byId(this, it) }
-            if (record != null && !record.ownApp) return "platform:${record.sourcePackage}"
-            return "own:${app.className}"
-        }
-        val choices = all.distinctBy(::family)
-        val keyFn: (OeaAppInfo) -> String = { it.packageName + "/" + it.className }
-        kit.pickApps(
-            "Pocket Split Screen",
-            "Select two different apps to run live inside OEA.",
-            choices,
-            emptySet(),
-            keyFn,
-            max = 2,
-            confirmLabel = "Continue"
-        ) { picked ->
-            if (picked.size != 2) {
-                toast("Choose two different apps first.")
-                return@pickApps
-            }
-            val first = choices.first { keyFn(it) == picked.first() }
-            val second = choices.first { keyFn(it) == picked.last() }
-            kit.sheet(
-                "${first.label} + ${second.label}",
-                "Both phone apps use their Pocket accounts. Open now or save the pair to Home."
-            ) { panel, dialog ->
-                panel.addView(kit.buttonRow(
-                    kit.quietButton("Save pair") {
-                        dialog.dismiss()
-                        OeaRuntime.engine(this).workspace.createPairFromSettings(first, second)
-                        rerender()
-                    },
-                    kit.primaryButton("Open Pocket Split") {
-                        dialog.dismiss()
-                        protectedLaunch(first) {
-                            protectedLaunch(second) {
-                                toast(OeaSplitLauncher.launchPair(this, first, second).message)
+        OeaOriginalAppPicker.show(this, kit, appQueryWorker, OeaAppPickPurpose.MULTITASK) { first ->
+            OeaOriginalAppPicker.show(this, kit, appQueryWorker, OeaAppPickPurpose.MULTITASK) { second ->
+                kit.sheet(
+                    "${first.label} + ${second.label}",
+                    "Original apps use Pocket; OEA tools mount natively. Open now or save the pair to Home."
+                ) { panel, dialog ->
+                    panel.addView(kit.buttonRow(
+                        kit.quietButton("Save pair") {
+                            dialog.dismiss()
+                            OeaRuntime.engine(this).workspace.createPairFromSettings(first, second)
+                            rerender()
+                        },
+                        kit.primaryButton("Open Pocket Split") {
+                            dialog.dismiss()
+                            protectedLaunch(first) {
+                                protectedLaunch(second) {
+                                    toast(OeaSplitLauncher.launchPair(this, first, second).message)
+                                }
                             }
                         }
-                    }
-                ))
+                    ))
+                }
             }
         }
     }

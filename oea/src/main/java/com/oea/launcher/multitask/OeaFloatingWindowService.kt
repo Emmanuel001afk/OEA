@@ -454,12 +454,20 @@ class OeaFloatingWindowService : AccessibilityService() {
         // OEA's own apps: every launchable component of ours except the home
         // screen. Deduplicated per component (not per package) so each OEA
         // mini-app gets its own row.
+        val mountableOea = com.oea.launcher.miniapps.OeaMiniApps.all.mapTo(HashSet()) { it.activity.name }
         val mine = resolved
-            .filter { it.activityInfo.packageName == packageName && !isHome(it) }
+            .filter { it.activityInfo.packageName == packageName && !isHome(it) && it.activityInfo.name in mountableOea }
             .distinctBy { it.activityInfo.name }
             .sortedBy { it.loadLabel(packageManager).toString().lowercase() }
+        val clonePackages = com.oea.launcher.hns.OeaHnsStore.list(this)
+            .map { it.installedPackage.ifBlank { com.oea.launcher.hns.OeaHnsCloneInstall.clonePackageOf(it) } }
+            .toHashSet()
         val others = resolved
-            .filter { it.activityInfo.packageName != packageName }
+            .filter {
+                it.activityInfo.packageName != packageName &&
+                    !it.activityInfo.packageName.startsWith(com.oea.launcher.hns.OeaAxmlPatcher.CLONE_PACKAGE_ROOT) &&
+                    it.activityInfo.packageName !in clonePackages
+            }
             .distinctBy { it.activityInfo.packageName }
             .sortedBy { it.loadLabel(packageManager).toString().lowercase() }
 

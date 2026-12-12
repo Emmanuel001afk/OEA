@@ -7,7 +7,9 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.provider.Settings
 import com.oea.launcher.hns.OeaHnsFloatManager
+import com.oea.launcher.hns.OeaAxmlPatcher
 import com.oea.launcher.hns.OeaHnsStore
+import com.oea.launcher.pocket.PocketStore
 import com.oea.launcher.model.OeaAppInfo
 
 /**
@@ -45,82 +47,56 @@ object OeaFloatingWindows {
     /** True when the user wants the floating window on. */
     fun enabled(context: Context) = prefs(context).getBoolean(KEY_ENABLED, false)
 
-    /** Maps a tapped real clone back to the one Pocket of its source app. */
-    private fun pocketTargetOf(
-        context: Context,
-        record: OeaHnsStore.CloneRecord
-    ): OeaHnsStore.CloneRecord = OeaHnsStore.floatTarget(context, record)
-
-    /** Package-name form used by Settings, saved pairs and voice commands. */
-    fun resolveOeaCloneByPackage(
+    /** Resolves only ORIGINAL apps. A real clone is deliberately not a Float/Split target. */
+    fun resolveTargetByPackage(
         context: Context,
         packageName: String,
         label: String
-    ): OeaHnsStore.CloneRecord? {
-        if (packageName.isBlank()) return null
-        OeaHnsStore.findByInstalledPackage(context, packageName)?.let {
-            return pocketTargetOf(context, it)
-        }
-        if (packageName != context.packageName) {
-            return OeaHnsStore.ensurePocket(context, packageName, "", label)
-        }
-        return OeaHnsStore.findForApp(context, packageName, null)
+    ): OeaMultitaskTarget? {
+        if (packageName.isBlank() || packageName == context.packageName ||
+            packageName.startsWith(OeaAxmlPatcher.CLONE_PACKAGE_ROOT) ||
+            OeaHnsStore.findByInstalledPackage(context, packageName) != null
+        ) return null
+        return OeaMultitaskTarget.fromPocket(PocketStore.ensure(context, packageName, "", label))
     }
 
-    fun resolveOeaClone(context: Context, app: OeaAppInfo): OeaHnsStore.CloneRecord? {
-        OeaHnsStore.cloneIdFromClass(app.className)?.let { cid ->
-            OeaHnsStore.byId(context, cid)?.let { return pocketTargetOf(context, it) }
+    fun resolveTarget(context: Context, app: OeaAppInfo): OeaMultitaskTarget? {
+        // Synthetic real-clone entries and raw generated packages stay standalone apps.
+        if (OeaHnsStore.cloneIdFromClass(app.className) != null ||
+            app.packageName.startsWith(OeaAxmlPatcher.CLONE_PACKAGE_ROOT) ||
+            OeaHnsStore.findByInstalledPackage(context, app.packageName) != null
+        ) return null
+        if (app.packageName == context.packageName) {
+            if (com.oea.launcher.miniapps.OeaMiniApps.all.none { it.activity.name == app.className }) return null
+            return OeaMultitaskTarget.fromOea(app)
         }
-        // Floating an installed clone targets the Pocket of its SOURCE app,
-        // never a clone-of-a-clone and never the real clone's own account.
-        OeaHnsStore.findByInstalledPackage(context, app.packageName)?.let {
-            return pocketTargetOf(context, it)
-        }
-        if (app.packageName != context.packageName) {
-            return OeaHnsStore.ensurePocket(context, app.packageName, app.className, app.label)
-        }
-        return OeaHnsStore.findForApp(context, app.packageName, app.className)
-            ?: OeaHnsStore.ensureClone(
-                context = context,
-                packageName = app.packageName,
-                className = app.className,
-                label = app.label,
-                showInLauncher = false
-            )
+        return OeaMultitaskTarget.fromPocket(
+            PocketStore.ensure(context, app.packageName, app.className, app.label)
+        )
     }
 
-    /**
-     * Float is always Pocket for a phone app, regardless of an old persisted
-     * mode/engine opt-out. OEA's own mini-apps are already in-process Views.
-     */
-    fun launchDefault(context: Context, app: OeaAppInfo): Result =
-        launchInOea(context, app)
+    fun launchDefault(context: Context, app: OeaAppInfo): Result = launchInOea(context, app)
 
-    /** OEA-engine float door shared by Home, Overview, H&S and the workspace. */
+    /** OEA-engine float door shared by Home, Overview, Pocket and the workspace. */
     fun launchInOea(context: Context, app: OeaAppInfo): Result {
-        if (!OeaHnsFloatManager.canDrawFloating(context)) {
-            return Result(
-                false,
-                "Allow \"Display over other apps\" for OEA, or turn on OEA Floating Window in Accessibility, so Pocket windows can stay above apps."
-            )
-        }
-        val clone = resolveOeaClone(context, app)
-            ?: return Result(false, "${app.label} cannot be prepared for Pocket.")
-        return launchRecord(context, clone)
+        val target = resolveTarget(context, app) ?: return Result(
+            false,
+            if (app.packageName == context.packageName && OeaHnsStore.cloneIdFromClass(app.className) == null) {
+                "${app.label} is an Activity-only OEA screen. Open it normally; mountable OEA mini-apps are listed for Float/Split."
+            } else {
+                "${app.label} is a real installed clone. Open it directly; choose the original app for Pocket Float or Split."
+            }
+        )
+        return launchTarget(context, target)
     }
 
-    /** Record-shaped doors (Clones, Secret Vault, pair pickers) use the same resolver. */
-    fun launchRecord(
-        context: Context,
-        clone: OeaHnsStore.CloneRecord
-    ): Result {
+    fun launchTarget(context: Context, target: OeaMultitaskTarget): Result {
         if (!OeaHnsFloatManager.canDrawFloating(context)) {
             return Result(
                 false,
                 "Allow \"Display over other apps\" for OEA, or turn on OEA Floating Window in Accessibility, so Pocket windows can stay above apps."
             )
         }
-        val target = OeaHnsStore.floatTarget(context, clone)
         val out = OeaHnsFloatManager.openFloating(context, target)
         return Result(out.success, out.message)
     }

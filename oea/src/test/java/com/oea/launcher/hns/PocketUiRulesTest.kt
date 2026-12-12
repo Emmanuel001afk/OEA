@@ -1,129 +1,87 @@
 package com.oea.launcher.hns
 
+import com.oea.launcher.model.OeaAppInfo
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
-import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * Pocket's standing model rules: one virtual Pocket per platform, every
- * original/clone Float targets that Pocket, Clones remain real, and Pocket
- * entries never reach Home/search/drawer.
- */
+/** Separation and complete-original-app rules shared by Clone, Pocket, Float and Split. */
 class PocketUiRulesTest {
-
-    private fun real(
-        id: String,
-        pkg: String,
-        installed: String = "",
-        ownApp: Boolean = false
-    ) = OeaHnsStore.CloneRecord(
-        id = id,
-        sourcePackage = pkg,
-        sourceClass = "$pkg.Main",
-        label = pkg.substringAfterLast('.'),
-        installedPackage = installed,
-        ownApp = ownApp
-    )
-
-    private fun pocket(id: String, pkg: String) = OeaHnsStore.virtualRecord(
-        id = id,
-        packageName = pkg,
-        className = "$pkg.Main",
-        label = pkg.substringAfterLast('.'),
-        now = 1_000L
-    )
+    private fun app(index: Int, pkg: String = "com.example.app$index", cls: String = "$pkg.Main") =
+        OeaAppInfo(pkg, cls, "App %03d".format(index))
 
     @Test
-    fun findVirtualReturnsThePlatformSPocketAndNothingElse() {
-        val original = real("c1", "com.whatsapp", installed = "com.oea.hns.whatsapp")
-        val clone = real("c2", "com.whatsapp", installed = "com.oea.hns.whatsapp2")
-        val other = pocket("v2", "com.telegram")
-        val records = listOf(original, clone, other)
-
-        assertNull(OeaHnsStore.findVirtual(records, "com.whatsapp"))
-        assertSame(other, OeaHnsStore.findVirtual(records, "com.telegram"))
-        assertNull(OeaHnsStore.findVirtual(listOf(original), "com.whatsapp"))
+    fun everyOriginalAppBeyondTheOld45LimitRemainsVisibleIncludingWhatsApp() {
+        val input = (1..140).map(::app) + OeaAppInfo(
+            "com.whatsapp", "com.whatsapp.Main", "WhatsApp"
+        )
+        for (purpose in OeaAppPickPurpose.entries) {
+            val prepared = OeaOriginalAppCatalogue.prepare(input, "com.oea.launcher", purpose)
+            assertEquals(purpose.name, 141, prepared.size)
+            assertTrue(prepared.any { it.packageName == "com.whatsapp" && it.label == "WhatsApp" })
+            assertEquals("App 001", prepared.first().label)
+        }
     }
 
     @Test
-    fun floatingTheOriginalOrAnyCloneAlwaysResolvesThePocketInstance() {
-        val original = real("c1", "com.whatsapp")
-        val clone = real("c2", "com.whatsapp", installed = "com.oea.hns.whatsapp_2")
-        val thePocket = pocket("v1", "com.whatsapp")
-        val records = listOf(original, clone, thePocket)
+    fun generatedClonesOeaAndCloneHostComponentsNeverEnterOriginalAppPickers() {
+        val input = listOf(
+            app(1),
+            OeaAppInfo("com.oea.hns.c_1234_whatsapp", "com.whatsapp.Main", "WhatsApp #1"),
+            OeaAppInfo("com.oea.launcher", OeaHnsStore.VIRTUAL_CLASS_PREFIX + "c1", "WhatsApp #1"),
+            OeaAppInfo("com.oea.launcher", "com.oea.launcher.hns.OeaHnsHostActivity", "Pocket host"),
+            OeaAppInfo("com.oea.launcher", "com.oea.launcher.miniapps.OeaNotesActivity", "Notes"),
+            OeaAppInfo("com.oea.launcher", "com.oea.launcher.miniapps.OeaClockActivity", "Clock"),
+            // A second launcher alias of one phone package is not a second Pocket/clone source.
+            app(1, cls = "com.example.app1.Alias")
+        )
+        val clones = OeaOriginalAppCatalogue.prepare(input, "com.oea.launcher", OeaAppPickPurpose.CLONE)
+        val pockets = OeaOriginalAppCatalogue.prepare(input, "com.oea.launcher", OeaAppPickPurpose.POCKET)
+        assertEquals(listOf("com.example.app1"), clones.map { it.packageName })
+        assertEquals(listOf("com.example.app1"), pockets.map { it.packageName })
 
-        assertSame(thePocket, OeaHnsStore.pocketFloatTarget(records, original))
-        assertSame(thePocket, OeaHnsStore.pocketFloatTarget(records, clone))
-        // The Pocket is already the target; null tells the context resolver
-        // not to add another layer of indirection.
-        assertNull(OeaHnsStore.pocketFloatTarget(records, thePocket))
-        // No existing Pocket means ensurePocket/floatTarget provisions one;
-        // it never means "fall back to this clone's projection".
-        assertNull(OeaHnsStore.pocketFloatTarget(records, real("c9", "com.other")))
-        // OEA mini-apps are already in-process and are not virtualised.
-        val own = real("own1", "com.oea.launcher", ownApp = true)
-        assertNull(OeaHnsStore.pocketFloatTarget(records + pocket("vOwn", own.sourcePackage), own))
-    }
-
-    @Test
-    fun packageOnlyFloatLookupFindsOnlyAVirtualPocket() {
-        val original = real("c1", "com.whatsapp", installed = "com.whatsapp")
-        val thePocket = pocket("v1", "com.whatsapp")
-        val records = listOf(original, thePocket)
-
-        assertSame(thePocket, OeaHnsStore.pocketForFloat(records, "com.whatsapp"))
-        assertNull(OeaHnsStore.pocketForFloat(records, "com.telegram"))
-        assertNull(OeaHnsStore.pocketForFloat(listOf(original), "com.whatsapp"))
-    }
-
-    @Test
-    fun legacyRealRecordsMoveBackToClonesAndNeverChangeCloneNumbering() {
-        val legacyReal = real("c1", "com.whatsapp").copy(section = OeaHnsStore.Section.POCKET)
-        val migrated = OeaHnsStore.normaliseRecord(legacyReal)
-        assertFalse(migrated.virtual)
-        assertEquals(OeaHnsStore.Section.GENERAL, migrated.section)
-
-        val pocket = pocket("v1", "com.whatsapp")
-        val firstReal = real("c2", "com.whatsapp")
-        val secondReal = real("c3", "com.whatsapp")
-        val lines = OeaHnsStore.shelfLinesOf(listOf(pocket, firstReal, secondReal))
-        assertEquals(0, lines.getValue(firstReal.id))
-        assertEquals(1, lines.getValue(secondReal.id))
-        assertFalse(lines.containsKey(pocket.id))
-        assertFalse(OeaHnsStore.shelfLinesOf(listOf(pocket.copy(shelfLine = 4))).containsKey(pocket.id))
-    }
-
-    @Test
-    fun aPocketEntryNeverReachesHomeSearchOrTheDrawerEvenIfMovedOrPolluted() {
-        val entry = pocket("v1", "com.whatsapp")
-        assertFalse(entry.showInLauncher)
-        assertFalse(entry.visibleOnLauncher)
-        assertFalse(entry.secret)
-        assertEquals(OeaHnsStore.Section.POCKET, entry.section)
-
-        val normalised = OeaHnsStore.normaliseRecord(
-            entry.copy(
-                showInLauncher = true,
-                section = OeaHnsStore.Section.GENERAL,
-                installedPackage = "com.oea.hns.whatsapp"
+        val multitask = OeaOriginalAppCatalogue.prepare(
+            input, "com.oea.launcher", OeaAppPickPurpose.MULTITASK,
+            mountableOeaClasses = setOf(
+                "com.oea.launcher.miniapps.OeaNotesActivity",
+                "com.oea.launcher.miniapps.OeaClockActivity"
             )
         )
-        assertFalse(normalised.visibleOnLauncher)
-        assertEquals(OeaHnsStore.Section.POCKET, normalised.section)
-        assertEquals("", normalised.installedPackage)
+        assertEquals(3, multitask.size)
+        assertTrue(multitask.none { it.packageName.startsWith(OeaAxmlPatcher.CLONE_PACKAGE_ROOT) })
+        assertTrue(multitask.none { it.className.endsWith("OeaHnsHostActivity") })
     }
 
     @Test
-    fun aPocketEntryIsVirtualRunsInProcessAndCarriesNoShelfNumbering() {
-        val entry = pocket("v1", "com.whatsapp")
-        assertTrue(entry.virtual)
-        assertEquals(OeaHnsStore.Engine.VIRTUAL, entry.engine)
-        assertFalse(entry.installed)
-        assertEquals("", entry.customLabel)
-        assertEquals(0L, entry.lastOpenedAt)
-        assertEquals(OeaHnsRuntime.Hosted.VIRTUAL, OeaHnsRuntime.howToShow(entry))
+    fun searchChecksBothLabelAndFullPackageWithoutTruncatingResults() {
+        val whatsapp = OeaAppInfo("com.whatsapp", "com.whatsapp.Main", "WhatsApp Messenger")
+        assertTrue(OeaOriginalAppCatalogue.matches(whatsapp, "whatsapp"))
+        assertTrue(OeaOriginalAppCatalogue.matches(whatsapp, "com.what"))
+        assertFalse(OeaOriginalAppCatalogue.matches(whatsapp, "telegram"))
+        assertEquals("#", OeaOriginalAppCatalogue.section("123 Installer"))
+        assertEquals("W", OeaOriginalAppCatalogue.section("whatsapp"))
+    }
+
+    @Test
+    fun realCloneHomeAndDrawerAreIndependentAndSecretNeverPollutesEither() {
+        val record = OeaHnsStore.CloneRecord(
+            id = "c1", sourcePackage = "com.whatsapp", sourceClass = "com.whatsapp.Main",
+            label = "WhatsApp", showInLauncher = false, homePinned = true,
+            installedPackage = "com.oea.hns.c_abc_whatsapp"
+        )
+        assertTrue(record.installed)
+        assertTrue(record.inOeaCatalogue) // Home tile still needs its synthetic binding.
+        assertFalse(record.visibleOnLauncher)
+        val secret = OeaHnsStore.normaliseRecord(record.copy(secret = true))
+        assertFalse(secret.homePinned)
+        assertFalse(secret.showInLauncher)
+        assertFalse(secret.inOeaCatalogue)
+    }
+
+    @Test
+    fun automaticCloneNamingSupportsBothSharedStylesWithoutTouchingCustomNames() {
+        assertEquals("WhatsApp #2", OeaHnsStore.automaticLabel("WhatsApp", 2, OeaHnsStore.CloneNaming.HASH))
+        assertEquals("WhatsApp (Clone 2)", OeaHnsStore.automaticLabel("WhatsApp", 2, OeaHnsStore.CloneNaming.BRACKETS))
     }
 }

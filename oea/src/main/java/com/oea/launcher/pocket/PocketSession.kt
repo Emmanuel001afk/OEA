@@ -7,7 +7,6 @@ import android.content.Intent
 import android.os.Handler
 import android.os.Looper
 import android.view.View
-import com.oea.launcher.hns.OeaHnsStore
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArraySet
@@ -128,7 +127,7 @@ internal object PocketSession {
     fun openAsync(
         baseContext: Context,
         appCtx: Context,
-        record: OeaHnsStore.CloneRecord,
+        record: PocketStore.PocketRecord,
         hostActivity: Activity?,
         hostActivityProvider: (() -> Activity?)? = null,
         onAppClosed: () -> Unit = {},
@@ -298,7 +297,7 @@ internal object PocketSession {
 
     private fun resolveLauncher(
         appCtx: Context,
-        record: OeaHnsStore.CloneRecord
+        record: PocketStore.PocketRecord
     ): ComponentName {
         if (record.sourceClass.isNotBlank()) {
             val className = if (record.sourceClass.startsWith(".")) {
@@ -314,7 +313,7 @@ internal object PocketSession {
 
     private fun environmentFor(
         appCtx: Context,
-        record: OeaHnsStore.CloneRecord
+        record: PocketStore.PocketRecord
     ): PocketEnvironment {
         val raw = appCtx.packageManager.getApplicationInfo(record.sourcePackage, 0)
         val base = File(raw.sourceDir)

@@ -9,9 +9,8 @@ import com.oea.launcher.ui.OeaPalette
 /**
  * The `"hns"` mini-app entry: H&S as its own launchable app.
  *
- * H&S used to squat on the `"voice"` slot, so the app list showed one icon that
- * opened a clone manager under the name Voice. It now has its own activity, its
- * own icon and its own task, and Voice is back to being Voice.
+ * It has its own activity, icon and task. Real clones and Pocket have separate
+ * stores and screens inside it; neither is routed through another mini-app.
  */
 object OeaHnsEntry {
 

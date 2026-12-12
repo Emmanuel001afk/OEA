@@ -10,6 +10,7 @@ import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -22,8 +23,10 @@ import com.oea.launcher.applock.OeaVault
 import com.oea.launcher.icons.OeaIconController
 import com.oea.launcher.miniapps.OeaApk
 import com.oea.launcher.model.OeaAppInfo
-import com.oea.launcher.model.OeaAppModel
 import com.oea.launcher.multitask.OeaFloatingWindows
+import com.oea.launcher.multitask.OeaMultitaskTarget
+import com.oea.launcher.pocket.PocketStore
+import com.oea.launcher.runtime.OeaRuntime
 import com.oea.launcher.split.OeaSplitLauncher
 import com.oea.launcher.ui.OeaAppKit
 import com.oea.launcher.ui.OeaKit
@@ -36,55 +39,8 @@ import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.zip.ZipFile
 
-/**
- * **H&S** (Hide & Secret) — OEA's unified Clone Workspace, Multitask Hub & Encrypted Secret Vault.
- *
- * Designed around three calm, discreet bottom tabs:
- *  1. **Clones**: Create and manage cloned apps inside OEA's runtime (installed phone apps,
- *     standalone `.apk` files, WhatsApp Companion / Link-a-Device, Google Sign-In multi-account
- *     apps). Toggle whether each clone stays hidden inside H&S or shows a dual-app icon on
- *     OEA Home / App Drawer, or move sensitive clones into the PIN-locked Secret Vault.
- *  2. **Multitask**: Launch any clone immediately in OEA's Floating Window (`SYSTEM_ALERT_WINDOW`)
- *     or OEA's two-pane Split Screen (`OeaHnsSplitActivity`), manage active floating windows,
- *     and jump straight to OEA Multitasking Settings.
- *  3. **Secret**: PIN/Password-protected encrypted area backed by [OeaAppLockStore] +
- *     AES-256-GCM [OeaVault] for private photos, videos, audio, documents, and secret clones.
- */
+/** H&S: genuine app Clones, a separate Pocket workspace, Multitask and Secret Vault. */
 object OeaHnsApp {
-
-    /**
-     * How many Pocket clones are listed before the list asks to be opened.
-     *
-     * The Pocket fills up silently: every float or split files a clone there. Left
-     * unbounded, H&S grew a row per app the user had ever tried to multitask, and
-     * finding one clone meant scrolling past all of them. The count stays visible
-     * in the section title, so nothing is hidden — only folded.
-     */
-    private const val POCKET_PREVIEW = 4
-
-    /** Whether the Pocket is currently listing everything or only the preview. */
-    private var pocketExpanded = false
-
-    /** Explains the actual Pocket/overlay gate without projection-only diagnostics. */
-    private fun floatFailure(
-        host: android.app.Activity,
-        clone: OeaHnsStore.CloneRecord,
-        message: String
-    ): String = buildString {
-        append(message)
-        append("\n\nEngine: Pocket (in-process)")
-        append("\nSource package: ").append(clone.sourcePackage)
-        append("\nDisplay over other apps: ").append(
-            if (OeaHnsFloatManager.overlayGranted(host)) "granted" else "not granted"
-        )
-        append("\nOEA Floating Window accessibility: ").append(
-            if (OeaHnsFloatManager.floatServiceBound()) "bound" else "off"
-        )
-        append("\nFloating slots: ").append(OeaHnsFloatManager.count())
-            .append('/').append(OeaHnsFloatManager.MAX_WINDOWS)
-        append("\nApp startup errors appear inside the Pocket and in Settings › Stability.")
-    }
-
     const val REQ_IMPORT_APK = 0x4841
     const val REQ_IMPORT_VAULT = 0x4842
 
@@ -94,16 +50,9 @@ object OeaHnsApp {
         fun onDestroyHook(hook: () -> Unit)
     }
 
-    fun build(
-        host: Activity,
-        palette: OeaPalette,
-        hooks: HostHooks,
-        onBack: (() -> Unit)? = null
-    ): View {
+    fun build(host: Activity, palette: OeaPalette, hooks: HostHooks, onBack: (() -> Unit)? = null): View {
         val kit = OeaAppKit(host, palette)
-        val worker = Executors.newSingleThreadExecutor { r ->
-            Thread(r, "oea-hns-ui").apply { isDaemon = true }
-        }
+        val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "oea-hns-ui").apply { isDaemon = true } }
         var unlockedPin: String? = null
         var clonesGateUnlocked = false
         var activeMediaTempFile: File? = null
@@ -115,12 +64,11 @@ object OeaHnsApp {
             runCatching { activeAudioPlayer?.stop() }
             runCatching { activeAudioPlayer?.release() }
             activeAudioPlayer = null
-            activeMediaTempFile?.let { f -> runCatching { f.delete() } }
+            activeMediaTempFile?.let { file -> runCatching { file.delete() } }
             activeMediaTempFile = null
         }
-
-        fun toast(msg: String) {
-            android.widget.Toast.makeText(host, msg, android.widget.Toast.LENGTH_LONG).show()
+        fun toast(message: String) {
+            android.widget.Toast.makeText(host, message, android.widget.Toast.LENGTH_LONG).show()
         }
 
         lateinit var activeShell: OeaAppKit.AppShell
@@ -131,232 +79,77 @@ object OeaHnsApp {
             body.removeAllViews()
             when (activeShell.nav?.selected ?: "clones") {
                 "pocket" -> {
-                    activeShell.bar.setSubtitle("Apps for floating & split screen")
-                    // Pocket sits behind the same PIN as Clones: it holds the apps
-                    // multitasking reached for, and it lives only inside H&S.
+                    activeShell.bar.setSubtitle("In-process apps for Float & Split")
                     if (OeaHnsStore.lockClonesTab(host) && OeaAppLockStore.hasPin(host) && !clonesGateUnlocked) {
-                        renderPinPromptCard(
-                            host = host,
-                            kit = kit,
-                            body = body,
-                            heading = "Pocket Locked",
-                            caption = "Enter your H&S PIN to open Pocket.",
-                            onSuccess = { typed ->
-                                clonesGateUnlocked = true
-                                unlockedPin = typed
-                                renderActive()
-                            },
-                            onSetupDone = { typed ->
-                                clonesGateUnlocked = true
-                                unlockedPin = typed
-                                renderActive()
-                            }
-                        )
-                    } else {
-                        renderPocketTab(host, kit, body, worker, ::toast, renderActive)
-                    }
+                        renderPinPromptCard(host, kit, body, "Pocket Locked", "Enter your H&S PIN to open Pocket.",
+                            onSuccess = { typed -> clonesGateUnlocked = true; unlockedPin = typed; renderActive() },
+                            onSetupDone = { typed -> clonesGateUnlocked = true; unlockedPin = typed; renderActive() })
+                    } else renderPocketTab(host, kit, body, worker, ::toast, renderActive)
                 }
                 "multitask" -> {
-                    activeShell.bar.setSubtitle("OEA Floating Windows & Split Screen")
-                    renderMultitaskTab(host, kit, body, ::toast, renderActive)
+                    activeShell.bar.setSubtitle("Original apps in Pocket Float & Split")
+                    renderMultitaskTab(host, kit, body, worker, ::toast, renderActive)
                 }
                 "secret" -> {
-                    activeShell.bar.setSubtitle(
-                        if (unlockedPin != null) "Encrypted vault unlocked" else "PIN-locked private area"
-                    )
-                    renderSecretTab(
-                        host = host,
-                        kit = kit,
-                        body = body,
-                        worker = worker,
-                        unlockedPin = unlockedPin,
-                        vaultFilter = vaultFilter,
-                        onChangeFilter = { f ->
-                            vaultFilter = f
-                            renderActive()
-                        },
-                        onUnlocked = { pin ->
-                            unlockedPin = pin
-                            clonesGateUnlocked = true
-                            renderActive()
-                        },
-                        onLockNow = {
-                            unlockedPin = null
-                            renderActive()
-                        },
-                        onTempMediaCreated = { file, player ->
-                            activeMediaTempFile = file
-                            activeAudioPlayer = player
-                        },
+                    activeShell.bar.setSubtitle(if (unlockedPin != null) "Encrypted vault unlocked" else "PIN-locked private area")
+                    renderSecretTab(host, kit, body, worker, unlockedPin, vaultFilter,
+                        onChangeFilter = { vaultFilter = it; renderActive() },
+                        onUnlocked = { pin -> unlockedPin = pin; clonesGateUnlocked = true; renderActive() },
+                        onLockNow = { unlockedPin = null; renderActive() },
+                        onTempMediaCreated = { file, player -> activeMediaTempFile = file; activeAudioPlayer = player },
                         onAddSecretClone = {
                             pendingApkSecret = true
-                            showAddClonePicker(
-                                host = host,
-                                kit = kit,
-                                worker = worker,
-                                secret = true,
-                                onPickApk = {
-                                    pendingApkSecret = true
-                                    launchApkDocumentPicker(host, ::toast)
-                                },
-                                onDone = renderActive,
-                                onToast = ::toast
-                            )
-                        },
-                        onToast = ::toast,
-                        onReload = renderActive
-                    )
+                            OeaOriginalAppPicker.show(host, kit, worker, OeaAppPickPurpose.CLONE,
+                                onPickApk = { pendingApkSecret = true; launchApkDocumentPicker(host, ::toast) }
+                            ) { app -> createAndInstallClone(host, app, secret = true, onDone = renderActive, onToast = ::toast) }
+                        }, onToast = ::toast, onReload = renderActive)
                 }
                 else -> {
-                    activeShell.bar.setSubtitle("Isolated apps inside OEA")
+                    activeShell.bar.setSubtitle("Independent installed app copies")
                     if (OeaHnsStore.lockClonesTab(host) && OeaAppLockStore.hasPin(host) && !clonesGateUnlocked) {
-                        renderPinPromptCard(
-                            host = host,
-                            kit = kit,
-                            body = body,
-                            heading = "H&S Workspace Locked",
-                            caption = "Enter your H&S PIN to open your cloned apps.",
-                            onSuccess = { typed ->
-                                clonesGateUnlocked = true
-                                unlockedPin = typed
-                                renderActive()
-                            },
-                            onSetupDone = { typed ->
-                                clonesGateUnlocked = true
-                                unlockedPin = typed
-                                renderActive()
-                            }
-                        )
-                    } else {
-                        renderClonesTab(
-                            host = host,
-                            kit = kit,
-                            body = body,
-                            worker = worker,
-                            onAddClone = {
-                                pendingApkSecret = false
-                                showAddClonePicker(
-                                    host = host,
-                                    kit = kit,
-                                    worker = worker,
-                                    secret = false,
-                                    onPickApk = {
-                                        pendingApkSecret = false
-                                        launchApkDocumentPicker(host, ::toast)
-                                    },
-                                    onDone = renderActive,
-                                    onToast = ::toast
-                                )
-                            },
-                            onToast = ::toast,
-                            onReload = renderActive
-                        )
-                    }
+                        renderPinPromptCard(host, kit, body, "Clones Locked", "Enter your H&S PIN to manage real clones.",
+                            onSuccess = { typed -> clonesGateUnlocked = true; unlockedPin = typed; renderActive() },
+                            onSetupDone = { typed -> clonesGateUnlocked = true; unlockedPin = typed; renderActive() })
+                    } else renderClonesTab(host, kit, body, worker,
+                        onAddClone = {
+                            pendingApkSecret = false
+                            OeaOriginalAppPicker.show(host, kit, worker, OeaAppPickPurpose.CLONE,
+                                onPickApk = { pendingApkSecret = false; launchApkDocumentPicker(host, ::toast) }
+                            ) { app -> createAndInstallClone(host, app, secret = false, onDone = renderActive, onToast = ::toast) }
+                        }, onToast = ::toast, onReload = renderActive)
                 }
             }
         }
 
         activeShell = kit.appShell(
-            title = "H&S",
-            subtitle = "Isolated apps inside OEA",
+            title = "H&S", subtitle = "Independent installed app copies",
             navItems = listOf(
                 OeaAppKit.NavItem("clones", "Clones", R.drawable.oic_layers),
                 OeaAppKit.NavItem("pocket", "Pocket", R.drawable.oic_grid_view),
                 OeaAppKit.NavItem("multitask", "Multitask", R.drawable.oic_select_window),
                 OeaAppKit.NavItem("secret", "Secret", R.drawable.oic_lock)
-            ),
-            initialNav = "clones",
-            onBack = onBack,
-            onNav = { renderActive() }
+            ), initialNav = "clones", onBack = onBack, onNav = { renderActive() }
         )
-
         activeShell.bar.actions.addView(
-            kit.circleIconButton(R.drawable.oic_tune, "H&S Settings", palette.card, palette.text) {
-                kit.sheet("H&S Settings", "Privacy, auto-clone & multitasking") { panel, dialog ->
-                    val g = kit.group(panel)
-                    kit.switchRow(
-                        g,
-                        R.drawable.oic_lock,
-                        "Lock Clones & Pocket tabs with PIN",
-                        "Require your PIN immediately when opening H&S",
-                        OeaHnsStore.lockClonesTab(host)
-                    ) { checked ->
-                        if (checked && !OeaAppLockStore.hasPin(host)) {
-                            dialog.dismiss()
-                            promptCreateNewPin(host, kit) { newPin ->
-                                OeaHnsStore.setLockClonesTab(host, true)
-                                unlockedPin = newPin
-                                clonesGateUnlocked = true
-                                renderActive()
-                            }
-                        } else {
-                            OeaHnsStore.setLockClonesTab(host, checked)
-                            if (checked) clonesGateUnlocked = true
-                        }
-                    }
-                    kit.switchRow(
-                        g,
-                        R.drawable.oic_apps,
-                        "Badge cloned app icons",
-                        "Two-square corner mark on clone icons across OEA Home, search and all-apps",
-                        OeaHnsStore.badgeClones(host)
-                    ) { checked ->
-                        OeaHnsStore.setBadgeClones(host, checked)
-                        OeaIconController.shared(host.applicationContext).invalidate()
-                    }
-                    kit.row(
-                        g,
-                        R.drawable.oic_grid_view,
-                        "Pocket is always used for Float & Split",
-                        "Original apps and any of their real clones open the app's one Pocket account. First use prepares it automatically; Clones stay real installed apps."
-                    ) { }
-                    kit.row(
-                        g,
-                        R.drawable.oic_shield,
-                        if (OeaAppLockStore.hasPin(host)) "Manage PIN & App Lock" else "Create H&S / Vault PIN",
-                        "Protects Secret Vault files and secret clones"
-                    ) {
-                        dialog.dismiss()
-                        if (!OeaAppLockStore.hasPin(host)) {
-                            promptCreateNewPin(host, kit) { newPin ->
-                                unlockedPin = newPin
-                                toast("H&S PIN created.")
-                                renderActive()
-                            }
-                        } else {
-                            OeaSystemToolsActivity.openSection(host, OeaSystemToolsActivity.SECTION_PRIVACY)
-                        }
-                    }
-                    kit.row(
-                        g,
-                        R.drawable.oic_select_window,
-                        "Multitasking Mode Settings",
-                        "Configure OEA Multitask vs. Android Multitask"
-                    ) {
-                        dialog.dismiss()
-                        OeaSystemToolsActivity.openSection(host, OeaSystemToolsActivity.SECTION_MULTITASKING)
-                    }
-                }
-            },
-            LinearLayout.LayoutParams(kit.dp(42), kit.dp(42))
+            kit.circleIconButton(R.drawable.oic_tune, "Settings for this H&S tab", palette.card, palette.text) {
+                showTabSettings(host, kit, activeShell.nav?.selected ?: "clones", ::toast, renderActive)
+            }, LinearLayout.LayoutParams(kit.dp(42), kit.dp(42))
         )
 
-        hooks.onResultHook { req, res, data ->
-            when (req) {
+        hooks.onResultHook { request, result, data ->
+            when (request) {
                 REQ_IMPORT_APK -> {
                     val uri = data?.data
-                    if (res == Activity.RESULT_OK && uri != null) {
+                    if (result == Activity.RESULT_OK && uri != null) {
                         importApkFileIntoClone(host, worker, uri, pendingApkSecret, ::toast, renderActive)
                     }
                     true
                 }
                 REQ_IMPORT_VAULT -> {
                     val pin = unlockedPin
-                    if (res == Activity.RESULT_OK && data != null && pin != null) {
+                    if (result == Activity.RESULT_OK && data != null && pin != null) {
                         val uris = extractPickedUris(data)
-                        if (uris.isNotEmpty()) {
-                            importFilesIntoVault(host, worker, uris, pin, ::toast, renderActive)
-                        }
+                        if (uris.isNotEmpty()) importFilesIntoVault(host, worker, uris, pin, ::toast, renderActive)
                     }
                     true
                 }
@@ -364,1117 +157,592 @@ object OeaHnsApp {
             }
         }
         hooks.onResumeHook { renderActive() }
-        hooks.onDestroyHook {
-            cleanupTempMedia()
-            runCatching { worker.shutdownNow() }
-        }
-
+        hooks.onDestroyHook { cleanupTempMedia(); runCatching { worker.shutdownNow() } }
         renderActive()
         return activeShell.root
     }
 
-    // =========================================================================
-    // TAB 1: CLONES WORKSPACE
-    // =========================================================================
+    private fun createAndInstallClone(
+        host: Activity, app: OeaAppInfo, secret: Boolean, onDone: () -> Unit, onToast: (String) -> Unit
+    ) {
+        val created = OeaHnsStore.createClone(host, app.packageName, app.className, app.label, secret = secret)
+        onToast("Preparing ${created.displayLabel} as its own Android package…")
+        onDone()
+        OeaHnsCloneInstall.request(host, created)
+    }
+
+    // ==================================================================== Clones
 
     private fun renderClonesTab(
-        host: Activity,
-        kit: OeaAppKit,
-        body: LinearLayout,
-        worker: java.util.concurrent.ExecutorService,
-        onAddClone: () -> Unit,
-        onToast: (String) -> Unit,
-        onReload: () -> Unit
+        host: Activity, kit: OeaAppKit, body: LinearLayout, worker: java.util.concurrent.ExecutorService,
+        onAddClone: () -> Unit, onToast: (String) -> Unit, onReload: () -> Unit
     ) {
-        // The Clones shelf holds user-made clones only. Pocket entries — the
-        // originals multitasking reached for — have their own tab; showing them
-        // here made the original look like it was sitting in the clone list.
-        val general = OeaHnsStore.list(host)
-            .filterNot { it.secret }
-            .filter { it.section == OeaHnsStore.Section.GENERAL }
-        val homeShown = general.count { it.showInLauncher }
+        val clones = OeaHnsStore.sorted(host, OeaHnsStore.list(host).filterNot { it.secret })
+            .map { OeaHnsCloneInstall.reconcile(host, it) }
+        kit.banner(body, R.drawable.oic_layers, "Real App Clones",
+            "Every installed clone has its own Android package, signature, process and app data. " +
+                "Clones open directly as standalone apps. Pocket, Float and Split are managed separately.",
+            OeaKit.Tone.INFO)
+        val actions = LinearLayout(host).apply { orientation = LinearLayout.HORIZONTAL }
+        actions.addView(kit.primaryButton("+ Clone App", R.drawable.oic_add) { onAddClone() },
+            LinearLayout.LayoutParams(0, kit.dp(48), 1f).apply { marginEnd = kit.dp(8) })
+        actions.addView(kit.tonalButton("Import .APK") { launchApkDocumentPicker(host, onToast) },
+            LinearLayout.LayoutParams(0, kit.dp(48), 1f))
+        body.addView(actions, LinearLayout.LayoutParams(-1, -2).apply { topMargin = kit.dp(10) })
 
-        kit.banner(
-            body,
-            R.drawable.oic_layers,
-            "Isolated Apps Inside OEA",
-            "Each clone is a real installed app with its own package, process and Linux identity. " +
-                "It can stay private inside H&S, appear as a second dual-app on OEA Home, and open in " +
-                "OEA Floating Windows or OEA Split Screen.",
-            OeaKit.Tone.INFO
-        )
-
-        // Action row: Clone App + Import APK
-        val btnRow = LinearLayout(host).apply { orientation = LinearLayout.HORIZONTAL }
-        btnRow.addView(
-            kit.primaryButton("+ Clone App", R.drawable.oic_add) { onAddClone() },
-            LinearLayout.LayoutParams(0, kit.dp(48), 1f).apply { marginEnd = kit.dp(8) }
-        )
-        btnRow.addView(
-            kit.tonalButton("Import .APK") {
-                launchApkDocumentPicker(host, onToast)
-            },
-            LinearLayout.LayoutParams(0, kit.dp(48), 1f)
-        )
-        body.addView(btnRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = kit.dp(10) })
-
-        if (general.isEmpty()) {
-            kit.note(
-                body,
-                "No cloned apps yet. Tap \"+ Clone App\" to clone any installed phone app — WhatsApp " +
-                    "Companion, a second Google or Instagram account, Telegram, or an OEA tool — or " +
-                    "import a standalone .apk file. This shelf is unlimited: clone the same app " +
-                    "again for a second account and it gets its own name and its own data."
-            )
+        if (clones.isEmpty()) {
+            kit.note(body, "No real clones yet. Choose + Clone App and pick from every original launchable app " +
+                "on this phone—including WhatsApp. Selecting the same app again creates another independent package.")
             return
         }
-
-        kit.sectionTitle(
-            body,
-            "Clones (${general.size} · $homeShown on Home)"
-        )
-
-        // The shelf is drawn as lines, not one long list: line 1 holds every
-        // app's first clone, line 2 every app's second, and so on — the same
-        // app never appears twice on one line, which is what keeps four
-        // WhatsApp accounts four lines instead of one crowded row. Each line
-        // ends in its own "+", offering exactly the apps that would join it.
-        val lineOf = OeaHnsStore.shelfLinesOf(general)
-        val lines = ArrayList<MutableList<OeaHnsStore.CloneRecord>>()
-        general.sortedBy { it.createdAt }.forEach { clone ->
-            val line = lineOf[clone.id] ?: 0
-            while (lines.size <= line) lines.add(ArrayList())
-            lines[line].add(clone)
-        }
-        lines.forEachIndexed { index, records ->
-            val scroll = android.widget.HorizontalScrollView(host).apply {
-                isHorizontalScrollBarEnabled = false
-            }
-            val row = LinearLayout(host).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, kit.dp(4), 0, kit.dp(4))
-            }
-            records
-                .sortedBy { it.displayLabel.lowercase(Locale.US) }
-                .forEach { clone -> row.addView(cloneTile(host, kit, clone, onToast, onReload)) }
-            row.addView(shelfAddTile(host, kit) {
-                showAddClonePicker(
-                    host = host,
-                    kit = kit,
-                    worker = worker,
-                    secret = false,
-                    shelfLine = index,
-                    onDone = onReload,
-                    onToast = onToast
-                )
-            })
-            scroll.addView(row)
-            body.addView(scroll, LinearLayout.LayoutParams(-1, -2))
-        }
-    }
-
-    /** One tile in a shelf line: tap opens the clone, hold opens its options. */
-    private fun cloneTile(
-        host: Activity,
-        kit: OeaAppKit,
-        record: OeaHnsStore.CloneRecord,
-        onToast: (String) -> Unit,
-        onReload: () -> Unit
-    ): View {
-        // Ask the phone before showing the tile, same as the rows do elsewhere:
-        // a stale record must not look like an installed app.
-        val clone = OeaHnsCloneInstall.reconcile(host, record)
-        val palette = kit.palette
-        val cell = LinearLayout(host).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(kit.dp(6), kit.dp(6), kit.dp(6), kit.dp(6))
-            isClickable = true
-            isFocusable = true
-            background = kit.ripple(null, 12)
-            setOnClickListener { OeaHnsCloneLauncher.open(host, clone) }
-            setOnLongClickListener {
-                showCloneOptionsSheet(host, kit, clone, onToast, onReload)
-                true
-            }
-        }
-        cell.addView(
-            ImageView(host).apply {
-                val icons = OeaIconController.shared(host.applicationContext)
-                val d = icons.peek(clone.sourcePackage, clone.sourceClass.ifBlank { null })
-                if (d != null) setImageDrawable(d) else {
-                    setImageDrawable(icons.placeholder())
-                    icons.request(clone.sourcePackage, clone.sourceClass.ifBlank { null }) { ready ->
-                        post { setImageDrawable(ready) }
-                    }
-                }
-                scaleType = ImageView.ScaleType.FIT_CENTER
-            },
-            LinearLayout.LayoutParams(kit.dp(46), kit.dp(46))
-        )
-        cell.addView(
-            kit.text(clone.displayLabel, 11f, palette.text).apply {
-                maxLines = 1
-                gravity = Gravity.CENTER
-                ellipsize = TextUtils.TruncateAt.END
-            },
-            LinearLayout.LayoutParams(kit.dp(74), -2)
-        )
-        return cell
-    }
-
-    /** The trailing "+" of a shelf line: adds an app to exactly this line. */
-    private fun shelfAddTile(host: Activity, kit: OeaAppKit, onPick: () -> Unit): View {
-        val palette = kit.palette
-        val cell = LinearLayout(host).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(kit.dp(6), kit.dp(6), kit.dp(6), kit.dp(6))
-            isClickable = true
-            isFocusable = true
-            background = kit.ripple(null, 12)
-            setOnClickListener { onPick() }
-        }
-        cell.addView(
-            ImageView(host).apply {
-                setImageResource(R.drawable.oic_add)
-                setColorFilter(palette.textSecondary)
-                scaleType = ImageView.ScaleType.CENTER_INSIDE
-            },
-            LinearLayout.LayoutParams(kit.dp(46), kit.dp(46))
-        )
-        cell.addView(
-            kit.text("Add", 11f, palette.textSecondary).apply {
-                maxLines = 1
-                gravity = Gravity.CENTER
-            },
-            LinearLayout.LayoutParams(kit.dp(74), -2)
-        )
-        return cell
-    }
-
-    /**
-     * TAB 1B: POCKET — the apps floating and split screen reach for.
-     *
-     * Pocket lives only inside H&S (records are never `visibleOnLauncher`, and
-     * `OeaAppModel.query()` keeps clone packages off Home), so a floating
-     * window or a split pane is its front door. One entry per app, whatever
-     * created it; sign-in and full-screen management happen here.
-     */
-    private fun renderPocketTab(
-        host: Activity,
-        kit: OeaAppKit,
-        body: LinearLayout,
-        worker: java.util.concurrent.ExecutorService,
-        onToast: (String) -> Unit,
-        onReload: () -> Unit
-    ) {
-        val pocket = OeaHnsStore.list(host)
-            .filterNot { it.secret }
-            .filter { it.virtual && it.section == OeaHnsStore.Section.POCKET }
-
-        kit.banner(
-            body,
-            R.drawable.oic_grid_view,
-            "Pocket · apps you float and split",
-            "One entry per app that multitasking reached for. Pocket stays inside H&S — never on " +
-                "OEA Home, search or the drawer — and a floating window or split screen is how it " +
-                "opens. Interact with an entry here to sign in or manage it.",
-            OeaKit.Tone.INFO
-        )
-
-        // Add a Pocket app directly: pick any app on the phone and it runs
-        // inside OEA — nothing installed, nothing re-signed. The picker keeps
-        // the one-entry-per-app rule by offering only platforms without one.
-        body.addView(
-            kit.tonalButton("+ Add Pocket App") {
-                showAddClonePicker(
-                    host = host,
-                    kit = kit,
-                    worker = worker,
-                    secret = false,
-                    virtual = true,
-                    onDone = onReload,
-                    onToast = onToast
-                )
-            },
-            LinearLayout.LayoutParams(-1, kit.dp(44)).apply { bottomMargin = kit.dp(8) }
-        )
-
-        if (pocket.isEmpty()) {
-            kit.note(
-                body,
-                "Nothing in Pocket yet. Tap + to add any app on this phone — it runs inside " +
-                    "OEA with nothing installed — or float or split an app and its Pocket " +
-                    "entry appears here automatically."
-            )
-            return
-        }
-
-        kit.sectionTitle(body, "Pocket (${pocket.size})")
-        // Most recently used first, so the app being reached for is never the
-        // one at the bottom of the list.
-        val ordered = pocket.sortedByDescending { it.lastOpenedAt }
-        val listed = if (pocketExpanded) ordered else ordered.take(POCKET_PREVIEW)
+        kit.sectionTitle(body, "Installed & pending clones (${clones.size} · ${clones.count { it.homePinned }} on Home)")
         val group = kit.group(body)
-        listed.forEach { clone -> group.addView(cloneRow(host, kit, clone, onToast, onReload)) }
-        if (ordered.size > POCKET_PREVIEW) {
-            group.addView(
-                kit.quietButton(
-                    if (pocketExpanded) "Show less" else "Show all ${ordered.size}",
-                    0
-                ) {
-                    pocketExpanded = !pocketExpanded
-                    onReload()
-                }
-            )
-        }
+        clones.forEach { clone -> group.addView(realCloneRow(host, kit, clone, onToast, onReload)) }
     }
 
-    /** One clone row: open it, float it, or change what it is. */
-    private fun cloneRow(
-        host: Activity,
-        kit: OeaAppKit,
-        record: OeaHnsStore.CloneRecord,
-        onToast: (String) -> Unit,
-        onReload: () -> Unit
+    private fun realCloneRow(
+        host: Activity, kit: OeaAppKit, clone: OeaHnsStore.CloneRecord,
+        onToast: (String) -> Unit, onReload: () -> Unit
     ): View {
-        // Ask the phone before describing the clone. The record alone used to say
-        // "Not installed yet" for an app Android did have installed, which sent the
-        // user to install something that was already there — and made the install
-        // refusal that followed look like Android contradicting itself.
-        val clone = OeaHnsCloneInstall.reconcile(host, record)
-        val modeBadge = when {
-            clone.secret -> "Hidden in the Secret Vault"
-            clone.showInLauncher -> "Visible on OEA Home"
-            else -> "Hidden inside H&S"
+        val location = when {
+            clone.secret -> "Secret Vault"
+            clone.homePinned && OeaHnsStore.visibleInDrawer(host, clone) -> "Home + OEA drawer"
+            clone.homePinned -> "OEA Home"
+            OeaHnsStore.visibleInDrawer(host, clone) -> "OEA drawer"
+            else -> "H&S only"
         }
-        val engineLabel = when {
-            // OEA's own apps are drawable the moment OEA is; there is nothing to
-            // install, and saying otherwise sent people to install what was there.
-            clone.ownApp -> "OEA app"
-            clone.virtual -> "Pocket app — runs inside OEA"
-            clone.installed -> "Real installed app"
-            else -> "Not installed yet"
-        }
-        return buildCloneRow(
-            host = host,
-            kit = kit,
-            clone = clone,
-            subtitle = "$modeBadge · $engineLabel",
-            onPrimaryTap = { OeaHnsCloneLauncher.open(host, clone) },
-            onFloatTap = {
-                val target = OeaHnsStore.floatTarget(host, clone)
-                val out = OeaFloatingWindows.launchRecord(host, clone)
-                if (!out.success && !OeaHnsFloatManager.canDrawFloating(host)) {
-                    kit.confirm(
-                        "Allow Display over other apps",
-                        "Grant OEA permission once so ${target.displayLabel}'s Pocket can float over any app on your phone.",
-                        "Grant"
-                    ) { OeaHnsFloatManager.openOverlayPermissionSetup(host) }
-                } else if (!out.success) {
-                    kit.confirm("Could not float ${target.displayLabel}", out.message, "OK") { }
-                } else {
-                    onToast(out.message)
-                }
-            },
-            onMoreTap = {
-                showCloneOptionsSheet(host, kit, clone, onToast, onReload)
-            }
-        )
-    }
-
-    // =========================================================================
-    // TAB 2: OEA MULTITASK HUB (FLOATING + SPLIT)
-    // =========================================================================
-
-    private fun renderMultitaskTab(
-        host: Activity,
-        kit: OeaAppKit,
-        body: LinearLayout,
-        onToast: (String) -> Unit,
-        onReload: () -> Unit
-    ) {
-        val overlayOk = OeaHnsFloatManager.overlayGranted(host)
-        val floatServiceOn = OeaHnsFloatManager.floatServiceBound()
-        val canFloat = OeaHnsFloatManager.canDrawFloating(host)
-        val activeFloats = OeaHnsFloatManager.activeSessions()
-        val records = OeaHnsStore.list(host).filterNot { it.secret }
-        // All real clones of WhatsApp are the same Float/Split destination:
-        // WhatsApp's one Pocket. Offer that destination once, not N times.
-        val splitChoices = records.distinctBy {
-            if (it.ownApp) "own:${it.sourceClass}" else "platform:${it.sourcePackage}"
-        }
-
-        kit.banner(
-            body,
-            if (canFloat) R.drawable.oic_check_circle_fill else R.drawable.oic_warning_fill,
-            if (canFloat) "Pocket Multitasking Ready" else "One-Time Pocket Window Setup",
-            if (canFloat) {
-                "Floating Windows (${activeFloats.size}/${OeaHnsFloatManager.MAX_WINDOWS} active) and Split Screen render phone apps directly inside OEA. " +
-                    "No Android freeform, OEM split-screen or screen projection is used. Floating an original or any clone always opens its one Pocket account."
-            } else {
-                "Allow Display over other apps, or turn on OEA Floating Window in Accessibility, so Pocket windows can stay above your other apps. Split Screen inside OEA needs neither switch."
-            },
-            if (canFloat) OeaKit.Tone.SUCCESS else OeaKit.Tone.WARNING
-        )
-
-        if (!canFloat) {
-            val setupGroup = kit.group(body)
-            if (!overlayOk) {
-                kit.row(
-                    setupGroup,
-                    R.drawable.oic_layers,
-                    "Allow Display over other apps",
-                    "Android's one-time switch for draggable Pocket windows above other apps"
-                ) { OeaHnsFloatManager.openOverlayPermissionSetup(host) }
-            }
-            if (!floatServiceOn) {
-                kit.row(
-                    setupGroup,
-                    R.drawable.oic_accessibility_new,
-                    "Or turn on OEA Floating Window",
-                    "The Accessibility switch can host the same Pocket overlay instead"
-                ) { OeaFloatingWindows.openSetup(host) }
-            }
-        }
-
-        if (activeFloats.isNotEmpty()) {
-            kit.sectionTitle(body, "Active Pocket Windows (${activeFloats.size})")
-            val activeGroup = kit.group(body)
-            activeFloats.forEach { session ->
-                val engine = if (session.clone.virtual) "Pocket" else "OEA app"
-                kit.row(
-                    activeGroup,
-                    R.drawable.oic_select_window,
-                    session.clone.displayLabel,
-                    "$engine · " + if (session.minimised) "Circular bubble on screen" else "Floating on screen"
-                ) {
-                    val actions = buildList {
-                        add(if (session.minimised) "Restore window" else "Shrink to circular bubble")
-                        add("Close window")
-                    }
-                    kit.choose(session.clone.displayLabel, null, actions, -1) { which ->
-                        if (which == 0) {
-                            if (session.minimised) OeaHnsFloatManager.restoreSession(session)
-                            else OeaHnsFloatManager.minimiseSession(session)
-                        } else {
-                            OeaHnsFloatManager.closeSession(host, session)
-                        }
-                        onReload()
-                    }
-                }
-            }
-            body.addView(
-                kit.tonalButton("Close all floating windows") {
-                    OeaHnsFloatManager.closeAll(host)
-                    onReload()
-                },
-                LinearLayout.LayoutParams(-1, kit.dp(44)).apply { topMargin = kit.dp(8) }
-            )
-        }
-
-        kit.sectionTitle(body, "Launch OEA Split Screen")
-        kit.note(
-            body,
-            "Both panes run inside OEA with a draggable divider. Choosing a real clone opens its platform's Pocket account; one platform cannot occupy both panes."
-        )
-        body.addView(
-            kit.primaryButton("Start Two-App Pocket Split", R.drawable.oic_splitscreen) {
-                if (splitChoices.isEmpty()) {
-                    onToast("Add an app in Pocket or Clones first, or long-press any app on Home → Split Screen.")
-                    return@primaryButton
-                }
-                fun choiceLabel(record: OeaHnsStore.CloneRecord): String = when {
-                    record.ownApp -> "${record.displayLabel} · OEA app"
-                    record.virtual -> "${record.displayLabel} · Pocket"
-                    else -> "${record.label} · Pocket (from clone)"
-                }
-                kit.choose(
-                    "Top / First App",
-                    "Phone apps open their single Pocket instance",
-                    splitChoices.map(::choiceLabel),
-                    0
-                ) { firstIdx ->
-                    val first = splitChoices[firstIdx]
-                    val secondChoices = splitChoices.filter { candidate ->
-                        if (first.sourcePackage == host.packageName) {
-                            candidate.sourceClass != first.sourceClass || candidate.sourcePackage != first.sourcePackage
-                        } else {
-                            candidate.sourcePackage != first.sourcePackage
-                        }
-                    }
-                    if (secondChoices.isEmpty()) {
-                        onToast("Add a second app so it can share the screen with ${first.displayLabel}.")
-                        return@choose
-                    }
-                    kit.choose(
-                        "Bottom / Second App",
-                        "Choose the app alongside ${first.displayLabel}",
-                        secondChoices.map(::choiceLabel),
-                        0
-                    ) { secondIdx ->
-                        val result = OeaSplitLauncher.launchRecords(
-                            host, first, secondChoices[secondIdx]
-                        )
-                        onToast(result.message)
-                    }
-                }
-            },
-            LinearLayout.LayoutParams(-1, kit.dp(48))
-        )
-
-        if (splitChoices.isNotEmpty()) {
-            kit.sectionTitle(body, "Quick Float")
-            val floatGroup = kit.group(body)
-            splitChoices.forEach { clone ->
-                kit.row(
-                    floatGroup,
-                    R.drawable.oic_open_in_new,
-                    if (clone.ownApp) clone.displayLabel else clone.label,
-                    when {
-                        clone.ownApp -> "Float this OEA app"
-                        clone.virtual -> "Open this app's Pocket window"
-                        else -> "Open this platform's single Pocket window"
-                    }
-                ) {
-                    val res = OeaFloatingWindows.launchRecord(host, clone)
-                    if (!res.success && !OeaHnsFloatManager.canDrawFloating(host)) {
-                        OeaHnsFloatManager.openOverlayPermissionSetup(host)
-                    } else if (!res.success) {
-                        kit.confirm("Could not float ${clone.displayLabel}", res.message, "OK") { }
-                    }
-                    onToast(res.message)
-                    onReload()
-                }
-            }
-        }
-    }
-
-    // =========================================================================
-    // TAB 3: SECRET VAULT (PIN LOCKED: PHOTOS, VIDEOS, DOCS, AUDIO, SECRET CLONES)
-    // =========================================================================
-
-    private fun renderSecretTab(
-        host: Activity,
-        kit: OeaAppKit,
-        body: LinearLayout,
-        worker: java.util.concurrent.ExecutorService,
-        unlockedPin: String?,
-        vaultFilter: String,
-        onChangeFilter: (String) -> Unit,
-        onUnlocked: (String) -> Unit,
-        onLockNow: () -> Unit,
-        onTempMediaCreated: (File?, MediaPlayer?) -> Unit,
-        onAddSecretClone: () -> Unit,
-        onToast: (String) -> Unit,
-        onReload: () -> Unit
-    ) {
-        if (unlockedPin == null) {
-            renderPinPromptCard(
-                host = host,
-                kit = kit,
-                body = body,
-                heading = "Secret Vault",
-                caption = "Photos, videos, audio, documents, and secret cloned apps here are AES-256-GCM encrypted behind your PIN and invisible to Gallery and Files.",
-                onSuccess = onUnlocked,
-                onSetupDone = onUnlocked
-            )
-            return
-        }
-
-        val allFiles = OeaVault.items(host)
-        val secretClones = OeaHnsStore.list(host).filter { it.secret }
-
-        // Header bar with Lock Now button + Import buttons
-        val topActions = LinearLayout(host).apply { orientation = LinearLayout.HORIZONTAL }
-        topActions.addView(
-            kit.primaryButton("+ Hide Files / Media", R.drawable.oic_folder) {
-                launchVaultPicker(host, onToast)
-            },
-            LinearLayout.LayoutParams(0, kit.dp(46), 1f).apply { marginEnd = kit.dp(8) }
-        )
-        topActions.addView(
-            kit.tonalButton("Lock Now") { onLockNow() },
-            LinearLayout.LayoutParams(-2, kit.dp(46))
-        )
-        body.addView(topActions, LinearLayout.LayoutParams(-1, -2).apply { topMargin = kit.dp(4) })
-
-        // Filter chips: All | Photos | Videos | Docs & Audio | Secret Apps
-        val chipRow = LinearLayout(host).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, kit.dp(10), 0, kit.dp(6))
-        }
-        val filters = listOf(
-            "all" to "All (${allFiles.size + secretClones.size})",
-            "photos" to "Photos (${allFiles.count { it.image }})",
-            "videos" to "Videos (${allFiles.count { it.video }})",
-            "docs" to "Docs (${allFiles.count { !it.image && !it.video }})",
-            "clones" to "Apps (${secretClones.size})"
-        )
-        val chipScroll = android.widget.HorizontalScrollView(host).apply {
-            isHorizontalScrollBarEnabled = false
-        }
-        filters.forEachIndexed { i, (key, label) ->
-            chipRow.addView(
-                kit.chip(label, vaultFilter == key) { onChangeFilter(key) },
-                LinearLayout.LayoutParams(-2, kit.dp(36)).apply { if (i > 0) marginStart = kit.dp(6) }
-            )
-        }
-        chipScroll.addView(chipRow)
-        body.addView(chipScroll, LinearLayout.LayoutParams(-1, -2))
-
-        // Secret Clones section (shown on "all" or "clones")
-        if (vaultFilter == "all" || vaultFilter == "clones") {
-            kit.sectionTitle(body, "Secret Cloned Apps (${secretClones.size})")
-            if (secretClones.isEmpty()) {
-                kit.note(body, "No secret apps yet. Secret clones never appear on Home or in the main Clones tab.")
-            } else {
-                val scGroup = kit.group(body)
-                secretClones.forEach { clone ->
-                    scGroup.addView(
-                        buildCloneRow(
-                            host = host,
-                            kit = kit,
-                            clone = clone,
-                            subtitle = "Secret Clone · Hidden behind PIN",
-                            onPrimaryTap = { OeaHnsCloneLauncher.open(host, clone) },
-                            onFloatTap = {
-                                val out = OeaHnsFloatManager.openFloating(host, clone)
-                                if (out.needsOverlayPermission) OeaHnsFloatManager.openOverlayPermissionSetup(host)
-                                else if (!out.success) kit.confirm(
-                                    "Could not float ${clone.displayLabel}",
-                                    floatFailure(host, clone, out.message), "OK"
-                                ) { }
-                                else onToast(out.message)
-                            },
-                            onMoreTap = { showCloneOptionsSheet(host, kit, clone, onToast, onReload) }
-                        )
-                    )
-                }
-            }
-            body.addView(
-                kit.tonalButton("+ Add Secret Clone App") { onAddSecretClone() },
-                LinearLayout.LayoutParams(-1, kit.dp(44)).apply { topMargin = kit.dp(8) }
-            )
-        }
-
-        // Encrypted Vault Files section
-        if (vaultFilter != "clones") {
-            val filteredFiles = when (vaultFilter) {
-                "photos" -> allFiles.filter { it.image }
-                "videos" -> allFiles.filter { it.video }
-                "docs" -> allFiles.filter { !it.image && !it.video }
-                else -> allFiles
-            }
-            kit.sectionTitle(
-                body,
-                "Encrypted Vault Files (${filteredFiles.size} · ${formatSize(OeaVault.totalBytes(host))})"
-            )
-            if (filteredFiles.isEmpty()) {
-                kit.note(
-                    body,
-                    "No encrypted files in this category. Tap \"+ Hide Files / Media\" above to encrypt and move photos, videos, audio, PDFs, or documents out of your phone's Gallery and Files."
-                )
-            } else {
-                val fileGroup = kit.group(body)
-                filteredFiles.forEach { item ->
-                    val iconRes = when {
-                        item.image -> R.drawable.oic_photo_library
-                        item.video -> R.drawable.oic_play_arrow
-                        item.audio -> R.drawable.oic_music_note
-                        else -> R.drawable.oic_folder
-                    }
-                    val typeTag = when {
-                        item.image -> "Photo"
-                        item.video -> "Video"
-                        item.audio -> "Audio"
-                        else -> "Document"
-                    }
-                    kit.row(
-                        fileGroup,
-                        iconRes,
-                        item.name,
-                        "$typeTag · ${formatSize(item.originalBytes)} · ${formatDate(item.addedAt)}"
-                    ) {
-                        showVaultItemSheet(
-                            host = host,
-                            kit = kit,
-                            body = body,
-                            worker = worker,
-                            item = item,
-                            pin = unlockedPin,
-                            onTempMediaCreated = onTempMediaCreated,
-                            onToast = onToast,
-                            onReload = onReload
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    // =========================================================================
-    // CLONE PICKER, APK IMPORT & OPTIONS
-    // =========================================================================
-
-    private fun buildCloneRow(
-        host: Activity,
-        kit: OeaAppKit,
-        clone: OeaHnsStore.CloneRecord,
-        subtitle: String,
-        onPrimaryTap: () -> Unit,
-        onFloatTap: () -> Unit,
-        onMoreTap: () -> Unit
-    ): View {
-        val palette = kit.palette
+        val state = if (clone.installed) "Installed · $location" else "Installation required · tap to continue"
         val row = LinearLayout(host).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(kit.dp(14), kit.dp(12), kit.dp(10), kit.dp(12))
+            setPadding(kit.dp(12), kit.dp(10), kit.dp(8), kit.dp(10))
+            background = kit.ripple(null, 12)
             isClickable = true
-            isFocusable = true
-            background = kit.ripple(null, 14)
-            setOnClickListener { onPrimaryTap() }
+            setOnClickListener { OeaHnsCloneLauncher.open(host, clone) }
         }
-        val icon = ImageView(host).apply {
-            val icons = OeaIconController.shared(host.applicationContext)
-            val d = icons.peek(clone.sourcePackage, clone.sourceClass.ifBlank { null })
-            if (d != null) setImageDrawable(d) else {
-                setImageDrawable(icons.placeholder())
-                icons.request(clone.sourcePackage, clone.sourceClass.ifBlank { null }) { ready ->
-                    post { setImageDrawable(ready) }
-                }
-            }
-            scaleType = ImageView.ScaleType.FIT_CENTER
-        }
-        row.addView(icon, LinearLayout.LayoutParams(kit.dp(40), kit.dp(40)).apply { marginEnd = kit.dp(12) })
-
-        val col = LinearLayout(host).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(kit.text(clone.displayLabel, 14.5f, palette.text, OeaType.medium).apply {
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-            })
-            addView(kit.text(subtitle, 12f, palette.textSecondary).apply {
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-                setPadding(0, kit.dp(2), 0, 0)
-            })
-        }
-        row.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
-
-        row.addView(
-            kit.circleIconButton(R.drawable.oic_select_window, "Open ${clone.displayLabel} floating", palette.cardHigh, palette.text) {
-                onFloatTap()
-            },
-            LinearLayout.LayoutParams(kit.dp(36), kit.dp(36)).apply { marginEnd = kit.dp(6) }
-        )
-        row.addView(
-            kit.circleIconButton(R.drawable.oic_more_vert, "Options for ${clone.displayLabel}", palette.cardHigh, palette.text) {
-                onMoreTap()
-            },
-            LinearLayout.LayoutParams(kit.dp(36), kit.dp(36))
-        )
+        row.addView(appIcon(host, kit, clone.sourcePackage, clone.sourceClass, 42),
+            LinearLayout.LayoutParams(kit.dp(42), kit.dp(42)).apply { marginEnd = kit.dp(11) })
+        val labels = LinearLayout(host).apply { orientation = LinearLayout.VERTICAL }
+        labels.addView(kit.text(clone.displayLabel, 14.5f, kit.palette.text, OeaType.medium).apply {
+            maxLines = 1; ellipsize = TextUtils.TruncateAt.END
+        })
+        labels.addView(kit.text(state, 11.5f, kit.palette.textSecondary).apply {
+            maxLines = 1; ellipsize = TextUtils.TruncateAt.END
+        })
+        labels.addView(kit.text(clone.installedPackage.ifBlank { "Package assigned during build" }, 10.5f, kit.palette.textSecondary).apply {
+            maxLines = 1; ellipsize = TextUtils.TruncateAt.END
+        })
+        row.addView(labels, LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(kit.circleIconButton(
+            if (clone.installed) R.drawable.oic_open_in_new else R.drawable.oic_file_download,
+            if (clone.installed) "Open ${clone.displayLabel}" else "Install ${clone.displayLabel}",
+            kit.palette.cardHigh, kit.palette.text
+        ) { OeaHnsCloneLauncher.open(host, clone) }, LinearLayout.LayoutParams(kit.dp(36), kit.dp(36)).apply { marginEnd = kit.dp(5) })
+        row.addView(kit.circleIconButton(R.drawable.oic_more_vert, "Clone settings", kit.palette.cardHigh, kit.palette.text) {
+            showCloneOptionsSheet(host, kit, clone, onToast, onReload)
+        }, LinearLayout.LayoutParams(kit.dp(36), kit.dp(36)))
         return row
     }
 
     private fun showCloneOptionsSheet(
-        host: Activity,
-        kit: OeaAppKit,
-        clone: OeaHnsStore.CloneRecord,
-        onToast: (String) -> Unit,
-        onReload: () -> Unit
+        host: Activity, kit: OeaAppKit, original: OeaHnsStore.CloneRecord,
+        onToast: (String) -> Unit, onReload: () -> Unit
     ) {
-        kit.sheet(clone.displayLabel, (if (clone.virtual) "Pocket · " else "Clone · ") + clone.sourcePackage) { panel, dialog ->
-            val g = kit.group(panel)
-            kit.row(
-                g,
-                R.drawable.oic_open_in_full,
-                when {
-                    clone.ownApp -> "Open the app"
-                    clone.virtual -> "Open the pocket app"
-                    clone.installed -> "Open the clone"
-                    else -> "Open inside H&S"
-                },
-                when {
-                    clone.ownApp -> "OEA's own app — opens directly"
-                    clone.virtual -> "Runs inside OEA — nothing to install"
-                    clone.installed -> "Launches the installed app in its own task"
-                    else -> "Not installed yet — shows the install button"
+        val clone = OeaHnsCloneInstall.reconcile(host, original)
+        kit.sheet(clone.displayLabel, "Real clone · " + clone.installedPackage.ifBlank { "not installed yet" }) { panel, dialog ->
+            val group = kit.group(panel)
+            kit.row(group, if (clone.installed) R.drawable.oic_open_in_new else R.drawable.oic_check_circle_fill,
+                if (clone.installed) "Open installed clone" else "Finish installing this clone",
+                if (clone.installed) "Launches ${clone.installedPackage} directly in its own task"
+                else "Patch, sign and install its independent Android package") {
+                dialog.dismiss(); OeaHnsCloneLauncher.open(host, clone)
+            }
+            OeaHnsCloneLauncher.companionHint(clone.sourcePackage)?.let { kit.note(panel, it) }
+            OeaHnsCloneLauncher.signInNote(clone.sourcePackage)?.let { kit.note(panel, it) }
+
+            if (clone.installed && !clone.secret) {
+                kit.row(group, R.drawable.oic_home,
+                    if (clone.homePinned) "Remove from OEA Home" else "Add to OEA Home",
+                    if (clone.homePinned) "Removes the actual Home tile; keeps the clone installed"
+                    else "Places a working shortcut in the first free OEA Home cell") {
+                    val next = !clone.homePinned
+                    val changed = OeaRuntime.engine(host).setCloneHomePinned(clone.id, next)
+                    onToast(if (changed) {
+                        if (next) "Added ${clone.displayLabel} to OEA Home." else "Removed ${clone.displayLabel} from OEA Home."
+                    } else "OEA Home is full. Free a space and try again.")
+                    dialog.dismiss(); onReload()
                 }
-            ) {
-                dialog.dismiss()
-                OeaHnsCloneLauncher.open(host, clone)
-            }
-            if (!clone.virtual) {
-                OeaHnsCloneLauncher.companionHint(clone.sourcePackage)?.let { hint -> kit.note(panel, hint) }
-                OeaHnsCloneLauncher.signInNote(clone.sourcePackage)?.let { note -> kit.note(panel, note) }
-            } else {
-                kit.note(
-                    panel,
-                    "This is ${clone.label}'s only Pocket instance. Its sign-in and app data stay here and are separate from the original app and real clones."
-                )
-            }
-            kit.row(
-                g,
-                R.drawable.oic_select_window,
-                if (clone.virtual) "Float this Pocket app" else "Float in its Pocket window",
-                "Draggable, resizable, and collapsible to the circular bubble"
-            ) {
-                dialog.dismiss()
-                val res = OeaFloatingWindows.launchRecord(host, clone)
-                if (!res.success && !OeaHnsFloatManager.canDrawFloating(host)) {
-                    OeaHnsFloatManager.openOverlayPermissionSetup(host)
-                } else if (!res.success) {
-                    kit.confirm("Could not float ${clone.displayLabel}", res.message, "OK") { }
-                } else onToast(res.message)
-            }
-            if (!clone.secret && !clone.virtual) {
-                // Where the clone lives is the user's call, and both answers are
-                // legitimate: a Home icon behaves like any other app, while
-                // H&S-only keeps it out of the drawer entirely.
-                kit.row(
-                    g,
-                    R.drawable.oic_home,
-                    "Where this clone appears",
-                    if (clone.showInLauncher) "On OEA Home, like any other app"
-                    else "Only inside H&S"
-                ) {
-                    dialog.dismiss()
-                    kit.choose(
-                        "Where should ${clone.displayLabel} appear?",
-                        "Both are fine. A Home icon behaves like any other app; H&S-only keeps it out of the drawer.",
-                        options = listOf("On OEA Home", "Only inside H&S"),
-                        selected = if (clone.showInLauncher) 0 else 1,
-                        descriptions = listOf(
-                            "An icon in the OEA drawer and on Home, like a second installation of the app.",
-                            "Reachable only from H&S. Nothing about it shows on Home."
-                        )
-                    ) { choice ->
-                        val onHome = choice == 0
-                        OeaHnsStore.update(host, clone.copy(showInLauncher = onHome))
-                        // The record is only OEA's memory; the installed clone's
-                        // component state is what the launcher reads.
-                        OeaHnsCloneInstall.applyLauncherVisibility(
-                            host, clone.copy(showInLauncher = onHome)
-                        )
-                        onToast(
-                            if (onHome) "${clone.displayLabel} now has an icon on OEA Home."
-                            else "${clone.displayLabel} is only reachable from H&S."
-                        )
-                        onReload()
-                    }
-                }
-            }
-            kit.switchRow(
-                g,
-                R.drawable.oic_lock,
-                "Keep in PIN-Locked Secret Vault",
-                "Hides this clone from both Home and the Clones tab unless unlocked",
-                clone.secret
-            ) { checked ->
-                if (checked && !OeaAppLockStore.hasPin(host)) {
-                    dialog.dismiss()
-                    promptCreateNewPin(host, kit) {
-                        OeaHnsStore.update(host, clone.copy(secret = true, showInLauncher = false))
-                        onReload()
-                    }
-                } else {
-                    OeaHnsStore.update(host, clone.copy(secret = checked))
-                    dialog.dismiss()
+                kit.switchRow(group, R.drawable.oic_apps, "Show in OEA app drawer",
+                    if (OeaHnsStore.showClonesInDrawer(host)) "Per-clone choice within the shared Clone drawer setting"
+                    else "The shared ‘Show clones in drawer’ switch is currently off",
+                    clone.showInLauncher) { checked ->
+                    OeaHnsStore.update(host, clone.copy(showInLauncher = checked))
                     onReload()
                 }
             }
-            kit.row(g, R.drawable.oic_edit, if (clone.virtual) "Rename Pocket app" else "Rename clone", "Give this account or workspace a custom label") {
+            kit.row(group, R.drawable.oic_edit, "Rename clone", "Custom names are kept when shared numbering changes") {
                 dialog.dismiss()
-                kit.prompt(if (clone.virtual) "Rename Pocket App" else "Rename Clone", if (clone.virtual) "Shown only inside H&S Pocket" else "Shown in H&S and on OEA Home", "Custom name", initial = clone.customLabel.ifBlank { clone.label }) { typed ->
-                    OeaHnsStore.update(host, clone.copy(customLabel = typed.trim()))
-                    onReload()
-                    null
+                kit.prompt("Rename Clone", "Shown in H&S, OEA Home and the drawer", "Clone name",
+                    initial = clone.displayLabel) { typed ->
+                    val clean = typed.trim()
+                    if (clean.isEmpty()) return@prompt "Enter a name."
+                    OeaHnsStore.update(host, clone.copy(customLabel = clean, automaticLabel = false))
+                    onReload(); null
                 }
             }
-            if (!clone.installed && !clone.virtual) {
-                kit.row(
-                    g,
-                    R.drawable.oic_check_circle_fill,
-                    "Install ${clone.displayLabel}",
-                    "Patch, sign and install the real clone so OEA can float and split it"
-                ) {
-                    dialog.dismiss()
-                    OeaHnsCloneInstall.request(host, clone)
+            kit.row(group, R.drawable.oic_add, "Create another clone of ${clone.label}",
+                "A different record ID and Android package—never an overwrite of this clone") {
+                dialog.dismiss()
+                val extra = OeaHnsStore.createClone(host, clone.sourcePackage, clone.sourceClass, clone.label,
+                    secret = clone.secret, importedApkPath = clone.importedApkPath)
+                onReload(); OeaHnsCloneInstall.request(host, extra)
+            }
+            if (clone.installed) {
+                kit.row(group, R.drawable.oic_refresh, "Update / repair from ${clone.label}",
+                    "Rebuilds all current source splits into this same package; app data survives when the signing key matches") {
+                    dialog.dismiss(); OeaHnsCloneInstall.request(host, clone, forceRebuild = true)
                 }
             }
-            kit.row(
-                g,
-                R.drawable.oic_add,
-                if (clone.virtual) "Create a real clone in Clones" else "Create another clone of ${clone.label}",
-                if (clone.virtual) "A separate patched/installed app — your one Pocket is unchanged"
-                else "Run a 2nd or 3rd separate account"
-            ) {
+            kit.row(group, R.drawable.oic_lock,
+                if (clone.secret) "Move out of Secret Vault" else "Move into Secret Vault",
+                if (clone.secret) "Restores normal Clone management and launcher category"
+                else "Hides behind the H&S PIN and rebuilds with an OEA-only launch category") {
                 dialog.dismiss()
-                val extra = OeaHnsStore.createClone(
-                    context = host,
-                    packageName = clone.sourcePackage,
-                    className = clone.sourceClass,
-                    label = clone.label,
-                    secret = clone.secret,
-                    importedApkPath = clone.importedApkPath
-                )
-                onToast("Created ${extra.displayLabel}")
+                val movingIn = !clone.secret
+                if (movingIn && !OeaAppLockStore.hasPin(host)) {
+                    promptCreateNewPin(host, kit) { moveCloneSecret(host, clone, true, onToast, onReload) }
+                } else moveCloneSecret(host, clone, movingIn, onToast, onReload)
+            }
+            kit.row(group, R.drawable.oic_delete, "Delete clone & uninstall its package",
+                "Removes only ${clone.installedPackage.ifBlank { "this pending clone" }}; the original app and other clones stay") {
+                dialog.dismiss()
+                kit.confirm("Delete ${clone.displayLabel}?", "This uninstalls this clone's Android package and its app data. " +
+                    "Your original app, Pocket accounts and other clones are not changed.", "Delete clone", destructive = true) {
+                    OeaHnsStore.delete(host, clone.id); onReload()
+                }
+            }
+        }
+    }
+
+    private fun moveCloneSecret(
+        host: Activity, clone: OeaHnsStore.CloneRecord, secret: Boolean,
+        onToast: (String) -> Unit, onReload: () -> Unit
+    ) {
+        if (secret && clone.homePinned) OeaRuntime.engine(host).setCloneHomePinned(clone.id, false)
+        val updated = clone.copy(secret = secret, homePinned = false,
+            showInLauncher = if (secret) false else OeaHnsStore.showClonesInDrawer(host))
+        OeaHnsStore.update(host, updated)
+        onReload()
+        if (updated.installed) {
+            onToast(if (secret) "Rebuilding with a Secret-only launcher category…" else "Restoring the normal launcher category…")
+            OeaHnsCloneInstall.request(host, updated, forceRebuild = true)
+        }
+    }
+
+    // ==================================================================== Pocket
+
+    private fun renderPocketTab(
+        host: Activity, kit: OeaAppKit, body: LinearLayout, worker: java.util.concurrent.ExecutorService,
+        onToast: (String) -> Unit, onReload: () -> Unit
+    ) {
+        val all = PocketStore.list(host).sortedByDescending { it.lastOpenedAt }
+        kit.banner(body, R.drawable.oic_grid_view, "Pocket · Virtual Apps Inside OEA",
+            "Pocket runs original signed APKs inside OEA with isolated account data. Nothing here is a patched " +
+                "clone or an Android-installed copy. One Pocket per original app.",
+            OeaKit.Tone.INFO)
+        body.addView(kit.primaryButton("+ Add Original App to Pocket", R.drawable.oic_add) {
+            OeaOriginalAppPicker.show(host, kit, worker, OeaAppPickPurpose.POCKET) { app ->
+                val existing = PocketStore.forPackage(host, app.packageName)
+                val record = existing ?: PocketStore.ensure(host, app.packageName, app.className, app.label)
+                onToast(if (existing != null) "${app.label} is already in Pocket." else "${app.label} added to Pocket.")
                 onReload()
+                OeaHnsHostActivity.open(host, OeaMultitaskTarget.fromPocket(record).id)
             }
-            kit.row(g, R.drawable.oic_refresh, if (clone.virtual) "Reset Pocket data & sign out" else "Wipe this clone's data", "Clears only this isolated workspace; the original app is untouched") {
-                dialog.dismiss()
-                kit.confirm(
-                    "Reset ${clone.displayLabel}?",
-                    "This wipes only this H&S clone's cookies, files, and preferences. Your main phone app is untouched.",
-                    if (clone.virtual) "Reset Pocket" else "Wipe Clone",
-                    destructive = true
-                ) {
-                    OeaHnsStore.resetCloneData(host, clone.id)
-                    onToast("Cleared data for ${clone.displayLabel}.")
-                }
-            }
-            kit.row(g, R.drawable.oic_delete, if (clone.virtual) "Remove from Pocket" else "Delete clone", "Remove ${clone.displayLabel} from H&S") {
-                dialog.dismiss()
-                kit.confirm(
-                    "Delete ${clone.displayLabel}?",
-                    if (clone.virtual) {
-                        "Removes ${clone.displayLabel}'s Pocket account and isolated data. The original app and any real clones stay installed."
-                    } else {
-                        "Removes this H&S clone, its installed copy, and its isolated workspace data."
-                    },
-                    "Delete",
-                    destructive = true
-                ) {
-                    OeaHnsStore.delete(host, clone.id)
-                    onReload()
-                }
-            }
+        }, LinearLayout.LayoutParams(-1, kit.dp(46)).apply { bottomMargin = kit.dp(8) })
+        if (all.isEmpty()) {
+            kit.note(body, "Pocket is empty. Add any original phone app here, or choose Float/Split from an original app.")
+            return
         }
+        val search = kit.field("Search Pocket apps…", "")
+        body.addView(search, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = kit.dp(6) })
+        val grid = LinearLayout(host).apply { orientation = LinearLayout.VERTICAL }
+        body.addView(grid, LinearLayout.LayoutParams(-1, -2))
+        fun draw(query: String) {
+            grid.removeAllViews()
+            val matches = all.filter {
+                val q = query.trim()
+                q.isEmpty() || it.displayLabel.contains(q, true) || it.sourcePackage.contains(q, true)
+            }
+            matches.chunked(2).forEach { pair ->
+                val line = LinearLayout(host).apply { orientation = LinearLayout.HORIZONTAL }
+                pair.forEachIndexed { index, record ->
+                    line.addView(pocketCard(host, kit, record, onToast, onReload),
+                        LinearLayout.LayoutParams(0, -2, 1f).apply {
+                            if (index == 0 && pair.size == 2) marginEnd = kit.dp(5)
+                            if (index == 1) marginStart = kit.dp(5)
+                            bottomMargin = kit.dp(10)
+                        })
+                }
+                if (pair.size == 1) line.addView(View(host), LinearLayout.LayoutParams(0, 1, 1f))
+                grid.addView(line)
+            }
+            if (matches.isEmpty()) kit.note(grid, "No Pocket apps match this search.")
+        }
+        search.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = draw(s?.toString().orEmpty())
+            override fun afterTextChanged(s: android.text.Editable?) = Unit
+        })
+        draw("")
     }
 
-    private fun showAddClonePicker(
-        host: Activity,
-        kit: OeaAppKit,
-        worker: java.util.concurrent.ExecutorService,
-        secret: Boolean,
-        shelfLine: Int = -1,
-        onPickApk: (() -> Unit)? = null,
-        virtual: Boolean = false,
-        onDone: () -> Unit,
-        onToast: (String) -> Unit
+    private fun pocketCard(
+        host: Activity, kit: OeaAppKit, record: PocketStore.PocketRecord,
+        onToast: (String) -> Unit, onReload: () -> Unit
+    ): View {
+        val target = OeaMultitaskTarget.fromPocket(record)
+        val card = LinearLayout(host).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(kit.dp(12), kit.dp(14), kit.dp(12), kit.dp(10))
+            background = kit.rounded(kit.palette.card, 18, kit.palette.stroke, 1)
+            setOnClickListener { OeaHnsHostActivity.open(host, target.id) }
+        }
+        card.addView(appIcon(host, kit, record.sourcePackage, record.sourceClass, 50),
+            LinearLayout.LayoutParams(kit.dp(50), kit.dp(50)).apply { bottomMargin = kit.dp(8) })
+        card.addView(kit.text(record.displayLabel, 14f, kit.palette.text, OeaType.medium).apply {
+            gravity = Gravity.CENTER; maxLines = 1; ellipsize = TextUtils.TruncateAt.END
+        })
+        card.addView(kit.text("In-process Pocket", 11f, kit.palette.textSecondary).apply {
+            gravity = Gravity.CENTER; setPadding(0, kit.dp(2), 0, kit.dp(8))
+        })
+        card.addView(kit.primaryButton("Open Pocket") { OeaHnsHostActivity.open(host, target.id) },
+            LinearLayout.LayoutParams(-1, kit.dp(40)))
+        val actions = LinearLayout(host).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER
+            setPadding(0, kit.dp(8), 0, 0)
+        }
+        actions.addView(kit.circleIconButton(R.drawable.oic_select_window, "Float ${record.displayLabel}", kit.palette.cardHigh, kit.palette.text) {
+            launchPocketFloat(host, kit, target, onToast, onReload)
+        }, LinearLayout.LayoutParams(kit.dp(40), kit.dp(40)).apply { marginEnd = kit.dp(8) })
+        actions.addView(kit.circleIconButton(R.drawable.oic_more_vert, "Pocket options", kit.palette.cardHigh, kit.palette.text) {
+            showPocketOptions(host, kit, record, onToast, onReload)
+        }, LinearLayout.LayoutParams(kit.dp(40), kit.dp(40)))
+        card.addView(actions)
+        return card
+    }
+
+    private fun showPocketOptions(
+        host: Activity, kit: OeaAppKit, record: PocketStore.PocketRecord,
+        onToast: (String) -> Unit, onReload: () -> Unit
     ) {
-        worker.execute {
-            val installed: List<OeaAppInfo> = runCatching {
-                OeaAppModel(host.applicationContext).query()
-                    .filterNot { OeaHnsStore.isVirtualCloneClass(it.className) }
-                    .filterNot { it.className.endsWith("OeaVoiceActivity") }
-                    // A pocket entry for OEA itself would be OEA running inside
-                    // OEA — offered nowhere, so it cannot be created by accident.
-                    .filterNot { app -> virtual && app.packageName == host.packageName }
-            }.getOrDefault(emptyList())
-            // A line's own "+" offers exactly the apps that would join that
-            // line: everything on the phone except a source already sitting
-            // on it — the same app never appears twice on one line.
-            val alreadyOnLine = if (!virtual && shelfLine >= 0) {
-                val all = OeaHnsStore.list(host).filter {
-                    it.section == OeaHnsStore.Section.GENERAL && !it.secret
+        val target = OeaMultitaskTarget.fromPocket(record)
+        kit.sheet(record.displayLabel, "Pocket · ${record.sourcePackage}") { panel, dialog ->
+            val group = kit.group(panel)
+            kit.row(group, R.drawable.oic_open_in_full, "Open Pocket full screen", "Runs the original signed APK inside OEA") {
+                dialog.dismiss(); OeaHnsHostActivity.open(host, target.id)
+            }
+            kit.row(group, R.drawable.oic_select_window, "Float this Pocket", "Draggable window above other apps") {
+                dialog.dismiss(); launchPocketFloat(host, kit, target, onToast, onReload)
+            }
+            kit.row(group, R.drawable.oic_edit, "Rename Pocket entry", "A display name inside Pocket only") {
+                dialog.dismiss()
+                kit.prompt("Rename Pocket entry", record.sourcePackage, "Pocket name", initial = record.displayLabel) { typed ->
+                    if (typed.isBlank()) return@prompt "Enter a name."
+                    PocketStore.update(host, record.copy(customLabel = typed.trim())); onReload(); null
                 }
-                val lineOf = OeaHnsStore.shelfLinesOf(all)
-                all.filter { (lineOf[it.id] ?: 0) == shelfLine }
-                    .map { it.sourcePackage }
-                    .toSet()
-            } else emptySet()
-            // One Pocket entry per app is the rule: a platform that already
-            // has one is not offered again — a second record would split the
-            // singular account the model promises.
-            val alreadyPocketed = if (virtual) {
-                OeaHnsStore.list(host).filter { it.virtual }.map { it.sourcePackage }.toSet()
-            } else emptySet()
-
-            host.runOnUiThread {
-                if (host.isDestroyed) return@runOnUiThread
-                kit.sheet(
-                    when {
-                        virtual -> "Add a Pocket App"
-                        secret -> "Add Secret Clone"
-                        else -> "Clone an App into H&S"
-                    },
-                    when {
-                        virtual -> "Runs inside OEA from its own data — nothing installed, " +
-                            "nothing re-signed. One Pocket entry per app."
-                        else -> "Select any installed app, companion preset, or standalone .apk"
-                    }
-                ) { panel, dialog ->
-                    if (onPickApk != null) {
-                        panel.addView(
-                            kit.tonalButton("Import standalone .APK file from storage") {
-                                dialog.dismiss()
-                                onPickApk()
-                            },
-                            LinearLayout.LayoutParams(-1, kit.dp(44)).apply { bottomMargin = kit.dp(8) }
-                        )
-                    }
-
-                    val searchField = kit.field("Search installed apps…", "")
-                    panel.addView(searchField, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = kit.dp(8) })
-
-                    val listBox = LinearLayout(host).apply { orientation = LinearLayout.VERTICAL }
-                    panel.addView(listBox, LinearLayout.LayoutParams(-1, -2))
-
-                    fun populate(query: String) {
-                        listBox.removeAllViews()
-                        val q = query.trim().lowercase(Locale.US)
-                        val matches = installed.filter {
-                            (q.isEmpty() || it.label.lowercase(Locale.US).contains(q) || it.packageName.lowercase(Locale.US).contains(q)) &&
-                                it.packageName !in alreadyOnLine &&
-                                it.packageName !in alreadyPocketed
-                        }.take(45)
-
-                        if (matches.isEmpty()) {
-                            kit.note(
-                                listBox,
-                                when {
-                                    alreadyPocketed.isNotEmpty() && q.isEmpty() ->
-                                        "Every candidate app here already has a Pocket entry — " +
-                                            "one Pocket per app is the rule."
-                                    alreadyOnLine.isNotEmpty() && q.isEmpty() ->
-                                        "Every app on this phone is already on this line. " +
-                                            "Use \"+ Clone App\" above to start the next line."
-                                    else -> "No matching apps found."
-                                }
-                            )
-                            return
-                        }
-                        val grp = kit.group(listBox)
-                        matches.forEach { app ->
-                            val sub = app.packageName
-                            kit.row(grp, R.drawable.oic_apps, app.label, sub) {
-                                dialog.dismiss()
-                                if (virtual) {
-                                    val existing = OeaHnsStore.pocketEntryFor(host, app.packageName)
-                                    if (existing != null) {
-                                        onToast("${app.label} already has a Pocket entry.")
-                                    } else {
-                                        OeaHnsStore.createVirtual(
-                                            context = host,
-                                            packageName = app.packageName,
-                                            className = app.className,
-                                            label = app.label
-                                        )
-                                        onToast(
-                                            "${app.label} added to Pocket — open it here to " +
-                                                "sign in, float it, or split it."
-                                        )
-                                    }
-                                    onDone()
-                                } else {
-                                    val created = OeaHnsStore.createClone(
-                                        context = host,
-                                        packageName = app.packageName,
-                                        className = app.className,
-                                        label = app.label,
-                                        secret = secret,
-                                        shelfLine = shelfLine
-                                    )
-                                    onToast("Cloned ${created.displayLabel} into H&S.")
-                                    onDone()
-                                }
-                            }
-                        }
-                    }
-
-                    populate("")
-                    searchField.addTextChangedListener(object : android.text.TextWatcher {
-                        override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-                        override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                            populate(s?.toString().orEmpty())
-                        }
-                        override fun afterTextChanged(s: android.text.Editable?) {}
-                    })
+            }
+            kit.row(group, R.drawable.oic_refresh, "Reset Pocket data & sign out", "Clears this Pocket account only; original and real clones stay untouched") {
+                dialog.dismiss()
+                kit.confirm("Reset ${record.displayLabel}?", "Erase this Pocket's isolated account, preferences and files?", "Reset Pocket", destructive = true) {
+                    PocketStore.resetData(host, record.id); onToast("Pocket data cleared."); onReload()
+                }
+            }
+            kit.row(group, R.drawable.oic_delete, "Remove from Pocket", "Deletes this Pocket account; never uninstalls an app") {
+                dialog.dismiss()
+                kit.confirm("Remove ${record.displayLabel}?", "Remove this Pocket entry and its isolated data?", "Remove", destructive = true) {
+                    PocketStore.delete(host, record.id); onReload()
                 }
             }
         }
     }
+
+    private fun launchPocketFloat(
+        host: Activity, kit: OeaAppKit, target: OeaMultitaskTarget,
+        onToast: (String) -> Unit, onReload: () -> Unit
+    ) {
+        val result = OeaFloatingWindows.launchTarget(host, target)
+        if (!result.success && !OeaHnsFloatManager.canDrawFloating(host)) {
+            kit.confirm("Allow Display over other apps", "Grant this once so Pocket windows can stay above other apps.", "Grant") {
+                OeaHnsFloatManager.openOverlayPermissionSetup(host)
+            }
+        } else if (!result.success) kit.confirm("Could not float ${target.displayLabel}", result.message, "OK") { }
+        else onToast(result.message)
+        onReload()
+    }
+
+    // ==================================================================== Multitask
+
+    private fun renderMultitaskTab(
+        host: Activity, kit: OeaAppKit, body: LinearLayout, worker: java.util.concurrent.ExecutorService,
+        onToast: (String) -> Unit, onReload: () -> Unit
+    ) {
+        val canFloat = OeaHnsFloatManager.canDrawFloating(host)
+        val active = OeaHnsFloatManager.activeSessions()
+        kit.banner(body, if (canFloat) R.drawable.oic_check_circle_fill else R.drawable.oic_warning_fill,
+            if (canFloat) "Pocket Multitasking Ready" else "One-Time Floating Window Setup",
+            "Choose from every original launchable app. Phone apps run as Pocket instances; OEA tools use their " +
+                "native Views. Real clones are standalone apps and are never substituted here.",
+            if (canFloat) OeaKit.Tone.SUCCESS else OeaKit.Tone.WARNING)
+        if (!canFloat) {
+            val setup = kit.group(body)
+            if (!OeaHnsFloatManager.overlayGranted(host)) kit.row(setup, R.drawable.oic_layers, "Allow Display over other apps", "Needed only for floating windows") {
+                OeaHnsFloatManager.openOverlayPermissionSetup(host)
+            }
+            if (!OeaHnsFloatManager.floatServiceBound()) kit.row(setup, R.drawable.oic_accessibility_new, "Or enable OEA Floating Window", "Accessibility overlay alternative") {
+                OeaFloatingWindows.openSetup(host)
+            }
+        }
+        val buttons = LinearLayout(host).apply { orientation = LinearLayout.HORIZONTAL }
+        buttons.addView(kit.primaryButton("Float an App", R.drawable.oic_select_window) {
+            OeaOriginalAppPicker.show(host, kit, worker, OeaAppPickPurpose.MULTITASK) { app ->
+                val result = OeaFloatingWindows.launchInOea(host, app)
+                onToast(result.message); onReload()
+            }
+        }, LinearLayout.LayoutParams(0, kit.dp(48), 1f).apply { marginEnd = kit.dp(6) })
+        buttons.addView(kit.tonalButton("Split Two Apps", R.drawable.oic_splitscreen) {
+            OeaOriginalAppPicker.show(host, kit, worker, OeaAppPickPurpose.MULTITASK) { firstApp ->
+                val first = OeaFloatingWindows.resolveTarget(host, firstApp)
+                if (first == null) { onToast("Choose an original app, not a clone."); return@show }
+                OeaOriginalAppPicker.show(host, kit, worker, OeaAppPickPurpose.MULTITASK) { secondApp ->
+                    val second = OeaFloatingWindows.resolveTarget(host, secondApp)
+                    if (second == null) { onToast("Choose an original app, not a clone."); return@show }
+                    onToast(OeaSplitLauncher.launchTargets(host, first, second).message)
+                }
+            }
+        }, LinearLayout.LayoutParams(0, kit.dp(48), 1f).apply { marginStart = kit.dp(6) })
+        body.addView(buttons, LinearLayout.LayoutParams(-1, -2).apply { topMargin = kit.dp(10) })
+
+        if (active.isNotEmpty()) {
+            kit.sectionTitle(body, "Active floating windows (${active.size}/${OeaHnsFloatManager.MAX_WINDOWS})")
+            val group = kit.group(body)
+            active.forEach { session ->
+                val target = session.target
+                kit.row(group, R.drawable.oic_select_window, target.displayLabel,
+                    (if (target.pocket) "Pocket" else "OEA native") + if (session.minimised) " · Bubble" else " · Floating") {
+                    kit.choose(target.displayLabel, null,
+                        listOf(if (session.minimised) "Restore window" else "Shrink to bubble", "Close window"), 0) { choice ->
+                        if (choice == 0) {
+                            if (session.minimised) OeaHnsFloatManager.restoreSession(session) else OeaHnsFloatManager.minimiseSession(session)
+                        } else OeaHnsFloatManager.closeSession(host, session)
+                        onReload()
+                    }
+                }
+            }
+            body.addView(kit.tonalButton("Close all floating windows") { OeaHnsFloatManager.closeAll(host); onReload() },
+                LinearLayout.LayoutParams(-1, kit.dp(44)).apply { topMargin = kit.dp(8) })
+        }
+    }
+
+    // ==================================================================== Shared settings / Secret
+
+    private fun showTabSettings(
+        host: Activity, kit: OeaAppKit, tab: String, onToast: (String) -> Unit, onReload: () -> Unit
+    ) {
+        if (tab == "multitask") {
+            OeaSystemToolsActivity.openSection(host, OeaSystemToolsActivity.SECTION_MULTITASKING); return
+        }
+        if (tab == "pocket") {
+            kit.sheet("Pocket Settings", "Applies only to Pocket's in-process apps") { panel, dialog ->
+                val group = kit.group(panel)
+                kit.row(group, R.drawable.oic_select_window, "Close all floating windows", "Pocket accounts and data remain saved") {
+                    OeaHnsFloatManager.closeAll(host); dialog.dismiss(); onReload()
+                }
+                kit.row(group, R.drawable.oic_shield, "Pocket startup diagnostics", "Settings › Stability keeps contained Pocket incidents") {
+                    dialog.dismiss(); OeaSystemToolsActivity.openSection(host, "stability")
+                }
+                kit.row(group, R.drawable.oic_lock, "H&S PIN & privacy", "Controls the shared PIN gate for H&S tabs and Secret Vault") {
+                    dialog.dismiss(); OeaSystemToolsActivity.openSection(host, OeaSystemToolsActivity.SECTION_PRIVACY)
+                }
+                kit.row(group, R.drawable.oic_refresh, "Reset every Pocket account", "Signs out and clears all Pocket data; originals and real clones stay untouched") {
+                    dialog.dismiss()
+                    kit.confirm("Reset all Pocket apps?", "This cannot be undone. Every Pocket account will be signed out.", "Reset all", destructive = true) {
+                        PocketStore.list(host).forEach { PocketStore.resetData(host, it.id) }; onReload()
+                    }
+                }
+            }
+            return
+        }
+        kit.sheet("General Clone Settings", "Shared defaults, Home, drawer, naming, order and repair") { panel, dialog ->
+            val appearance = kit.group(panel)
+            kit.switchRow(appearance, R.drawable.oic_apps, "Badge cloned app icons", "Two-square corner mark on every real clone icon", OeaHnsStore.badgeClones(host)) { checked ->
+                OeaHnsStore.setBadgeClones(host, checked); OeaIconController.shared(host).invalidate()
+            }
+            kit.switchRow(appearance, R.drawable.oic_grid_view, "Show clones in OEA app drawer", "Master switch for all non-secret clones; Home tiles are independent", OeaHnsStore.showClonesInDrawer(host)) { checked ->
+                OeaHnsStore.setShowClonesInDrawer(host, checked); onReload()
+            }
+            kit.switchRow(appearance, R.drawable.oic_home, "Auto-add new clones to OEA Home", "Places each clone after Android finishes installing it", OeaHnsStore.autoAddToHome(host)) { checked ->
+                OeaHnsStore.setAutoAddToHome(host, checked)
+            }
+            val naming = OeaHnsStore.cloneNaming(host)
+            kit.row(appearance, R.drawable.oic_edit, "Clone naming & numbering",
+                if (naming == OeaHnsStore.CloneNaming.HASH) "WhatsApp #1, WhatsApp #2…" else "WhatsApp (Clone 1), WhatsApp (Clone 2)…") {
+                kit.choose("Shared clone naming", "Auto-labelled clones update; custom names are preserved",
+                    listOf("App name #1", "App name (Clone 1)"), if (naming == OeaHnsStore.CloneNaming.HASH) 0 else 1) { choice ->
+                    OeaHnsStore.setCloneNaming(host, if (choice == 0) OeaHnsStore.CloneNaming.HASH else OeaHnsStore.CloneNaming.BRACKETS)
+                    dialog.dismiss(); onReload()
+                }
+            }
+            val sort = OeaHnsStore.cloneSort(host)
+            kit.row(appearance, R.drawable.oic_sort_by_alpha, "Clone list order", when (sort) {
+                OeaHnsStore.CloneSort.NAME -> "Name (A–Z)"; OeaHnsStore.CloneSort.RECENT -> "Recently opened"; OeaHnsStore.CloneSort.CREATED -> "Newest created"
+            }) {
+                kit.choose("Sort all clones", null, listOf("Name (A–Z)", "Recently opened", "Newest created"), sort.ordinal) { choice ->
+                    OeaHnsStore.setCloneSort(host, OeaHnsStore.CloneSort.entries[choice]); dialog.dismiss(); onReload()
+                }
+            }
+            kit.sectionTitle(panel, "Home & maintenance")
+            val actions = kit.group(panel)
+            kit.row(actions, R.drawable.oic_home, "Add all installed clones to Home", "Uses real free Home cells; skips Secret clones and existing tiles") {
+                val count = OeaRuntime.engine(host).addAllClonesToHome()
+                onToast(if (count == 0) "Every installable clone is already on Home, or Home is full." else "Added $count clone(s) to OEA Home.")
+                dialog.dismiss(); onReload()
+            }
+            kit.row(actions, R.drawable.oic_refresh, "Update & repair all clones", "Rebuilds every clone from its current source APK/splits with one confirmation per Android install") {
+                val records = OeaHnsStore.list(host)
+                if (records.isEmpty()) { onToast("There are no clones to repair."); return@row }
+                dialog.dismiss()
+                kit.confirm("Update & repair ${records.size} clone(s)?", "OEA rebuilds each package in sequence. Android asks you to confirm each install. Existing data is kept when the signing key matches.", "Start repair") {
+                    OeaHnsCloneInstall.requestAll(host, records)
+                }
+            }
+            kit.sectionTitle(panel, "H&S privacy")
+            val privacy = kit.group(panel)
+            kit.switchRow(privacy, R.drawable.oic_lock, "Require H&S PIN on entry", "Applies when opening protected H&S tabs", OeaHnsStore.lockClonesTab(host)) { checked ->
+                if (checked && !OeaAppLockStore.hasPin(host)) {
+                    dialog.dismiss(); promptCreateNewPin(host, kit) { OeaHnsStore.setLockClonesTab(host, true); onReload() }
+                } else OeaHnsStore.setLockClonesTab(host, checked)
+            }
+            kit.row(privacy, R.drawable.oic_shield, "Manage H&S / Vault PIN", "PIN, App Lock and Secret Vault privacy") {
+                dialog.dismiss(); OeaSystemToolsActivity.openSection(host, OeaSystemToolsActivity.SECTION_PRIVACY)
+            }
+        }
+    }
+
+    private fun renderSecretTab(
+        host: Activity, kit: OeaAppKit, body: LinearLayout, worker: java.util.concurrent.ExecutorService,
+        unlockedPin: String?, vaultFilter: String, onChangeFilter: (String) -> Unit,
+        onUnlocked: (String) -> Unit, onLockNow: () -> Unit,
+        onTempMediaCreated: (File?, MediaPlayer?) -> Unit, onAddSecretClone: () -> Unit,
+        onToast: (String) -> Unit, onReload: () -> Unit
+    ) {
+        if (unlockedPin == null) {
+            renderPinPromptCard(host, kit, body, "Secret Vault",
+                "Files and real Secret clones are protected behind your H&S PIN.", onUnlocked, onUnlocked)
+            return
+        }
+        val allFiles = OeaVault.items(host)
+        val secretClones = OeaHnsStore.sorted(host, OeaHnsStore.list(host).filter { it.secret })
+            .map { OeaHnsCloneInstall.reconcile(host, it) }
+        val top = LinearLayout(host).apply { orientation = LinearLayout.HORIZONTAL }
+        top.addView(kit.primaryButton("+ Hide Files / Media", R.drawable.oic_folder) { launchVaultPicker(host, onToast) },
+            LinearLayout.LayoutParams(0, kit.dp(46), 1f).apply { marginEnd = kit.dp(8) })
+        top.addView(kit.tonalButton("Lock Now") { onLockNow() }, LinearLayout.LayoutParams(-2, kit.dp(46)))
+        body.addView(top, LinearLayout.LayoutParams(-1, -2).apply { topMargin = kit.dp(4) })
+        val chips = LinearLayout(host).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, kit.dp(10), 0, kit.dp(6)) }
+        listOf("all" to "All (${allFiles.size + secretClones.size})", "photos" to "Photos", "videos" to "Videos",
+            "docs" to "Documents", "clones" to "Secret Clones (${secretClones.size})").forEachIndexed { index, (key, label) ->
+            chips.addView(kit.chip(label, vaultFilter == key) { onChangeFilter(key) },
+                LinearLayout.LayoutParams(-2, kit.dp(36)).apply { if (index > 0) marginStart = kit.dp(6) })
+        }
+        body.addView(HorizontalScrollView(host).apply { isHorizontalScrollBarEnabled = false; addView(chips) })
+        if (vaultFilter == "all" || vaultFilter == "clones") {
+            kit.sectionTitle(body, "Secret Real Clones (${secretClones.size})")
+            if (secretClones.isEmpty()) kit.note(body, "No Secret clones yet. They use OEA-only launch categories and never appear on OEA Home.")
+            else {
+                val group = kit.group(body)
+                secretClones.forEach { group.addView(realCloneRow(host, kit, it, onToast, onReload)) }
+            }
+            body.addView(kit.tonalButton("+ Add Secret Clone") { onAddSecretClone() },
+                LinearLayout.LayoutParams(-1, kit.dp(44)).apply { topMargin = kit.dp(8) })
+        }
+        if (vaultFilter != "clones") {
+            val files = when (vaultFilter) {
+                "photos" -> allFiles.filter { it.image }; "videos" -> allFiles.filter { it.video }
+                "docs" -> allFiles.filter { !it.image && !it.video }; else -> allFiles
+            }
+            kit.sectionTitle(body, "Encrypted Vault Files (${files.size} · ${formatSize(OeaVault.totalBytes(host))})")
+            if (files.isEmpty()) kit.note(body, "No encrypted files in this category.")
+            else {
+                val group = kit.group(body)
+                files.forEach { item ->
+                    val icon = when { item.image -> R.drawable.oic_photo_library; item.video -> R.drawable.oic_play_arrow; item.audio -> R.drawable.oic_music_note; else -> R.drawable.oic_folder }
+                    val type = when { item.image -> "Photo"; item.video -> "Video"; item.audio -> "Audio"; else -> "Document" }
+                    kit.row(group, icon, item.name, "$type · ${formatSize(item.originalBytes)} · ${formatDate(item.addedAt)}") {
+                        showVaultItemSheet(host, kit, body, worker, item, unlockedPin, onTempMediaCreated, onToast, onReload)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun appIcon(host: Activity, kit: OeaAppKit, pkg: String, cls: String, sizeDp: Int): ImageView =
+        ImageView(host).apply {
+            val icons = OeaIconController.shared(host.applicationContext)
+            val component = cls.ifBlank { null }
+            val cached = icons.peek(pkg, component)
+            if (cached != null) setImageDrawable(cached) else {
+                setImageDrawable(icons.placeholder())
+                icons.request(pkg, component) { ready -> post { setImageDrawable(ready) } }
+            }
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            layoutParams = LinearLayout.LayoutParams(kit.dp(sizeDp), kit.dp(sizeDp))
+        }
+
+    // ==================================================================== APK import
 
     private fun launchApkDocumentPicker(host: Activity, onToast: (String) -> Unit) {
         runCatching {
-            host.startActivityForResult(
-                Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                    addCategory(Intent.CATEGORY_OPENABLE)
-                    type = "application/vnd.android.package-archive"
-                    putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/vnd.android.package-archive", "application/octet-stream", "*/*"))
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                },
-                REQ_IMPORT_APK
-            )
+            host.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "application/vnd.android.package-archive"
+                putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/vnd.android.package-archive", "application/octet-stream", "*/*"))
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }, REQ_IMPORT_APK)
         }.onFailure { onToast("Document picker is unavailable on this device.") }
     }
 
     private fun importApkFileIntoClone(
-        host: Activity,
-        worker: java.util.concurrent.ExecutorService,
-        uri: Uri,
-        secret: Boolean,
-        onToast: (String) -> Unit,
-        onReload: () -> Unit
+        host: Activity, worker: java.util.concurrent.ExecutorService, uri: Uri, secret: Boolean,
+        onToast: (String) -> Unit, onReload: () -> Unit
     ) {
         worker.execute {
             val outcome = runCatching {
-                val apksDir = File(host.applicationContext.filesDir, "hns_imported_apks").apply { mkdirs() }
-                val dest = File(apksDir, "imp_${System.currentTimeMillis()}.apk")
-                host.contentResolver.openInputStream(uri)?.use { input ->
-                    dest.outputStream().use { out -> input.copyTo(out) }
-                } ?: error("Could not read APK file")
-
+                val dir = File(host.applicationContext.filesDir, "hns_imported_apks").apply { mkdirs() }
+                val dest = File(dir, "imp_${System.currentTimeMillis()}.apk")
+                host.contentResolver.openInputStream(uri)?.use { input -> dest.outputStream().use(input::copyTo) }
+                    ?: error("Could not read that APK file.")
                 var pkg = ""
                 var label = queryDisplayName(host, uri)?.removeSuffix(".apk").orEmpty()
-                runCatching {
-                    ZipFile(dest).use { zip ->
-                        val entry = zip.getEntry("AndroidManifest.xml")
-                        if (entry != null) {
-                            val bytes = zip.getInputStream(entry).use { it.readBytes() }
-                            val sum = OeaApk.summary(bytes)
-                            pkg = sum.packageName
-                            val clean = OeaApk.readableLabel(sum.label, pkg)
-                            if (clean.isNotBlank() && clean != pkg) label = clean
-                        }
-                    }
+                ZipFile(dest).use { zip ->
+                    val entry = zip.getEntry("AndroidManifest.xml") ?: error("The file has no AndroidManifest.xml.")
+                    val summary = OeaApk.summary(zip.getInputStream(entry).use { it.readBytes() })
+                    pkg = summary.packageName
+                    val clean = OeaApk.readableLabel(summary.label, pkg)
+                    if (clean.isNotBlank() && clean != pkg) label = clean
                 }
-                if (pkg.isBlank()) {
-                    @Suppress("DEPRECATION")
-                    val info = host.packageManager.getPackageArchiveInfo(dest.absolutePath, 0)
-                    pkg = info?.packageName.orEmpty()
-                    val appInfo = info?.applicationInfo
-                    if (label.isBlank() && appInfo != null) {
-                        appInfo.sourceDir = dest.absolutePath
-                        appInfo.publicSourceDir = dest.absolutePath
-                        label = runCatching { appInfo.loadLabel(host.packageManager).toString() }.getOrDefault("")
-                    }
+                require(OeaAxmlPatcher.isValidPackageName(pkg)) { "OEA could not read a valid package name from this APK." }
+                require(pkg != host.packageName && !pkg.startsWith(OeaAxmlPatcher.CLONE_PACKAGE_ROOT)) {
+                    "OEA itself and generated clone packages cannot be cloned."
                 }
-                if (pkg.isBlank()) pkg = "apk.imported.${System.currentTimeMillis()}"
-                if (label.isBlank()) label = pkg.substringAfterLast('.')
-
-                OeaHnsStore.createClone(
-                    context = host,
-                    packageName = pkg,
-                    className = "",
-                    label = label,
-                    secret = secret,
-                    importedApkPath = dest.absolutePath
-                )
+                OeaHnsStore.createClone(host, pkg, "", label.ifBlank { pkg.substringAfterLast('.') },
+                    secret = secret, importedApkPath = dest.absolutePath)
             }
             host.runOnUiThread {
                 if (host.isDestroyed) return@runOnUiThread
-                outcome.onSuccess { rec ->
-                    onToast("Imported ${rec.displayLabel} into H&S.")
-                    onReload()
-                }.onFailure { err ->
-                    onToast("APK import failed: ${err.message ?: "invalid file"}")
-                }
+                outcome.onSuccess { record ->
+                    onReload(); OeaHnsCloneInstall.request(host, record)
+                }.onFailure { error -> onToast("APK import failed: ${error.message ?: "invalid APK"}") }
             }
         }
     }

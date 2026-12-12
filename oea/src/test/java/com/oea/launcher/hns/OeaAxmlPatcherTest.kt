@@ -30,7 +30,7 @@ class OeaAxmlPatcherTest {
     private fun fixture(): ByteArray {
         val stream = javaClass.getResourceAsStream("/axml/base-manifest.axml")
         assertNotNull("the aapt2 fixture is missing from src/test/resources", stream)
-        return stream.use { it.readBytes() }
+        return requireNotNull(stream).use { it.readBytes() }
     }
 
     /** Chunk headers as (type, headerSize, size), walked from the file header. */
@@ -135,7 +135,7 @@ class OeaAxmlPatcherTest {
     private fun permissionFixture(): ByteArray {
         val stream = javaClass.getResourceAsStream("/axml/permission-manifest.axml")
         assertNotNull("the permission fixture is missing from src/test/resources", stream)
-        return stream.use { it.readBytes() }
+        return requireNotNull(stream).use { it.readBytes() }
     }
 
     @Test
@@ -195,4 +195,56 @@ class OeaAxmlPatcherTest {
             assertEquals("chunk 0x${Integer.toHexString(type)} size", 0, size % 4)
         }
     }
+
+    private fun whatsappFixture(): ByteArray {
+        val stream = javaClass.getResourceAsStream("/axml/whatsapp-like-manifest.axml")
+        assertNotNull("the WhatsApp-shaped aapt-compatible fixture is missing", stream)
+        return requireNotNull(stream).use { it.readBytes() }
+    }
+
+    @Test
+    fun relativeWhatsAppComponentsAuthoritiesProcessesAndPermissionsMoveTogether() {
+        val target = "com.oea.hns.c_test_whatsapp"
+        val patched = OeaAxmlPatcher.patch(whatsappFixture(), target)
+        assertNotNull(patched)
+        val result = patched!!
+        val dump = OeaAxmlPatcher.structure(result.bytes)
+        assertEquals(target, OeaAxmlPatcher.packageName(result.bytes))
+        for (className in listOf(
+            "com.whatsapp.App", "com.whatsapp.MainActivity", "com.whatsapp.push.MessageService",
+            "com.whatsapp.BootReceiver", "com.whatsapp.providers.FileProvider", "com.whatsapp.TestRunner"
+        )) assertTrue("relative component was not expanded: $className\n$dump", dump.contains(className))
+        assertTrue(dump.contains("authorities=$target.fileprovider;$target.authority_"))
+        assertTrue("sharedUserId must not survive", !dump.contains("sharedUserId="))
+        assertTrue(dump.contains("name=$target.action.PUSH"))
+        assertTrue(dump.contains(OeaAxmlPatcher.clonePermissionName("com.whatsapp.permission.PUSH", target)))
+        assertTrue(dump.contains("process=:push"))
+        assertTrue("custom process still points at the source: $dump", !dump.contains("process=com.whatsapp.push"))
+        assertTrue("account type meta-data did not follow the package: $dump", dump.contains("value=$target"))
+        assertEquals(target, result.literalRewrites["com.whatsapp"])
+        assertEquals("$target.fileprovider", result.literalRewrites["com.whatsapp.fileprovider"])
+        assertTrue(result.literalRewrites.containsKey("shared.provider"))
+        assertEquals(target, OeaCloneRewritePlan.from(listOf(result)).newPackage)
+
+        val out = java.io.File(System.getProperty("user.dir"), "build/axml/patched-whatsapp-manifest.axml")
+        out.parentFile?.mkdirs()
+        out.writeBytes(result.bytes)
+    }
+
+    @Test
+    fun secretCloneUsesOnlyOeaPrivateLauncherCategory() {
+        val patched = OeaAxmlPatcher.patch(
+            whatsappFixture(), "com.oea.hns.c_secret_whatsapp", secretClone = true
+        )!!
+        val dump = OeaAxmlPatcher.structure(patched.bytes)
+        assertTrue(dump.contains(OeaAxmlPatcher.SECRET_CLONE_CATEGORY))
+        assertTrue(!dump.contains("name=android.intent.category.LAUNCHER"))
+    }
+
+    @Test
+    fun relativeActivityInExistingPermissionFixtureIsExpandedToo() {
+        val patched = OeaAxmlPatcher.patch(permissionFixture(), "com.oea.hns.clone")!!
+        assertTrue(OeaAxmlPatcher.structure(patched.bytes).contains("name=com.example.app.Main"))
+    }
+
 }

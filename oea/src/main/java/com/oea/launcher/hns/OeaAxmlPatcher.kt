@@ -70,8 +70,10 @@ internal object OeaAxmlPatcher {
     /** The namespace URI every framework `android:` attribute lives in. */
     const val ANDROID_NS = "http://schemas.android.com/apk/res/android"
 
-    /** The package every H&S clone is installed under. */
+    /** The namespace reserved for independently installed H&S clones. */
     const val CLONE_PACKAGE_ROOT = "com.oea.hns."
+    /** OEA-private launcher category used instead of LAUNCHER on Secret clones. */
+    const val SECRET_CLONE_CATEGORY = "com.oea.launcher.hns.category.SECRET_CLONE"
 
     private val PACKAGE_NAME = Regex("[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+")
 
@@ -96,7 +98,9 @@ internal object OeaAxmlPatcher {
         val oldPackage: String,
         val newPackage: String,
         /** Human-readable report lines, shown in the clone's diagnostics. */
-        val notes: List<String>
+        val notes: List<String>,
+        /** Exact package/authority/permission/action literals code may carry. */
+        val literalRewrites: Map<String, String> = emptyMap()
     )
 
     // ============================================================ naming
@@ -121,6 +125,29 @@ internal object OeaAxmlPatcher {
         return "$CLONE_PACKAGE_ROOT${segment}_$tag"
     }
 
+
+    /** Per-record identity: two clones of one source can never share an Android package. */
+    fun clonePackageFor(sourcePackage: String, cloneId: String): String {
+        require(isValidPackageName(sourcePackage)) { "Invalid source package: $sourcePackage" }
+        require(cloneId.isNotBlank()) { "A clone needs a stable record id" }
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest("$sourcePackage\u0000$cloneId".toByteArray(Charsets.UTF_8))
+            .take(8).joinToString("") { "%02x".format(it) }
+        val hint = sourcePackage.substringAfterLast('.').lowercase()
+            .map { if (it in 'a'..'z' || it in '0'..'9') it else '_' }
+            .joinToString("").trim('_').take(12).ifBlank { "app" }
+        val safeHint = if (hint.first().isLetter()) hint else "app_$hint"
+        return "${CLONE_PACKAGE_ROOT}c_${digest}_$safeHint"
+    }
+
+    /** Expands Android's relative component notation without renaming real classes. */
+    fun expandClassName(value: String, packageName: String): String = when {
+        value.isBlank() || value.startsWith("$") -> value
+        value.startsWith(".") -> packageName + value
+        !value.contains('.') -> "$packageName.$value"
+        else -> value
+    }
+
     /** True when [value] is shaped like a package name rather than junk. */
     fun isValidPackageName(value: String): Boolean = PACKAGE_NAME.matches(value)
 
@@ -141,17 +168,47 @@ internal object OeaAxmlPatcher {
      *
      * Returns null when the file cannot be safely rewritten.
      */
-    fun patch(manifest: ByteArray, newPackage: String): Result? {
+    fun patch(manifest: ByteArray, newPackage: String, secretClone: Boolean = false): Result? {
         if (!isValidPackageName(newPackage)) return null
         val parsed = ParsedFile.parse(manifest) ?: return null
         val oldPackage = parsed.packageName ?: return null
+        if (!isValidPackageName(oldPackage)) return null
         val notes = ArrayList<String>()
-        val edit = parsed.buildEdit(oldPackage, newPackage, notes)
-        return Result(parsed.encode(edit), oldPackage, newPackage, notes)
+        val rewrites = LinkedHashMap<String, String>()
+        rewrites[oldPackage] = newPackage
+        val edit = parsed.buildEdit(oldPackage, newPackage, secretClone, notes, rewrites)
+        if (parsed.unsafeForClone) return null
+        return Result(parsed.encode(edit), oldPackage, newPackage, notes, rewrites)
     }
 
     /** Reads just the declared package; used for split APKs and APK import. */
     fun packageName(manifest: ByteArray): String? = ParsedFile.parse(manifest)?.packageName
+
+
+    /** Rewrites only known package-semantic string attributes in a compiled res XML file. */
+    fun patchResourceXml(document: ByteArray, plan: OeaCloneRewritePlan): Pair<ByteArray, Int>? {
+        val parsed = ParsedFile.parse(document) ?: return null
+        val pool = PoolEditor(parsed.strings)
+        var changed = 0
+        val edited = parsed.chunks.map { chunk ->
+            if (chunk !is Chunk.Element) return@map chunk
+            val attrs = chunk.attributes.map { attr ->
+                if (attr.valueType != TYPE_STRING) return@map attr
+                val raw = parsed.strings.getOrNull(attr.rawValueIdx)
+                    ?: parsed.strings.getOrNull(attr.valueData.toInt())
+                    ?: return@map attr
+                val updated = plan.rewriteLiteral(raw) ?: return@map attr
+                val idx = pool.findOrAdd(updated)
+                changed++
+                attr.copy(rawValueIdx = idx, valueData = idx.toLong())
+            }
+            if (attrs == chunk.attributes) chunk else chunk.copy(attributes = attrs)
+        }
+        if (changed == 0) return document to 0
+        val all = pool.all()
+        val map = IntArray(all.size) { index -> parsed.resourceMap.getOrElse(index) { 0 } }
+        return parsed.encode(Edit(edited, all, map)) to changed
+    }
 
     /**
      * Human-readable dump of elements and attribute names. Only compiled-manifest
@@ -242,10 +299,20 @@ internal object OeaAxmlPatcher {
         fun all(): List<String> = base + appended
     }
 
-    private fun rewriteAuthorities(value: String, oldPackage: String, newPackage: String): String =
-        value.split(';').joinToString(";") { segment ->
-            if (segment.contains(oldPackage)) segment.replace(oldPackage, newPackage) else segment
-        }
+    internal fun rewriteAuthority(segment: String, oldPackage: String, newPackage: String): String {
+        val clean = segment.trim()
+        if (clean.contains(oldPackage)) return clean.replace(oldPackage, newPackage)
+        val tag = MessageDigest.getInstance("SHA-1").digest(clean.toByteArray(Charsets.UTF_8))
+            .take(4).joinToString("") { "%02x".format(it) }
+        return "$newPackage.authority_$tag"
+    }
+
+    private fun isolatedName(value: String, oldPackage: String, newPackage: String, kind: String): String {
+        if (value.contains(oldPackage)) return value.replace(oldPackage, newPackage)
+        val tag = MessageDigest.getInstance("SHA-1").digest("$kind\u0000$value".toByteArray(Charsets.UTF_8))
+            .take(4).joinToString("") { "%02x".format(it) }
+        return "$newPackage.$kind$tag"
+    }
 
     // ============================================================ the file
 
@@ -255,8 +322,16 @@ internal object OeaAxmlPatcher {
         val resourceMap: IntArray,
         val packageName: String?
     ) {
+        var unsafeForClone: Boolean = false
 
-        fun buildEdit(oldPackage: String, newPackage: String, notes: MutableList<String>): Edit {
+
+        fun buildEdit(
+            oldPackage: String,
+            newPackage: String,
+            secretClone: Boolean,
+            notes: MutableList<String>,
+            literalRewrites: MutableMap<String, String>
+        ): Edit {
             val pool = PoolEditor(strings)
             val androidNsIdx = pool.findOrAdd(ANDROID_NS)
             val allowEmbeddedIdx = pool.findOrAdd("allowEmbedded")
@@ -267,6 +342,35 @@ internal object OeaAxmlPatcher {
             var providersPatched = 0
             var permissionsRenamed = 0
             var removedSharedUserId = false
+            var componentsExpanded = 0
+            var processesIsolated = 0
+            var secretCategories = 0
+
+            fun isAndroid(attr: Attribute): Boolean =
+                attr.nsIdx >= 0 && strings.getOrNull(attr.nsIdx) == ANDROID_NS
+
+            fun stringValue(attr: Attribute): String? =
+                strings.getOrNull(attr.rawValueIdx)
+                    ?: if (attr.valueType == TYPE_STRING) strings.getOrNull(attr.valueData.toInt()) else null
+
+            fun replaceString(attr: Attribute, value: String): Attribute {
+                val idx = pool.findOrAdd(value)
+                return attr.copy(rawValueIdx = idx, valueType = TYPE_STRING, valueData = idx.toLong())
+            }
+
+            fun recordRewrite(from: String, to: String) {
+                if (from.isNotBlank() && from != to) {
+                    val previous = literalRewrites.putIfAbsent(from, to)
+                    if (previous != null && previous != to) {
+                        throw IllegalArgumentException("Ambiguous Android literal '$from' cannot be cloned safely")
+                    }
+                }
+            }
+
+            val componentElements = setOf(
+                "application", "activity", "activity-alias", "service", "receiver", "provider", "instrumentation"
+            )
+            val extraClassAttributes = setOf("targetActivity", "backupAgent", "manageSpaceActivity", "appComponentFactory")
 
             // The permissions this app declares for itself.
             //
@@ -284,10 +388,12 @@ internal object OeaAxmlPatcher {
                 if (chunk !is Chunk.Element) continue
                 if (chunk.name !in PERMISSION_DECLARING_ELEMENTS) continue
                 val nameAttr = chunk.attributes.firstOrNull {
-                    it.nsIdx == androidNsIdx && it.name == "name" && it.valueType == TYPE_STRING
+                    isAndroid(it) && it.name == "name" && it.valueType == TYPE_STRING
                 } ?: continue
-                val declared = strings.getOrNull(nameAttr.rawValueIdx) ?: continue
-                declaredPermissions[declared] = clonePermissionName(declared, newPackage)
+                val declared = stringValue(nameAttr) ?: continue
+                val renamed = clonePermissionName(declared, newPackage)
+                declaredPermissions[declared] = renamed
+                recordRewrite(declared, renamed)
             }
 
             /**
@@ -300,14 +406,10 @@ internal object OeaAxmlPatcher {
                 var changed = false
                 val out = ArrayList<Attribute>(attrs.size)
                 for (attr in attrs) {
-                    if (attr.nsIdx == androidNsIdx && attr.name in which &&
-                        attr.valueType == TYPE_STRING
-                    ) {
-                        val value = strings.getOrNull(attr.rawValueIdx)
-                        val renamed = value?.let { declaredPermissions[it] }
+                    if (isAndroid(attr) && attr.name in which && attr.valueType == TYPE_STRING) {
+                        val renamed = stringValue(attr)?.let { declaredPermissions[it] }
                         if (renamed != null) {
-                            val idx = pool.findOrAdd(renamed)
-                            out += attr.copy(rawValueIdx = idx, valueData = idx.toLong())
+                            out += replaceString(attr, renamed)
                             changed = true
                             permissionsRenamed++
                             continue
@@ -342,7 +444,7 @@ internal object OeaAxmlPatcher {
                     "manifest" -> {
                         val out = ArrayList<Attribute>(attrs.size)
                         for (attr in attrs) {
-                            if (attr.nsIdx == androidNsIdx && attr.name == "sharedUserId") {
+                            if (isAndroid(attr) && (attr.name == "sharedUserId" || attr.name == "sharedUserMaxSdkVersion")) {
                                 removedSharedUserId = true
                                 continue
                             }
@@ -354,31 +456,80 @@ internal object OeaAxmlPatcher {
                         }
                         attrs = out
                     }
-                    // A provider authority must be unique on the device. Apps
-                    // routinely build theirs from their own package name, which a
-                    // clone would collide with — Android refuses the install.
+                    // Every authority must be unique—even one that did not contain
+                    // the source package literal. The exact mapping also drives DEX,
+                    // resource-table and resource-XML literal rewrites.
                     "provider" -> {
-                        val out = ArrayList<Attribute>(attrs.size)
-                        for (attr in attrs) {
-                            if (attr.nsIdx == androidNsIdx && attr.name == "authorities" &&
-                                attr.valueType == TYPE_STRING
-                            ) {
-                                val value = strings.getOrNull(attr.rawValueIdx)
-                                if (value != null) {
-                                    val updated = rewriteAuthorities(value, oldPackage, newPackage)
-                                    if (updated != value) {
-                                        val idx = pool.findOrAdd(updated)
-                                        out += attr.copy(rawValueIdx = idx, valueData = idx.toLong())
-                                        providersPatched++
-                                        notes += "provider authority: $value -> $updated"
-                                        continue
-                                    }
-                                }
+                        attrs = attrs.map { attr ->
+                            if (isAndroid(attr) && attr.name == "authorities" && attr.valueType != TYPE_STRING) {
+                                unsafeForClone = true
                             }
-                            out += attr
+                            if (isAndroid(attr) && attr.name == "authorities" && attr.valueType == TYPE_STRING) {
+                                val value = stringValue(attr)
+                                if (value != null) {
+                                    val oldParts = value.split(';')
+                                    val newParts = oldParts.map { part ->
+                                        rewriteAuthority(part, oldPackage, newPackage).also {
+                                            recordRewrite(part.trim(), it)
+                                        }
+                                    }
+                                    val updated = newParts.joinToString(";")
+                                    if (updated != value) {
+                                        providersPatched += oldParts.size
+                                        notes += "provider authorities isolated for ${stringValue(attr)}"
+                                        replaceString(attr, updated)
+                                    } else attr
+                                } else attr
+                            } else attr
                         }
-                        attrs = out
                     }
+                    "category" -> if (secretClone) {
+                        attrs = attrs.map { attr ->
+                            val value = if (isAndroid(attr) && attr.name == "name") stringValue(attr) else null
+                            if (value == "android.intent.category.LAUNCHER") {
+                                secretCategories++
+                                replaceString(attr, SECRET_CLONE_CATEGORY)
+                            } else attr
+                        }
+                    }
+                }
+
+                // Compiled manifests may retain `.MainActivity`, `MainActivity`,
+                // `:push`, custom global process names and source task affinities.
+                // Leaving a relative class untouched makes Android resolve it under
+                // com.oea.hns.*, where that class does not exist.
+                attrs = attrs.map { attr ->
+                    if (!isAndroid(attr) || attr.valueType != TYPE_STRING) return@map attr
+                    val value = stringValue(attr) ?: return@map attr
+                    val updated = when {
+                        (attr.name == "name" && chunk.name in componentElements) ||
+                            attr.name in extraClassAttributes -> expandClassName(value, oldPackage).also {
+                                if (it != value) componentsExpanded++
+                            }
+                        chunk.name == "instrumentation" && attr.name == "targetPackage" && value == oldPackage -> {
+                            recordRewrite(value, newPackage); newPackage
+                        }
+                        attr.name == "process" -> {
+                            if (value.startsWith(":")) {
+                                recordRewrite(oldPackage + value, newPackage + value)
+                                value
+                            } else {
+                                val isolated = isolatedName(value, oldPackage, newPackage, "process_")
+                                recordRewrite(value, isolated)
+                                processesIsolated++
+                                isolated
+                            }
+                        }
+                        attr.name == "taskAffinity" && value.isNotBlank() -> {
+                            isolatedName(value, oldPackage, newPackage, "task_").also { recordRewrite(value, it) }
+                        }
+                        (chunk.name == "action" || chunk.name == "category") && attr.name == "name" &&
+                            (value == oldPackage || value.startsWith("$oldPackage.")) -> {
+                            value.replace(oldPackage, newPackage).also { recordRewrite(value, it) }
+                        }
+                        else -> value
+                    }
+                    if (updated != value) replaceString(attr, updated) else attr
                 }
 
                 // A component can be guarded by one of the app's own permissions
@@ -410,6 +561,24 @@ internal object OeaAxmlPatcher {
                 newChunks += Chunk.Element(chunk.name, chunk.nameIdx, chunk.nsIdx, chunk.lineNumber, attrs)
             }
 
+            // Meta-data may carry the package as an account type or an app-owned
+            // lookup key. Apply only exact mappings collected from the whole
+            // manifest—never arbitrary class-name prefixes.
+            val completedChunks = newChunks.map { chunk ->
+                if (chunk !is Chunk.Element || (chunk.name != "meta-data" && chunk.name != "property")) {
+                    return@map chunk
+                }
+                val attrs = chunk.attributes.map { attr ->
+                    if (!isAndroid(attr) || attr.name !in setOf("name", "value") || attr.valueType != TYPE_STRING) {
+                        return@map attr
+                    }
+                    val raw = stringValue(attr) ?: return@map attr
+                    val mapped = literalRewrites[raw] ?: return@map attr
+                    replaceString(attr, mapped)
+                }
+                chunk.copy(attributes = attrs)
+            }
+
             val finalStrings = pool.all()
 
             // AAPT2 writes one resource-map entry per pool string, with the
@@ -423,6 +592,9 @@ internal object OeaAxmlPatcher {
             if (finalMap[resizeableIdx] == 0) finalMap[resizeableIdx] = ATTR_RESIZEABLE_ACTIVITY
 
             notes += "package: $oldPackage -> $newPackage"
+            if (componentsExpanded > 0) notes += "$componentsExpanded relative component/class name(s) expanded against $oldPackage"
+            if (processesIsolated > 0) notes += "$processesIsolated global process name(s) isolated"
+            if (secretClone) notes += "$secretCategories launcher categor${if (secretCategories == 1) "y" else "ies"} moved to OEA Secret-only category"
             if (removedSharedUserId) notes += "android:sharedUserId removed (a clone has its own Linux identity)"
             notes += "$activitiesPatched activit${if (activitiesPatched == 1) "y" else "ies"} made " +
                 "embeddable and resizeable"
@@ -433,7 +605,7 @@ internal object OeaAxmlPatcher {
                 "${if (permissionsRenamed == 1) "" else "s"} renamed to the clone's own " +
                 "(the original app owns ${declaredPermissions.keys.joinToString(", ")})"
 
-            return Edit(newChunks, finalStrings, finalMap)
+            return Edit(completedChunks, finalStrings, finalMap)
         }
 
         fun encode(edit: Edit): ByteArray {

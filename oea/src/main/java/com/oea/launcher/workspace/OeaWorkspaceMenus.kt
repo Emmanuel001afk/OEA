@@ -33,6 +33,8 @@ import com.oea.launcher.assistant.OeaAssistant
 import com.oea.launcher.data.OeaDataStore
 import com.oea.launcher.hns.OeaHnsFloatManager
 import com.oea.launcher.hns.OeaHnsStore
+import com.oea.launcher.runtime.OeaRuntime
+import com.oea.launcher.split.OeaSplitLauncher
 import com.oea.launcher.miniapps.OeaMiniApps
 import com.oea.launcher.model.OeaAppInfo
 import com.oea.launcher.multitask.OeaFloatingWindows
@@ -246,7 +248,7 @@ internal class OeaWorkspaceMenus(private val w: OeaWorkspace) {
         }
         showPopup(bounds(tile), 288) { card ->
             popupHeader(card, app.label, status) {
-                if (virtualCloneId != null) OeaMiniApps.open(context, "voice") else w.openAppInfo(pkg)
+                if (virtualCloneId != null) OeaMiniApps.open(context, "hns") else w.openAppInfo(pkg)
             }
             shortcutList.forEach { info ->
                 val pin = ImageView(context).apply {
@@ -267,27 +269,35 @@ internal class OeaWorkspaceMenus(private val w: OeaWorkspace) {
                 popupRow(card, kit.icon(R.drawable.oic_home, palette.accent), "Set as default Home for app shortcuts") { w.requestDefaultHome() }
             }
             val actions = mutableListOf<Action>()
-            if (ref.source == OeaWorkspace.Source.DRAWER) {
-                // Built-in OEA apps (Game Boost, Phone, Call Blocker, Freezer, OEA
-                // Settings) start inside the seeded "OEA" folder. Being in a folder
-                // or the dock must not stop an app from also getting its own icon.
-                if (!w.isHomeIcon(key)) actions += Action(R.drawable.oic_home, "Add to Home") { w.addAppToHome(app) }
-            } else {
-                actions += Action(R.drawable.oic_close, if (ref.memberOf != null) "Take out" else "Remove") { w.removeHomeItem(ref) }
+            if (ref.source == OeaWorkspace.Source.DRAWER && !w.isOnHome(key)) {
+                actions += Action(R.drawable.oic_home, "Add to Home") { w.addAppToHome(app) }
+            } else if (ref.source != OeaWorkspace.Source.DRAWER || virtualCloneId != null) {
+                actions += Action(R.drawable.oic_close, if (ref.memberOf != null) "Take out" else "Remove from Home") {
+                    if (ref.source == OeaWorkspace.Source.DRAWER) {
+                        virtualCloneId?.let { id ->
+                            OeaRuntime.engine(context).setCloneHomePinned(id, false)
+                            w.toast("${app.label} removed from OEA Home")
+                        }
+                    } else w.removeHomeItem(ref)
+                }
             }
-            actions += Action(R.drawable.oic_splitscreen, "Split") { splitWith(app) }
-            actions += Action(R.drawable.oic_select_window, "Float") { floating(app) }
+            if (virtualCloneId == null) {
+                actions += Action(R.drawable.oic_splitscreen, "Split") { splitWith(app) }
+                actions += Action(R.drawable.oic_select_window, "Float") { floating(app) }
+            }
             // Offered for every app, OEA's own bundled ones included. They used to
             // be skipped by a check further up that treated "built-in" as "fixed",
             // which is the one place the user most expects to be able to restyle.
             actions += Action(R.drawable.oic_palette, "Change icon") { w.openIconPicker(app) }
             if (virtualCloneId != null) {
-                actions += Action(R.drawable.oic_layers, "Manage H&S") { OeaMiniApps.open(context, "voice") }
-                actions += Action(R.drawable.oic_visibility_off, "Hide from Home") {
-                    val rec = OeaHnsStore.byId(context, virtualCloneId)
-                    if (rec != null) {
-                        OeaHnsStore.update(context, rec.copy(showInLauncher = false))
-                        w.toast("${app.label} hidden back inside H&S")
+                actions += Action(R.drawable.oic_layers, "Manage in H&S") { OeaMiniApps.open(context, "hns") }
+                if (ref.source == OeaWorkspace.Source.DRAWER) {
+                    actions += Action(R.drawable.oic_visibility_off, "Hide from OEA drawer") {
+                        val rec = OeaHnsStore.byId(context, virtualCloneId)
+                        if (rec != null) {
+                            OeaHnsStore.update(context, rec.copy(showInLauncher = false))
+                            w.toast("${app.label} hidden from the OEA drawer; Home is unchanged")
+                        }
                     }
                 }
             } else {
