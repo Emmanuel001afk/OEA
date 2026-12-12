@@ -1,6 +1,6 @@
 # Pocket Virtual Engine — design
 
-Date: 2026-12-11 · Status: design accepted; **slice 1 (`PocketIdentity`) shipped** — see the table below.
+Date: 2026-12-11 · Status: design accepted; **slices 1–5 shipped** (#270–#274); slice 6 checklist written, pending device sign-off — see the table below.
 Decision owner: the user (two-section model: Clones stay real, Pocket goes virtual).
 
 ## Why this exists
@@ -102,7 +102,7 @@ one UID — banking apps stay out), hidden-API breakage on Android upgrades.
 | 3 | ~~Record `engine` field + `Hosted.VIRTUAL` wiring + flag (off by default)~~ **shipped**: `CloneRecord.engine` (`Engine.INSTALL`/`VIRTUAL`, JSON round-trip), `Hosted.VIRTUAL` + `howToShow` branch, pocket flag (`VIRTUAL_ENGINE_DEFAULT=false`), install-path guards (`CloneInstall.request` backstop, split/float early-returns, H&S copy) (`pocket/OeaHnsStore.kt`, `OeaHnsRuntime.kt`) | ✅ all existing tests green; VIRTUAL records never hit install paths (assert in tests: `OeaHnsVirtualEngineTest`) |
 | 4 | ~~`PocketSession` + float/split mounting + containment barrier~~ **shipped**: state machine + `PocketContext` proxy + `Activity.attach`-lite bridge mounted through the same `mount()` path all doors use; `PocketCrashBarrier` (stage-tagged `CrashReport`, swallow-at-every-boundary, non-delegating thread handler, watchdog) (`pocket/PocketSession.kt`, `pocket/PocketCrashBarrier.kt`) | ✅ unit tests: report identity (record/stage/component), sink-that-throws cannot crash, state transitions, watchdog verdict; on-device gate (fixture floats, ball-reopens, splits, forced throw closes one window, launcher survives) runs in slice 6's matrix |
 | 5 | ~~Pocket UI: create-virtual flow, one-per-platform rule, float-from-any-record targeting~~ **shipped**: Pocket tab "+ Add Pocket App" (device apps only, pocketed platforms excluded), `createVirtual` (idempotent — one per platform), `pocketFloatTarget` swap at every float door (`openFloating`, `launchClone`, H&S row gate), Pocket switch in H&S Settings with the native-crash limit in its copy (`OeaHnsStore.kt`, `OeaHnsApp.kt`, `OeaHnsFloatManager.kt`) | ✅ user rules from the model section hold end to end (`PocketUiRulesTest`: one-per-platform, float-from-original-and-clone → the pocket, never Home/search/drawer) |
-| 6 | On-device matrix (WhatsApp sign-in, float, split, restart persistence) + enable for the user's phone | matrix signed off |
+| 6 | On-device matrix (WhatsApp sign-in, float, split, restart persistence) + enable for the user's phone — checklist written: `docs/pocket-virtual-matrix-2026-12-12.md` | matrix signed off (pending device: steps 1–14 + crash drill + persistence, then default-on) |
 
 ## Test plan
 
