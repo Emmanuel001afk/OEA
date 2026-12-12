@@ -215,7 +215,7 @@ object OeaOriginalAppPicker {
 
     private class Adapter(
         private val host: Activity,
-        private val kit: OeaAppKit,
+        private val kit: OeaKit,
         private val onPick: (OeaAppInfo) -> Unit
     ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
         var rows: List<Row> = emptyList()
