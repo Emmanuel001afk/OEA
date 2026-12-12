@@ -9,7 +9,8 @@ import android.os.UserHandle
 import android.util.Log
 import android.view.ContextThemeWrapper
 import com.oea.launcher.R
-import com.oea.launcher.hns.OeaHnsHostActivity
+import com.oea.launcher.hns.OeaHnsCloneLauncher
+import com.oea.launcher.workspace.OeaWorkspaceStore
 import com.oea.launcher.hns.OeaHnsStore
 import com.oea.launcher.icons.OeaIconController
 import com.oea.launcher.model.OeaAppInfo
@@ -43,7 +44,7 @@ class OeaLauncherEngine(context: Context) {
     }
 
     private val main = Handler(Looper.getMainLooper())
-    private val executor = Executors.newSingleThreadExecutor { task ->
+    internal val executor = Executors.newSingleThreadExecutor { task ->
         Thread(task, "OeaLauncherEngine").apply { isDaemon = true }
     }
     private val _state = MutableStateFlow(EngineState())
@@ -169,6 +170,7 @@ class OeaLauncherEngine(context: Context) {
                         appCount = lastBoundApps.size,
                         lastSuccessfulLoadMillis = System.currentTimeMillis()
 )
+                    syncCloneHomePins()
                     workspace.setAppLoadStatus(null)
                     preloadIcons(apps)
                     persistCatalogue(apps)
@@ -243,9 +245,59 @@ class OeaLauncherEngine(context: Context) {
             .onFailure { Log.w(TAG, "Could not queue launcher icon preload", it) }
     }
 
+    /** Adds/removes the real Home tile for an installed clone and persists that choice. */
+    fun setCloneHomePinned(cloneId: String, pinned: Boolean): Boolean {
+        check(Looper.myLooper() == main.looper) { "Home edits must run on the main thread" }
+        val record = OeaHnsStore.byId(appContext, cloneId) ?: return false
+        if (pinned && (!record.installed || record.secret)) return false
+        val previous = record.homePinned
+        OeaHnsStore.setHomePinnedSilently(appContext, cloneId, pinned)
+        val applied = runCatching {
+            workspace.applyCloneHomePin(record.copy(homePinned = pinned), pinned)
+        }.getOrDefault(false)
+        if (!applied) OeaHnsStore.setHomePinnedSilently(appContext, cloneId, previous)
+        reloadAsync()
+        return applied
+    }
+
+    /** Places every installed, non-secret clone that is not already somewhere on Home. */
+    fun addAllClonesToHome(): Int {
+        check(Looper.myLooper() == main.looper) { "Home edits must run on the main thread" }
+        var added = 0
+        OeaHnsStore.list(appContext).filter { it.installed && !it.secret && !it.homePinned }.forEach { record ->
+            OeaHnsStore.setHomePinnedSilently(appContext, record.id, true)
+            if (workspace.applyCloneHomePin(record.copy(homePinned = true), true)) added++
+            else OeaHnsStore.setHomePinnedSilently(appContext, record.id, false)
+        }
+        reloadAsync()
+        return added
+    }
+
+    private var syncingCloneHomes = false
+    private fun syncCloneHomePins() {
+        if (syncingCloneHomes) return
+        val records = OeaHnsStore.list(appContext).filter { it.installed && !it.secret }
+        syncingCloneHomes = true
+        try {
+            records.forEach { record ->
+                val key = OeaWorkspaceStore.key(appContext.packageName, record.virtualClassName)
+                val actuallyOnHome = workspace.isOnHome(key)
+                if (actuallyOnHome && !record.homePinned) {
+                    // Drag/drop from the drawer is also a real Home pin.
+                    OeaHnsStore.setHomePinnedSilently(appContext, record.id, true)
+                } else if (!actuallyOnHome && record.homePinned) {
+                    val ok = workspace.applyCloneHomePin(record, true)
+                    if (!ok) OeaHnsStore.setHomePinnedSilently(appContext, record.id, false)
+                }
+            }
+        } finally {
+            syncingCloneHomes = false
+        }
+    }
+
     fun launchApp(packageName: String, className: String) {
         OeaHnsStore.cloneIdFromClass(className)?.let { cloneId ->
-            OeaHnsHostActivity.open(appContext, cloneId)
+            OeaHnsStore.byId(appContext, cloneId)?.let { OeaHnsCloneLauncher.open(appContext, it) }
             return
         }
         // Central freeze guard: block any OEA-initiated launch of frozen apps.

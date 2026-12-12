@@ -53,7 +53,7 @@ import com.oea.launcher.OeaSystemToolsActivity
 import com.oea.launcher.R
 import com.oea.launcher.applock.OeaAppFreezer
 import com.oea.launcher.applock.OeaAppLockStore
-import com.oea.launcher.hns.OeaHnsHostActivity
+import com.oea.launcher.hns.OeaHnsCloneLauncher
 import com.oea.launcher.hns.OeaHnsStore
 import com.oea.launcher.assistant.OeaAssistant
 import com.oea.launcher.assistant.OeaSystemActions
@@ -63,6 +63,7 @@ import com.oea.launcher.icons.OeaIconController
 import com.oea.launcher.icons.OeaIconOverrides
 import com.oea.launcher.icons.OeaIconPickerActivity
 import com.oea.launcher.model.OeaAppInfo
+import com.oea.launcher.model.OeaAppModel
 import com.oea.launcher.notifications.OeaNotificationListener
 import com.oea.launcher.notifications.OeaNotificationState
 import com.oea.launcher.search.OeaSearchAction
@@ -1200,7 +1201,13 @@ class OeaWorkspace(context: Context) : FrameLayout(context) {
 
     /** Drawer list: visible apps in the chosen order. */
     internal fun drawerApps(): List<OeaAppInfo> {
-        val visible = apps.filterNot { store.isHidden(it.packageName, it.className) }
+        val drawerCloneIds = OeaHnsStore.list(context)
+            .filter { OeaHnsStore.visibleInDrawer(context, it) && it.installed }
+            .mapTo(HashSet()) { it.id }
+        val visible = apps.filterNot {
+            store.isHidden(it.packageName, it.className) ||
+                OeaHnsStore.cloneIdFromClass(it.className)?.let { id -> id !in drawerCloneIds } == true
+        }
         return if (store.sortMode() == OeaDataStore.SortMode.RECENT) {
             val recent = store.recentLaunches()
             visible.sortedWith(compareBy<OeaAppInfo>({ recent.indexOf(appKey(it)).let { i -> if (i < 0) Int.MAX_VALUE else i } },
@@ -2164,9 +2171,11 @@ class OeaWorkspace(context: Context) : FrameLayout(context) {
 
     private fun startApp(app: OeaAppInfo, source: View?) {
         OeaHnsStore.cloneIdFromClass(app.className)?.let { cloneId ->
-            OeaHnsHostActivity.open(context, cloneId)
-            store.recordLaunch(app.packageName, app.className)
-            if (drawerOpen) closeDrawer(animate = false)
+            OeaHnsStore.byId(context, cloneId)?.let { clone ->
+                OeaHnsCloneLauncher.open(context, clone)
+                store.recordLaunch(app.packageName, app.className)
+                if (drawerOpen) closeDrawer(animate = false)
+            }
             return
         }
         val component = ComponentName(app.packageName, app.className)
@@ -3013,10 +3022,25 @@ class OeaWorkspace(context: Context) : FrameLayout(context) {
         }
     }
 
+    private fun clearCloneHomeFlag(key: String): Boolean {
+        val className = key.substringAfter('/', "")
+        val id = OeaHnsStore.cloneIdFromClass(className) ?: return false
+        val record = OeaHnsStore.byId(context, id) ?: return false
+        if (!record.homePinned) return false
+        OeaHnsStore.setHomePinnedSilently(context, id, false)
+        return true
+    }
+
     private fun removeDragged(d: DragState) {
+        // Drag-to-remove has the same meaning as the menu's Remove from Home:
+        // do not let the next catalogue reconciliation resurrect the tile.
+        val catalogueChanged = if (d.source == Source.HOME_FOLDER) {
+            d.ref.folder?.members?.fold(false) { changed, key -> clearCloneHomeFlag(key) || changed } == true
+        } else clearCloneHomeFlag(d.key)
         val edit = Edit()
         edit.detach(d)
         edit.persist()
+        if (catalogueChanged) OeaHnsStore.notifyLauncherCatalogue(context)
         if (d.source == Source.HOME_FOLDER) toast("Folder removed. Its apps are still in the app drawer.")
     }
 
@@ -3145,11 +3169,40 @@ class OeaWorkspace(context: Context) : FrameLayout(context) {
     }
 
     internal fun addAppToHome(app: OeaAppInfo) {
-        if (ws.items().any { it.id == appKey(app) }) {
+        if (isOnHome(appKey(app))) {
             toast("${app.label} is already on Home")
             return
         }
-        if (addToHome(OeaWorkspaceStore.Item(appKey(app), app.packageName, app.className, 0, 0))) toast("Added ${app.label} to Home")
+        if (addToHome(OeaWorkspaceStore.Item(appKey(app), app.packageName, app.className, 0, 0))) {
+            OeaHnsStore.cloneIdFromClass(app.className)?.let { id ->
+                OeaHnsStore.setHomePinnedSilently(context, id, true)
+            }
+            toast("Added ${app.label} to Home")
+        }
+    }
+
+    /** Applies the actual Home layout for an installed real clone. Must run on main. */
+    internal fun applyCloneHomePin(record: OeaHnsStore.CloneRecord, pinned: Boolean): Boolean {
+        val app = OeaAppModel.syntheticClone(context.packageName, record)
+        val key = appKey(app)
+        if (pinned) {
+            if (!record.installed || record.secret) return false
+            if (appsByKey[key] == null) {
+                apps = apps + app
+                appsByKey = appsByKey + (key to app)
+            }
+            if (isOnHome(key)) return true
+            return addToHome(OeaWorkspaceStore.Item(key, app.packageName, app.className, 0, 0))
+        }
+        val edit = Edit()
+        edit.items.removeAll { it.id == key }
+        edit.dock.removeAll { it == key }
+        edit.folders.forEachIndexed { index, folder ->
+            if (key in folder.members) edit.folders[index] = folder.copy(members = folder.members.filterNot { it == key })
+        }
+        edit.persist()
+        rebuild()
+        return true
     }
 
     internal fun addShortcutToHome(info: ShortcutInfo) {
@@ -3184,6 +3237,10 @@ class OeaWorkspace(context: Context) : FrameLayout(context) {
     }
 
     internal fun removeHomeItem(ref: TileRef) {
+        var catalogueChanged = ref.folder?.members?.fold(false) { changed, key ->
+            clearCloneHomeFlag(key) || changed
+        } == true
+        ref.app?.let { app -> catalogueChanged = clearCloneHomeFlag(appKey(app)) || catalogueChanged }
         val edit = Edit()
         when {
             ref.memberOf != null && ref.app != null -> edit.removeFromFolder(ref.memberOf, appKey(ref.app))
@@ -3196,6 +3253,7 @@ class OeaWorkspace(context: Context) : FrameLayout(context) {
         }
         edit.persist()
         rebuild()
+        if (catalogueChanged) OeaHnsStore.notifyLauncherCatalogue(context)
     }
 
     internal fun updateFolder(folder: OeaWorkspaceStore.Folder) {

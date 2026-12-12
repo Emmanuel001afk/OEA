@@ -71,6 +71,9 @@ dependencies {
     implementation libs.kotlinx.coroutines.android
     // Scoped framework attachment for Pocket's in-process Activity runtime (Apache-2.0).
     implementation libs.android.hidden.api.bypass
+    // Apache-2.0 binary resource-table / DEX writer for coordinated real-clone identity.
+    // Pinned release (V1.4.0); dex support is guarded by unit round-trips and fail-closed checks.
+    implementation "io.github.reandroid:ARSCLib:1.4.0"
     // OEA-owned Wireless Debugging pairing and verified shell transport; no companion app.
     implementation "com.flyfishxu:kadb:2.1.1"
 

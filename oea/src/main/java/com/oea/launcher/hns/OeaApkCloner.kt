@@ -24,18 +24,13 @@ import java.util.zip.ZipFile
  * the attribute Android checks before it will place an activity on a display that
  * belongs to another app.
  *
- * Nothing large is held in memory
- * -------------------------------
- * This used to read each APK into a byte array, rebuild it into another, and sign it
- * into a third. Three copies of a 78 MB app is well past the ~128 MB heap Android
- * gives a normal process, so cloning a large app died with
- *
- *     Failed to allocate a 77810608 byte allocation with 25165824 free bytes
- *
- * before anything was written. Everything is streamed now: entries are copied one at
- * a time through an 8 KiB buffer and the signer reads and writes the file in chunks.
- * A clone of any size costs a few kilobytes of heap — a 52 MB fixture clones inside
- * a 40 MB JVM heap, using 16 MB of it.
+ * Bounded memory for binary rewriting
+ * ---------------------------------
+ * Archive copying, ZIP rebuilding and signing stream through 64 KiB buffers.
+ * resources.arsc and each DEX that actually contains package/authority literals
+ * are parsed one at a time into a scratch file (ARSCLib buffers a complete DEX),
+ * with a 32 MiB per-DEX fail-closed guard; separate app DEX files are never all
+ * retained together. Native libraries and unrelated assets remain streamed.
  *
  * The archive is rebuilt, not re-zipped
  * -------------------------------------
@@ -75,8 +70,11 @@ import java.util.zip.ZipFile
  * anything. The clone is signed with v2 instead, which is what every Android release
  * from 7.0 verifies first.
  *
- * Everything else — dex, resources, native libraries, assets — is copied byte for
- * byte. Only the manifest and the signature change.
+ * Native libraries and unrelated assets are copied byte for byte. Manifests,
+ * resources.arsc package blocks/strings, resource XML package attributes and DEX
+ * package/authority literals move together; real class descriptors and class-name
+ * literals are protected. Native or server-side signature/package checks that
+ * remain in closed-source apps are reported honestly rather than bypassed.
  */
 internal object OeaApkCloner {
 
@@ -112,40 +110,56 @@ internal object OeaApkCloner {
     fun clone(
         splits: List<Split>,
         identity: OeaApkV2Signer.Identity,
-        workDir: File
+        workDir: File,
+        requestedClonePackage: String? = null,
+        secret: Boolean = false
     ): Pair<List<Product>, Report> {
         require(splits.isNotEmpty()) { "no APKs to clone" }
         workDir.mkdirs()
 
-        var sourcePackage: String? = null
-        for (split in splits) {
-            val pkg = readManifest(split.file)?.let { OeaAxmlPatcher.packageName(it) }
-            if (pkg != null) {
-                sourcePackage = pkg
-                break
-            }
+        // Pre-pass every manifest before touching any DEX/resource: mappings in a
+        // config split must also govern literals in the base APK.
+        val patchedSplits = splits.map { split ->
+            val manifest = readManifest(split.file)
+                ?: throw IllegalArgumentException("${split.name} has no AndroidManifest.xml")
+            split to (manifest to OeaAxmlPatcher.packageName(manifest))
         }
-        val from = sourcePackage
+        val from = patchedSplits.firstOrNull { it.second.second != null }?.second?.second
             ?: throw IllegalArgumentException("none of the APKs carries a usable AndroidManifest.xml")
-        val clonePackage = OeaAxmlPatcher.suggestedClonePackage(from)
+        require(from != "com.oea.launcher" && !from.startsWith(OeaAxmlPatcher.CLONE_PACKAGE_ROOT)) {
+            "OEA itself and generated clone packages cannot be cloned"
+        }
+        val clonePackage = requestedClonePackage ?: OeaAxmlPatcher.suggestedClonePackage(from)
+        require(OeaAxmlPatcher.isValidPackageName(clonePackage) &&
+            clonePackage.startsWith(OeaAxmlPatcher.CLONE_PACKAGE_ROOT) && clonePackage != from) {
+            "Invalid independent clone package $clonePackage"
+        }
+
+        val patched = patchedSplits.map { (split, pair) ->
+            val result = OeaAxmlPatcher.patch(pair.first, clonePackage, secret)
+                ?: throw IllegalArgumentException(
+                    "${split.name}'s manifest is not in a shape OEA can rewrite safely " +
+                        "(for example, a provider authority must be a compiled string, not an unresolved reference)"
+                )
+            require(result.oldPackage == from) {
+                "${split.name} belongs to ${result.oldPackage}, not $from"
+            }
+            check(OeaAxmlPatcher.packageName(result.bytes) == clonePackage) {
+                "${split.name} manifest read-back kept the wrong package"
+            }
+            split to result
+        }
+        val plan = OeaCloneRewritePlan.from(patched.map { it.second })
 
         val notes = ArrayList<String>()
         val products = ArrayList<Product>(splits.size)
-        for (split in splits) {
-            val manifest = readManifest(split.file)
-                ?: throw IllegalArgumentException("${split.name} has no AndroidManifest.xml")
-            val patched = OeaAxmlPatcher.patch(manifest, clonePackage)
-                ?: throw IllegalArgumentException(
-                    "${split.name}'s manifest is not in a shape OEA can rewrite safely"
-                )
-            notes += "[${split.name}] " + patched.notes.joinToString("; ")
-
+        for ((split, manifest) in patched) {
+            notes += "[${split.name}] " + manifest.notes.joinToString("; ")
             val rebuilt = File(workDir, "${split.name}.unsigned.apk")
-            rebuild(split.file, patched.bytes, rebuilt, workDir)
+            val binaryNotes = rebuild(split.file, manifest.bytes, plan, rebuilt, workDir)
+            notes += binaryNotes.map { "[${split.name}] $it" }
             val signed = File(workDir, "${split.name}.apk")
             OeaApkV2Signer.signFile(rebuilt, signed, identity)
-            // The unsigned intermediate is only a stepping stone; a 78 MB app leaves
-            // two copies of itself in the cache otherwise.
             rebuilt.delete()
             products += Product(split.name, signed)
         }
@@ -175,7 +189,14 @@ internal object OeaApkCloner {
      * signature, streaming each entry and keeping its compression method and
      * alignment.
      */
-    private fun rebuild(source: File, manifest: ByteArray, out: File, workDir: File) {
+    private fun rebuild(
+        source: File,
+        manifest: ByteArray,
+        plan: OeaCloneRewritePlan,
+        out: File,
+        workDir: File
+    ): List<String> {
+        val notes = ArrayList<String>()
         ZipFile(source).use { zip ->
             ZipWriter(BufferedOutputStream(FileOutputStream(out), BUFFER), workDir).use { target ->
                 target.addDeflated("AndroidManifest.xml", time = 1L) { sink -> sink.write(manifest) }
@@ -186,20 +207,74 @@ internal object OeaApkCloner {
                     val entry = entries.nextElement()
                     if (entry.isDirectory || entry.name == "AndroidManifest.xml") continue
                     if (V1_SIGNATURE.matches(entry.name)) continue
-                    // Two entries with one name make an archive Android calls
-                    // invalid, and a repackaged APK is exactly where they appear.
                     if (!written.add(entry.name)) continue
 
                     val method = if (entry.method == ZipEntry.STORED) ZipEntry.STORED else ZipEntry.DEFLATED
                     val entryTime = if (entry.time < 0L) 0L else entry.time
+                    val rootDex = Regex("classes[0-9]*\\.dex").matches(entry.name)
+                    val isTable = entry.name == "resources.arsc"
+                    val isResourceXml = entry.name.endsWith(".xml") &&
+                        (entry.name.startsWith("res/") || entry.name.startsWith("r/"))
+
+                    if (isTable || rootDex || isResourceXml) {
+                        val transformed = File.createTempFile("oea-entry", ".bin", workDir)
+                        try {
+                            var useTransformed = false
+                            zip.getInputStream(entry).use { input ->
+                                when {
+                                    isTable -> {
+                                        val result = OeaCloneBinaryRewriter.rewriteResources(input, transformed, plan)
+                                        notes += "resources.arsc: ${result.renamedPackages} package block(s) renamed, " +
+                                            "${result.changedStrings} package/authority string(s) updated"
+                                        useTransformed = true
+                                    }
+                                    rootDex -> {
+                                        val result = OeaCloneBinaryRewriter.rewriteDex(input, transformed, entry.size, plan)
+                                        if (result.changedStrings > 0) {
+                                            notes += "${entry.name}: ${result.changedStrings} package/authority literal(s) updated; " +
+                                                "${result.protectedClassNames} real class descriptor(s) protected"
+                                            useTransformed = true
+                                        }
+                                    }
+                                    else -> {
+                                        // Resource XML is small (paths, authenticator and sync-adapter
+                                        // declarations); cap defensive reads even for a malformed ZIP.
+                                        require(entry.size in 0..(4L * 1024L * 1024L)) {
+                                            "${entry.name} is too large to be a compiled XML resource"
+                                        }
+                                        val raw = input.readBytes()
+                                        val patchedXml = OeaAxmlPatcher.patchResourceXml(raw, plan)
+                                        if (patchedXml == null) {
+                                            notes += "${entry.name}: unsupported styled/custom XML left unchanged"
+                                        }
+                                        val (patched, count) = patchedXml ?: (raw to 0)
+                                        if (count > 0) {
+                                            transformed.writeBytes(patched)
+                                            notes += "${entry.name}: $count package/account/authority attribute(s) updated"
+                                            useTransformed = true
+                                        }
+                                    }
+                                }
+                            }
+                            if (useTransformed) {
+                                if (method == ZipEntry.STORED) {
+                                    target.addStoredFile(entry.name, entryTime, transformed, alignmentFor(entry.name))
+                                } else {
+                                    target.addDeflated(entry.name, entryTime) { sink ->
+                                        transformed.inputStream().use { it.copyTo(sink, BUFFER) }
+                                    }
+                                }
+                                continue
+                            }
+                        } finally {
+                            transformed.delete()
+                        }
+                    }
+
                     if (method == ZipEntry.STORED) {
-                        target.addStored(
-                            entry.name,
-                            entryTime,
-                            entry.crc,
-                            entry.size,
-                            alignmentFor(entry.name)
-                        ) { sink -> zip.getInputStream(entry).use { it.copyTo(sink, BUFFER) } }
+                        target.addStored(entry.name, entryTime, entry.crc, entry.size, alignmentFor(entry.name)) { sink ->
+                            zip.getInputStream(entry).use { it.copyTo(sink, BUFFER) }
+                        }
                     } else {
                         target.addDeflated(entry.name, entryTime) { sink ->
                             zip.getInputStream(entry).use { it.copyTo(sink, BUFFER) }
@@ -208,6 +283,7 @@ internal object OeaApkCloner {
                 }
             }
         }
+        return notes
     }
 
     /**
@@ -281,6 +357,22 @@ internal object OeaApkCloner {
             offset += counted.count
             records += Record(name, ZipEntry.STORED, dosTime(time), dosDate(time),
                 crc, size, size, at, utf8)
+        }
+
+        /** Streams a transformed stored entry, computing its new size and CRC first. */
+        fun addStoredFile(name: String, time: Long, file: File, alignment: Int) {
+            val crc = CRC32()
+            file.inputStream().buffered(BUFFER).use { input ->
+                val buffer = ByteArray(BUFFER)
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    crc.update(buffer, 0, read)
+                }
+            }
+            addStored(name, time, crc.value, file.length(), alignment) { sink ->
+                file.inputStream().use { it.copyTo(sink, BUFFER) }
+            }
         }
 
         /**

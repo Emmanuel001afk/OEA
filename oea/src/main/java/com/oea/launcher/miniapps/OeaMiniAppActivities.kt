@@ -49,8 +49,5 @@ class OeaCameraActivity : OeaMiniAppActivity() {
 /** Console — the central utility: diagnostics, device, security, command system. */
 class OeaConsoleActivity : OeaMiniAppActivity() { override val appId get() = "console" }
 
-/** Voice — the launcher's own speech recognizer and speaker. */
-class OeaVoiceActivity : OeaMiniAppActivity() { override val appId get() = "voice" }
-
-/** H&S — the clone manager, multitask workspace and encrypted secret vault. */
+/** H&S — real app clones, Pocket multitasking and the encrypted secret vault. */
 class OeaHnsActivity : OeaMiniAppActivity() { override val appId get() = "hns" }

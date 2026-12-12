@@ -2,7 +2,6 @@ package com.oea.launcher.hns
 
 import android.app.Activity
 import android.app.PendingIntent
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
@@ -10,6 +9,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import com.oea.launcher.R
+import com.oea.launcher.runtime.OeaRuntime
 import java.io.File
 
 /**
@@ -50,24 +50,44 @@ internal object OeaHnsCloneInstall {
     fun request(
         context: Context,
         record: OeaHnsStore.CloneRecord,
-        thenFloat: Boolean = false
+        forceRebuild: Boolean = false,
+        remainingRepairIds: ArrayList<String> = arrayListOf()
     ) {
-        // OEA's own apps need no install: there is no clone package to build,
-        // and running the cloner over OEA's own APK would install a copy of
-        // OEA under the clone namespace. The surfaces route own apps around
-        // this already — this is the backstop for any path that does not.
-        if (record.ownApp) return
-        // A pocket-engine record is never installed: it runs inside OEA from
-        // its own instance data, and there is no package to build. The
-        // surfaces route around this already; this backstops any path that
-        // does not — the same role as the ownApp guard above it.
-        if (record.virtual) return
+        if (record.sourcePackage == context.packageName ||
+            record.sourcePackage.startsWith(OeaAxmlPatcher.CLONE_PACKAGE_ROOT)
+        ) {
+            android.util.Log.w("OeaHns", "Refused non-original clone source ${record.sourcePackage}")
+            return
+        }
         val intent = Intent(context.applicationContext, OeaHnsCloneInstallActivity::class.java)
             .putExtra(OeaHnsCloneInstallActivity.EXTRA_CLONE_ID, record.id)
-            .putExtra(OeaHnsCloneInstallActivity.EXTRA_THEN_FLOAT, thenFloat)
+            .putExtra(OeaHnsCloneInstallActivity.EXTRA_FORCE_REBUILD, forceRebuild)
+            .putStringArrayListExtra(OeaHnsCloneInstallActivity.EXTRA_REPAIR_QUEUE, remainingRepairIds)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         runCatching { context.startActivity(intent) }
             .onFailure { android.util.Log.w("OeaHns", "Clone install could not start", it) }
+    }
+
+    /** Skips deleted records without reordering or dropping the remaining repair work. */
+    internal fun <T> nextRepairRecord(
+        queue: List<String>,
+        lookup: (String) -> T?
+    ): Pair<T, ArrayList<String>>? {
+        val remaining = ArrayList(queue)
+        while (remaining.isNotEmpty()) {
+            val id = remaining.removeAt(0)
+            val record = lookup(id) ?: continue
+            return record to remaining
+        }
+        return null
+    }
+
+    /** Sequential repair queue: Android gets one install confirmation at a time. */
+    fun requestAll(context: Context, records: List<OeaHnsStore.CloneRecord>) {
+        val (first, queue) = nextRepairRecord(records.map { it.id }.distinct()) {
+            OeaHnsStore.byId(context, it)
+        } ?: return
+        request(context, first, forceRebuild = true, remainingRepairIds = queue)
     }
 
     /**
@@ -84,21 +104,39 @@ internal object OeaHnsCloneInstall {
         if (record.importedApkPath.isNotBlank()) {
             val imported = File(record.importedApkPath)
             if (!imported.isFile) throw Failure("The imported .apk is no longer in H&S storage.")
-            splits += OeaApkCloner.Split("base", imported)
+            splits += OeaApkCloner.Split("base.apk", imported)
         } else {
             val info = app.packageManager.getApplicationInfo(record.sourcePackage, 0)
             val base = File(info.sourceDir)
             if (!base.isFile) throw Failure("${record.displayLabel} has no APK on this phone to clone.")
-            splits += OeaApkCloner.Split("base", base)
+            splits += OeaApkCloner.Split("base.apk", base)
             info.splitSourceDirs?.forEachIndexed { i, dir ->
                 val split = File(dir)
-                if (split.isFile) splits += OeaApkCloner.Split("split$i", split)
+                if (split.isFile) {
+                    val fileName = split.name.takeIf { it.endsWith(".apk", true) } ?: "split_$i.apk"
+                    splits += OeaApkCloner.Split(fileName, split)
+                }
             }
         }
         val identity = OeaHnsSigningIdentity.loadOrCreate(File(app.filesDir, "hns_signing"))
-        val workDir = File(app.cacheDir, "hns_clone_work")
+        val sourceUpdatedAt = if (record.importedApkPath.isNotBlank()) {
+            File(record.importedApkPath).lastModified()
+        } else {
+            runCatching { app.packageManager.getPackageInfo(record.sourcePackage, 0).lastUpdateTime }
+                .getOrDefault(0L)
+        }
+        if (sourceUpdatedAt != record.sourceLastUpdateTime) {
+            OeaHnsStore.update(app, record.copy(sourceLastUpdateTime = sourceUpdatedAt))
+        }
+        val workDir = File(File(app.cacheDir, "hns_clone_work"), record.id)
         OeaApkCloner.cleanUp(workDir)
-        val (products, report) = OeaApkCloner.clone(splits, identity, workDir)
+        val (products, report) = OeaApkCloner.clone(
+            splits = splits,
+            identity = identity,
+            workDir = workDir,
+            requestedClonePackage = clonePackageOf(record),
+            secret = record.secret
+        )
         val signed = OeaApkV2Signer.sha1(identity.certificate.encoded)
         return Prepared(record, products, report, signed)
     }
@@ -152,16 +190,13 @@ internal object OeaHnsCloneInstall {
         context: Context,
         cloneId: String,
         clonePackage: String,
-        thenFloat: Boolean = false
+        remainingRepairIds: ArrayList<String> = arrayListOf()
     ): PendingIntent {
         val intent = Intent(context.applicationContext, OeaHnsCloneInstallActivity::class.java)
             .setAction(OeaHnsCloneInstallActivity.ACTION_INSTALL_RESULT)
             .putExtra(OeaHnsCloneInstallActivity.EXTRA_CLONE_ID, cloneId)
             .putExtra(OeaHnsCloneInstallActivity.EXTRA_CLONE_PACKAGE, clonePackage)
-            // The result intent is a different Intent object from the one that
-            // started this screen, so the "float it afterwards" instruction has to
-            // travel with it or the success handler will not know to.
-            .putExtra(OeaHnsCloneInstallActivity.EXTRA_THEN_FLOAT, thenFloat)
+            .putStringArrayListExtra(OeaHnsCloneInstallActivity.EXTRA_REPAIR_QUEUE, remainingRepairIds)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         // FLAG_MUTABLE only exists from API 31; below that a PendingIntent is
         // mutable by default, which is what the install status needs it to be.
@@ -173,64 +208,38 @@ internal object OeaHnsCloneInstall {
         return PendingIntent.getActivity(context.applicationContext, cloneId.hashCode(), intent, flags)
     }
 
-    /** Records a successful install against the clone, so Float/Split can use it. */
-    fun markInstalled(context: Context, cloneId: String, clonePackage: String) {
-        val current = OeaHnsStore.byId(context, cloneId) ?: return
-        if (current.installedPackage == clonePackage) return
-        val updated = current.copy(installedPackage = clonePackage, importedApkPath = "")
-        OeaHnsStore.update(context, updated)
-        // The clone is on the phone now, so its launcher icon can be told where it
-        // belongs. Until this ran, a fresh clone landed in the app drawer whatever
-        // the user had asked for.
-        applyLauncherVisibility(context, updated)
+    /**
+     * Records Android's verified package and applies the real OEA Home placement.
+     * Returns false only when a Home tile was requested but could not be placed.
+     */
+    fun markInstalled(context: Context, cloneId: String, clonePackage: String): Boolean {
+        val current = OeaHnsStore.byId(context, cloneId) ?: return false
+        require(clonePackage == clonePackageOf(current)) { "Install result package does not belong to this clone" }
+        val pinHome = !current.secret && (current.homePinned || OeaHnsStore.autoAddToHome(context))
+        // Keep importedApkPath: it is the source needed by Update / repair all.
+        // Do not pre-set a new Home flag: setCloneHomePinned must be able to roll
+        // placement failure back to the actual pre-install state.
+        OeaHnsStore.update(context, current.copy(installedPackage = clonePackage))
+        if (!pinHome) return true
+        val placed = runCatching { OeaRuntime.engine(context.applicationContext).setCloneHomePinned(cloneId, true) }
+            .getOrDefault(false)
+        if (!placed) {
+            OeaHnsStore.setHomePinnedSilently(context, cloneId, false)
+            android.util.Log.w("OeaHns", "Clone installed but OEA Home had no free cell for $cloneId")
+        }
+        return placed
     }
 
-    /** The package a clone of [record]'s source app always gets. */
+    /** Stable per-record Android identity; a legacy installed package stays stable across updates. */
     fun clonePackageOf(record: OeaHnsStore.CloneRecord): String =
-        OeaAxmlPatcher.suggestedClonePackage(record.sourcePackage)
+        record.installedPackage.takeIf {
+            it.startsWith(OeaAxmlPatcher.CLONE_PACKAGE_ROOT) && OeaAxmlPatcher.isValidPackageName(it)
+        } ?: OeaAxmlPatcher.clonePackageFor(record.sourcePackage, record.id)
 
-    /**
-     * Makes the phone agree with [record] about whether this clone has a Home icon.
-     *
-     * A clone is a real installed app, and its launcher activity puts it in the app
-     * drawer whether or not OEA's record says it should be there. The record is only
-     * OEA's memory of the user's choice; the component's enabled state is what the
-     * launcher actually reads. Toggling "show on OEA Home" used to rewrite only the
-     * memory, so clones stayed in the drawer after being told to stay inside H&S.
-     *
-     * Pocket clones are created with the icon off, which is what keeps them out of
-     * the drawer: the Pocket holds the copy that multitasking targets, and the apps
-     * the user deliberately cloned are the ones that belong on Home.
-     */
+    /** Components stay enabled for Android; OeaAppModel filters OEA's own drawer. */
     fun applyLauncherVisibility(context: Context, record: OeaHnsStore.CloneRecord) {
-        val pkg = record.installedPackage.ifBlank { clonePackageOf(record) }
-        if (!pkg.startsWith(OeaAxmlPatcher.CLONE_PACKAGE_ROOT)) return
-        val pm = context.packageManager
-        val launchables = runCatching {
-            pm.queryIntentActivities(
-                Intent(Intent.ACTION_MAIN)
-                    .addCategory(Intent.CATEGORY_LAUNCHER)
-                    .setPackage(pkg),
-                0
-            )
-        }.getOrDefault(emptyList())
-        if (launchables.isEmpty()) return
-        val wanted = if (record.visibleOnLauncher) {
-            PackageManager.COMPONENT_ENABLED_STATE_ENABLED
-        } else {
-            PackageManager.COMPONENT_ENABLED_STATE_DISABLED
-        }
-        launchables.forEach { resolved ->
-            runCatching {
-                pm.setComponentEnabledSetting(
-                    ComponentName(pkg, resolved.activityInfo.name),
-                    wanted,
-                    PackageManager.DONT_KILL_APP
-                )
-            }.onFailure {
-                android.util.Log.w("OeaHns", "Could not set Home visibility for $pkg", it)
-            }
-        }
+        // Deliberately no setComponentEnabledSetting(DISABLED): disabling LAUNCHER
+        // makes a real clone unlaunchable. Secret visibility is a patched category.
     }
 
     /**
@@ -276,6 +285,26 @@ internal object OeaHnsCloneInstall {
         // changed. The installer says which, and it is the system's answer to
         // give.
         return installedByOea(context, packageName)
+    }
+
+    /** Exact current-key check, required before an in-place update can preserve data. */
+    fun hasCurrentSignature(context: Context, packageName: String): Boolean {
+        if (!packageName.startsWith(OeaAxmlPatcher.CLONE_PACKAGE_ROOT)) return false
+        val info = runCatching {
+            if (Build.VERSION.SDK_INT >= 28) {
+                context.packageManager.getPackageInfo(packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+            } else {
+                @Suppress("DEPRECATION") context.packageManager.getPackageInfo(packageName, PackageManager.GET_SIGNATURES)
+            }
+        }.getOrNull() ?: return false
+        val signatures = if (Build.VERSION.SDK_INT >= 28) {
+            info.signingInfo?.apkContentsSigners ?: info.signingInfo?.signingCertificateHistory
+        } else {
+            @Suppress("DEPRECATION") info.signatures
+        } ?: return false
+        val identity = OeaHnsSigningIdentity.loadOrCreate(File(context.applicationContext.filesDir, "hns_signing"))
+        val ours = OeaApkV2Signer.sha1(identity.certificate.encoded)
+        return signatures.any { OeaApkV2Signer.sha1(it.toByteArray()) == ours }
     }
 
     /**
@@ -333,7 +362,9 @@ internal object OeaHnsCloneInstall {
      */
     fun foreignClonePackage(context: Context, record: OeaHnsStore.CloneRecord): String? {
         val pkg = clonePackageOnPhone(context, record) ?: return null
-        return if (isOurClone(context, pkg)) null else pkg
+        // Provenance is enough to launch an older OEA clone, but not to update it
+        // in place: Android requires the current signing certificate for that.
+        return if (hasCurrentSignature(context, pkg)) null else pkg
     }
 
     /**
@@ -354,11 +385,6 @@ internal object OeaHnsCloneInstall {
         phoneHasClonePackage: Boolean,
         signedByUs: Boolean
     ): OeaHnsStore.CloneRecord {
-        // OEA's own apps and Pocket apps have no clone package to reconcile.
-        // A virtual record is also scrubbed here to heal builds that copied a
-        // same-source real clone's package onto it.
-        if (record.ownApp) return record
-        if (record.virtual) return OeaHnsStore.normaliseRecord(record)
         if (record.installed) {
             // Recorded as installed. The record is only worth keeping when the phone
             // still has it and it is still ours: a package that is gone, or one that
@@ -368,25 +394,16 @@ internal object OeaHnsCloneInstall {
         }
         if (!phoneHasClonePackage || !signedByUs) return record
         return record.copy(
-            installedPackage = record.installedPackage.ifBlank { clonePackageOf(record) },
-            importedApkPath = ""
+            installedPackage = record.installedPackage.ifBlank { clonePackageOf(record) }
         )
     }
 
     /** Brings a clone record in line with what the phone actually has. */
     fun reconcile(context: Context, record: OeaHnsStore.CloneRecord): OeaHnsStore.CloneRecord {
-        if (record.virtual) {
-            val clean = OeaHnsStore.normaliseRecord(record)
-            if (clean != record) OeaHnsStore.update(context, clean)
-            return clean
-        }
         val found = clonePackageOnPhone(context, record)
         val ours = found != null && isOurClone(context, found)
         val updated = reconcileRecord(record, found != null, ours)
         if (updated != record) OeaHnsStore.update(context, updated)
-        // Also catches clones that were installed before visibility was ever applied:
-        // the first time one is opened, its icon is put where the record says.
-        if (updated.installed) applyLauncherVisibility(context, updated)
         return updated
     }
 
@@ -461,14 +478,19 @@ internal object OeaHnsCloneInstall {
      * The result Android reports a stale-package removal into, so the clone can be
      * attempted again once the name is free.
      */
-    fun staleRemovalIntent(context: Context, cloneId: String, thenFloat: Boolean): PendingIntent {
+    fun staleRemovalIntent(
+        context: Context,
+        cloneId: String,
+        remainingRepairIds: ArrayList<String> = arrayListOf()
+    ): PendingIntent {
         val intent = Intent(context.applicationContext, OeaHnsCloneInstallActivity::class.java)
             .setAction(OeaHnsCloneInstallActivity.ACTION_STALE_REMOVED)
             // Carried so the clone is attempted at most once after a removal: without
             // it, a package Android reports as removed but still has would loop.
             .putExtra(OeaHnsCloneInstallActivity.EXTRA_STALE_REMOVED, true)
             .putExtra(OeaHnsCloneInstallActivity.EXTRA_CLONE_ID, cloneId)
-            .putExtra(OeaHnsCloneInstallActivity.EXTRA_THEN_FLOAT, thenFloat)
+            .putStringArrayListExtra(OeaHnsCloneInstallActivity.EXTRA_REPAIR_QUEUE, remainingRepairIds)
+            .putExtra(OeaHnsCloneInstallActivity.EXTRA_FORCE_REBUILD, true)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         val flags = if (Build.VERSION.SDK_INT >= 31) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE

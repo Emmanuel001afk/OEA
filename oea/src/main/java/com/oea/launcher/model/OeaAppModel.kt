@@ -121,17 +121,8 @@ class OeaAppModel(private val context: Context) {
 
         val visibleClones = runCatching {
             OeaHnsStore.list(context)
-                .filter { it.visibleOnLauncher }
-                .map { clone ->
-                    OeaAppInfo(
-                        packageName = context.packageName,
-                        className = clone.virtualClassName,
-                        label = clone.displayLabel,
-                        category = -1,
-                        system = false,
-                        stamp = clone.createdAt xor clone.displayLabel.hashCode().toLong()
-                    )
-                }
+                .filter { it.installed && it.inOeaCatalogue }
+                .map { clone -> syntheticClone(context.packageName, clone) }
         }.getOrDefault(emptyList())
 
         return (realApps + visibleClones)
@@ -170,7 +161,18 @@ class OeaAppModel(private val context: Context) {
         dir.hashCode().toLong() * 31L + File(dir).lastModified()
     }.getOrDefault(0L)
 
-    private companion object {
+    companion object {
+        fun syntheticClone(hostPackage: String, clone: OeaHnsStore.CloneRecord): OeaAppInfo =
+            OeaAppInfo(
+                packageName = hostPackage,
+                className = clone.virtualClassName,
+                label = clone.displayLabel,
+                category = -1,
+                system = false,
+                stamp = clone.createdAt xor clone.displayLabel.hashCode().toLong()
+            )
+
+
         const val TAG = "OeaAppModel"
         const val CACHE_FILE = "oea_app_catalogue.json"
         const val CACHE_VERSION = 1

@@ -9,7 +9,6 @@ import android.content.pm.ApplicationInfo
 import android.content.res.Resources
 import android.os.Bundle
 import android.os.Looper
-import com.oea.launcher.hns.OeaHnsStore
 import java.io.File
 import java.lang.reflect.InvocationTargetException
 import java.util.concurrent.ConcurrentHashMap
@@ -174,7 +173,7 @@ internal class PocketEnvironment private constructor(
 
     companion object {
         /** Blocking APK/resource preparation; call off the main thread. */
-        fun create(appCtx: Context, record: OeaHnsStore.CloneRecord): PocketEnvironment {
+        fun create(appCtx: Context, record: PocketStore.PocketRecord): PocketEnvironment {
             val rawInfo = appCtx.packageManager.getApplicationInfo(record.sourcePackage, 0)
             val apks = listOf(File(rawInfo.sourceDir)) +
                 (rawInfo.splitSourceDirs?.map { File(it) } ?: emptyList())

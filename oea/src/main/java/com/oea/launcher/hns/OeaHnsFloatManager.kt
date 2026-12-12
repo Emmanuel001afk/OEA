@@ -22,10 +22,11 @@ import android.widget.TextView
 import com.oea.launcher.R
 import com.oea.launcher.icons.OeaIconController
 import com.oea.launcher.multitask.OeaFloatingWindowService
+import com.oea.launcher.multitask.OeaMultitaskTarget
 import kotlin.math.abs
 
 /**
- * OEA's native Floating App Window Manager for **H&S** Clones & OEA Workspace.
+ * OEA's Floating Window Manager for Pocket apps and native OEA mini-app Views.
  *
  * Why this works on devices where Android Freeform, Split Screen and VirtualDisplay
  * (`launchDisplayId`) are all disabled by the OEM:
@@ -46,7 +47,7 @@ object OeaHnsFloatManager {
     const val MAX_WINDOWS = 3
 
     class FloatingSession internal constructor(
-        val clone: OeaHnsStore.CloneRecord,
+        val target: OeaMultitaskTarget,
         internal val windowView: FrameLayout,
         internal val windowParams: WindowManager.LayoutParams,
         internal val bubbleView: FrameLayout,
@@ -131,17 +132,9 @@ object OeaHnsFloatManager {
      * Opens [record] immediately in an OEA floating window above whatever is on screen.
      * If that clone is already floating, restores and brings it to front.
      */
-    fun openFloating(context: Context, requested: OeaHnsStore.CloneRecord): FloatOutcome {
-        // Every third-party Float target is a Pocket. Keep a second defensive
-        // guard here for malformed legacy records: this manager has no
-        // VirtualDisplay/projection branch at all.
-        val target = OeaHnsStore.floatTarget(context, requested)
-        val record = if (!target.virtual && !target.ownApp) {
-            OeaHnsStore.ensurePocket(context, target.sourcePackage, target.sourceClass, target.label)
-        } else target
-
+    fun openFloating(context: Context, record: OeaMultitaskTarget): FloatOutcome {
         synchronized(sessions) {
-            val existing = sessions.firstOrNull { it.clone.id == record.id }
+            val existing = sessions.firstOrNull { it.target.id == record.id }
             if (existing != null) {
                 if (existing.minimised) restoreSession(existing)
                 return FloatOutcome(true, "${record.displayLabel} is open in OEA floating window.")
@@ -157,9 +150,7 @@ object OeaHnsFloatManager {
         // OEA's own apps are Views and need an Activity to be built in. Without one
         // the only thing that could be drawn is a stand-in, and a stand-in is not the
         // app — so bring a host up first and mount into it when it is ready.
-        val needsActivityHost = record.virtual ||
-            record.sourcePackage == context.applicationContext.packageName
-        if (needsActivityHost && !OeaHnsFloatHostActivity.alive()) {
+        if (!OeaHnsFloatHostActivity.alive()) {
             // Bring a host Activity up, then mount into it. If Android refuses to
             // start one, say so — a floating window that reports success and draws
             // nothing is worse than a clear failure.
@@ -179,9 +170,9 @@ object OeaHnsFloatManager {
         return openFloatingIn(context, record)
     }
 
-    private fun openFloatingIn(context: Context, record: OeaHnsStore.CloneRecord): FloatOutcome {
+    private fun openFloatingIn(context: Context, record: OeaMultitaskTarget): FloatOutcome {
         synchronized(sessions) {
-            val existing = sessions.firstOrNull { it.clone.id == record.id }
+            val existing = sessions.firstOrNull { it.target.id == record.id }
             if (existing != null) {
                 if (existing.minimised) restoreSession(existing)
                 return FloatOutcome(true, "${record.displayLabel} is open in OEA floating window.")
@@ -213,8 +204,8 @@ object OeaHnsFloatManager {
         fun dp(v: Int): Int = (v * density + 0.5f).toInt()
 
         val slotIndex = synchronized(sessions) { sessions.size }
-        val widthFraction = if (record.virtual) 0.88f else 0.80f
-        val heightFraction = if (record.virtual) 0.64f else 0.58f
+        val widthFraction = if (record.pocket) 0.88f else 0.80f
+        val heightFraction = if (record.pocket) 0.64f else 0.58f
         val maxInitW = (metrics.widthPixels - dp(12)).coerceAtLeast(1)
         val maxInitH = (metrics.heightPixels - dp(48)).coerceAtLeast(1)
         val initW = (metrics.widthPixels * widthFraction).toInt()
@@ -239,10 +230,9 @@ object OeaHnsFloatManager {
 
         val controller = OeaHnsRuntime.mount(
             baseContext = overlayCtx,
-            record = record,
+            target = record,
             hostActivity = OeaHnsFloatHostActivity.companionActivity(),
             hostActivityProvider = OeaHnsFloatHostActivity::companionActivity,
-            onInstallRequested = { clone -> OeaHnsCloneInstall.request(overlayCtx, clone) },
             onRequestClose = {
                 sessionRef?.let { closeSession(overlayCtx.applicationContext, it) }
             },
@@ -429,7 +419,7 @@ object OeaHnsFloatManager {
                 View(overlayCtx).apply {
                     background = GradientDrawable().apply {
                         shape = GradientDrawable.OVAL
-                        setColor(if (record.virtual) 0xFF6BE3B5.toInt() else 0xFF7AB8FF.toInt())
+                        setColor(if (record.pocket) 0xFF6BE3B5.toInt() else 0xFF7AB8FF.toInt())
                         setStroke(dp(2), 0xFF101726.toInt())
                     }
                 },
@@ -455,7 +445,7 @@ object OeaHnsFloatManager {
         }
 
         val created = FloatingSession(
-            clone = record,
+            target = record,
             windowView = windowRoot,
             windowParams = winParams,
             bubbleView = bubbleRoot,
@@ -486,7 +476,7 @@ object OeaHnsFloatManager {
             OeaHnsKeepAliveService.sync(overlayCtx.applicationContext)
             FloatOutcome(
                 true,
-                if (record.virtual) "Opened ${record.displayLabel} in its Pocket window."
+                if (record.pocket) "Opened ${record.displayLabel} in its Pocket window."
                 else "Opened ${record.displayLabel} in OEA floating window."
             )
         } catch (t: Throwable) {

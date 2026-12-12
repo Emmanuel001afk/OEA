@@ -20,49 +20,42 @@ import android.widget.TextView
 import com.oea.launcher.R
 import com.oea.launcher.fault.OeaFaultShield
 import com.oea.launcher.icons.OeaIconController
+import com.oea.launcher.multitask.OeaMultitaskTarget
+import com.oea.launcher.pocket.PocketStore
+import com.oea.launcher.split.OeaSplitLauncher
 import com.oea.launcher.pocket.PocketResultRouter
 import com.oea.launcher.ui.OeaInsets
 import com.oea.launcher.ui.OeaKit
 import com.oea.launcher.ui.OeaPalette
 import com.oea.launcher.ui.OeaTheme
 
-/**
- * Full-screen runner for a single H&S cloned app (opened when the user taps a
- * clone inside H&S or taps a dual-app icon on OEA Home / Drawer).
- *
- * Includes a compact top bar with Back, Reload, Desktop/Companion toggle,
- * Pop-into-Floating-Window, and Split-Screen-with-Another-App.
- */
+/** Full-screen Pocket / native OEA multitasking host. Real clones never use it. */
 class OeaHnsHostActivity : Activity() {
-
     private var controller: OeaHnsRuntime.SessionController? = null
+    private var targetId: String = ""
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val ok = OeaFaultShield.guard("hns:host:create") {
+        val ok = OeaFaultShield.guard("hns:pocket-host:create") {
+            targetId = savedInstanceState?.getString(STATE_TARGET)
+                ?: intent.getStringExtra(EXTRA_TARGET_ID).orEmpty()
+            val target = OeaMultitaskTarget.resolve(this, targetId)
+            if (target == null) { finish(); return@guard }
             val palette = OeaTheme.resolve(this)
             OeaInsets.edgeToEdge(window, lightBars = !palette.dark)
-            val cloneId = intent.getStringExtra(EXTRA_CLONE_ID)
-            val record = OeaHnsStore.byId(this, cloneId)
-            if (record == null) {
-                finish()
-                return@guard
-            }
             if (android.os.Build.VERSION.SDK_INT >= 33) {
                 runCatching {
                     onBackInvokedDispatcher.registerOnBackInvokedCallback(
                         android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT
-                    ) {
-                        if (controller?.goBack() != true) finish()
-                    }
+                    ) { if (controller?.goBack() != true) finish() }
                 }
             }
-            setContentView(buildUi(record, palette))
+            setContentView(buildUi(target, palette))
         }
         if (!ok) finish()
     }
 
-    private fun buildUi(record: OeaHnsStore.CloneRecord, palette: OeaPalette): View {
+    private fun buildUi(target: OeaMultitaskTarget, palette: OeaPalette): View {
         val kit = OeaKit(this, palette)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -80,160 +73,112 @@ class OeaHnsHostActivity : Activity() {
             v.setPadding(0, 0, 0, bars[3] + OeaInsets.ime(insets))
             insets
         }
-
         val mounted = OeaHnsRuntime.mount(
             baseContext = this,
-            record = record,
+            target = target,
             hostActivity = this,
-            onInstallRequested = { clone -> OeaHnsCloneInstall.request(this, clone) },
             onRequestClose = { if (!isFinishing) finish() },
             onRequestBackground = { moveTaskToBack(true) }
         )
         controller = mounted
-
         bar.addView(
             kit.circleIconButton(R.drawable.oic_arrow_back, "Back", palette.cardHigh, palette.text) {
                 if (!mounted.goBack()) finish()
-            },
-            LinearLayout.LayoutParams(kit.dp(36), kit.dp(36)).apply { marginEnd = kit.dp(8) }
+            }, LinearLayout.LayoutParams(kit.dp(36), kit.dp(36)).apply { marginEnd = kit.dp(8) }
         )
-
         val iconView = ImageView(this).apply {
             val icons = OeaIconController.shared(applicationContext)
-            val d = icons.peek(record.sourcePackage, record.sourceClass.ifBlank { null })
-            if (d != null) setImageDrawable(d) else {
+            val cls = target.sourceClass.ifBlank { null }
+            val cached = icons.peek(target.sourcePackage, cls)
+            if (cached != null) setImageDrawable(cached) else {
                 setImageDrawable(icons.placeholder())
-                icons.request(record.sourcePackage, record.sourceClass.ifBlank { null }) { ready ->
-                    post { setImageDrawable(ready) }
-                }
+                icons.request(target.sourcePackage, cls) { ready -> post { setImageDrawable(ready) } }
             }
             scaleType = ImageView.ScaleType.FIT_CENTER
         }
         bar.addView(iconView, LinearLayout.LayoutParams(kit.dp(24), kit.dp(24)).apply { marginEnd = kit.dp(8) })
-
         bar.addView(
             TextView(this).apply {
-                text = record.displayLabel
+                text = target.displayLabel
                 textSize = 15f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(palette.text)
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
-            },
-            LinearLayout.LayoutParams(0, -2, 1f)
+            }, LinearLayout.LayoutParams(0, -2, 1f)
         )
-
-        // Pop out into OEA Floating Window
         bar.addView(
             kit.circleIconButton(R.drawable.oic_select_window, "Float over other apps", palette.cardHigh, palette.text) {
-                val res = OeaHnsFloatManager.openFloating(this, record)
-                if (res.needsOverlayPermission) {
-                    kit.confirm(
-                        "Display over other apps",
-                        "Allow OEA to draw over other apps once so ${record.displayLabel} can float anywhere on your phone.",
-                        "Allow"
-                    ) { OeaHnsFloatManager.openOverlayPermissionSetup(this) }
-                } else if (res.success) {
-                    finish()
-                } else {
-                    android.widget.Toast.makeText(this, res.message, android.widget.Toast.LENGTH_LONG).show()
-                }
-            },
-            LinearLayout.LayoutParams(kit.dp(36), kit.dp(36)).apply { marginEnd = kit.dp(6) }
+                val result = OeaHnsFloatManager.openFloating(this, target)
+                if (result.needsOverlayPermission) {
+                    kit.confirm("Display over other apps", "Allow OEA to draw this Pocket window above other apps.", "Allow") {
+                        OeaHnsFloatManager.openOverlayPermissionSetup(this)
+                    }
+                } else if (result.success) finish()
+                else android.widget.Toast.makeText(this, result.message, android.widget.Toast.LENGTH_LONG).show()
+            }, LinearLayout.LayoutParams(kit.dp(36), kit.dp(36)).apply { marginEnd = kit.dp(6) }
         )
-
-        // More options (install clone, close)
-        bar.addView(
-            kit.circleIconButton(R.drawable.oic_more_vert, "Clone options", palette.cardHigh, palette.text) {
-                kit.sheet(record.displayLabel, if (record.virtual) "Pocket app" else "H&S Clone") { panel, dialog ->
-                    val g = kit.group(panel)
-                    val latest = OeaHnsStore.byId(this, record.id) ?: record
-                    if (!latest.installed && !latest.virtual) {
-                        kit.row(
-                            g,
-                            R.drawable.oic_check_circle_fill,
-                            "Install ${latest.displayLabel}",
-                            "Patches, signs and installs a separate real clone that Android can launch"
-                        ) {
+        if (target.pocket) {
+            bar.addView(
+                kit.circleIconButton(R.drawable.oic_more_vert, "Pocket options", palette.cardHigh, palette.text) {
+                    val pocketId = target.id.removePrefix("pocket:")
+                    kit.sheet(target.displayLabel, "Pocket · in-process app") { panel, dialog ->
+                        val group = kit.group(panel)
+                        kit.row(group, R.drawable.oic_refresh, "Reset Pocket data & sign out", "Closes this session and clears only this Pocket account") {
                             dialog.dismiss()
-                            OeaHnsCloneInstall.request(this, latest)
+                            kit.confirm("Reset ${target.displayLabel}?", "This Pocket's account and isolated files will be erased. The original app and real clones are untouched.", "Reset Pocket", destructive = true) {
+                                PocketStore.resetData(this@OeaHnsHostActivity, pocketId)
+                                finish()
+                            }
+                        }
+                        kit.row(group, R.drawable.oic_close, "Close ${target.displayLabel}", "Keep its Pocket data for next time") {
+                            dialog.dismiss(); finish()
                         }
                     }
-                    kit.row(g, R.drawable.oic_close, "Close ${record.displayLabel}", "Exit back to Home") {
-                        dialog.dismiss()
-                        finish()
-                    }
-                }
-            },
-            LinearLayout.LayoutParams(kit.dp(36), kit.dp(36))
-        )
-
+                }, LinearLayout.LayoutParams(kit.dp(36), kit.dp(36))
+            )
+        }
         root.addView(bar, LinearLayout.LayoutParams(-1, -2))
-        root.addView(
-            View(this).apply { setBackgroundColor(palette.stroke) },
-            LinearLayout.LayoutParams(-1, kit.dp(1).coerceAtLeast(1))
-        )
+        root.addView(View(this).apply { setBackgroundColor(palette.stroke) }, LinearLayout.LayoutParams(-1, kit.dp(1).coerceAtLeast(1)))
         root.addView(mounted.rootView, LinearLayout.LayoutParams(-1, 0, 1f))
         return root
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString(STATE_TARGET, targetId)
+        super.onSaveInstanceState(outState)
+    }
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         controller?.onConfigurationChanged(newConfig)
         controller?.rootView?.requestLayout()
         controller?.rootView?.requestApplyInsets()
     }
-
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         if (PocketResultRouter.dispatch(this, requestCode, resultCode, data)) return
-        @Suppress("DEPRECATION")
-        super.onActivityResult(requestCode, resultCode, data)
+        @Suppress("DEPRECATION") super.onActivityResult(requestCode, resultCode, data)
     }
-
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         if (controller?.goBack() == true) return
-        @Suppress("DEPRECATION")
-        super.onBackPressed()
+        @Suppress("DEPRECATION") super.onBackPressed()
     }
-
-    override fun onStart() {
-        super.onStart()
-        controller?.onHostStart()
-    }
-
-    override fun onResume() {
-        super.onResume()
-        controller?.onHostResume()
-    }
-
-    override fun onPause() {
-        controller?.onHostPause()
-        super.onPause()
-    }
-
-    override fun onStop() {
-        controller?.onHostStop()
-        super.onStop()
-    }
-
-    override fun onDestroy() {
-        controller?.destroy()
-        controller = null
-        super.onDestroy()
-    }
+    override fun onStart() { super.onStart(); controller?.onHostStart() }
+    override fun onResume() { super.onResume(); controller?.onHostResume() }
+    override fun onPause() { controller?.onHostPause(); super.onPause() }
+    override fun onStop() { controller?.onHostStop(); super.onStop() }
+    override fun onDestroy() { controller?.destroy(); controller = null; super.onDestroy() }
 
     companion object {
-        const val EXTRA_CLONE_ID = "clone_id"
-
-        fun intent(context: Context, cloneId: String): Intent =
+        const val EXTRA_TARGET_ID = "pocket_target_id"
+        private const val STATE_TARGET = "state_pocket_target"
+        fun intent(context: Context, targetId: String): Intent =
             Intent(context, OeaHnsHostActivity::class.java)
-                .putExtra(EXTRA_CLONE_ID, cloneId)
+                .putExtra(EXTRA_TARGET_ID, targetId)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-
-        fun open(context: Context, cloneId: String) {
-            runCatching { context.startActivity(intent(context, cloneId)) }
+        fun open(context: Context, targetId: String) {
+            runCatching { context.startActivity(intent(context, targetId)) }
         }
     }
 }
@@ -241,8 +186,7 @@ class OeaHnsHostActivity : Activity() {
 /**
  * OEA's own native Split-Screen Host (`OeaHnsSplitActivity`).
  *
- * Works 100% inside OEA on phones where Android's native split-screen is disabled
- * by the OEM or Android Go! Places two H&S / OEA apps top-and-bottom in portrait
+ * Places two Pocket / native OEA apps top-and-bottom in portrait
  * (or side-by-side in landscape) with a live draggable resize divider, Swap button,
  * per-pane Back/Reload, and Pop-to-Float!
  */
@@ -259,9 +203,9 @@ class OeaHnsSplitActivity : Activity() {
         super.onCreate(savedInstanceState)
         val ok = OeaFaultShield.guard("hns:split:create") {
             topId = savedInstanceState?.getString(STATE_TOP, null)
-                ?: intent.getStringExtra(EXTRA_TOP_CLONE_ID).orEmpty()
+                ?: intent.getStringExtra(EXTRA_TOP_TARGET_ID).orEmpty()
             bottomId = savedInstanceState?.getString(STATE_BOTTOM, null)
-                ?: intent.getStringExtra(EXTRA_BOTTOM_CLONE_ID).orEmpty()
+                ?: intent.getStringExtra(EXTRA_BOTTOM_TARGET_ID).orEmpty()
             splitRatio = savedInstanceState?.getFloat(STATE_RATIO, 0.50f) ?: 0.50f
             if (android.os.Build.VERSION.SDK_INT >= 33) {
                 runCatching {
@@ -280,8 +224,8 @@ class OeaHnsSplitActivity : Activity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        topId = intent.getStringExtra(EXTRA_TOP_CLONE_ID).orEmpty()
-        bottomId = intent.getStringExtra(EXTRA_BOTTOM_CLONE_ID).orEmpty()
+        topId = intent.getStringExtra(EXTRA_TOP_TARGET_ID).orEmpty()
+        bottomId = intent.getStringExtra(EXTRA_BOTTOM_TARGET_ID).orEmpty()
         renderSplit()
     }
 
@@ -292,10 +236,8 @@ class OeaHnsSplitActivity : Activity() {
             topController = null
             bottomController = null
         }
-        // Direct intents are normalised here as well as in OeaSplitLauncher:
-        // no caller can sneak an installed clone back onto a VirtualDisplay.
-        val topRec = OeaHnsStore.byId(this, topId)?.let { OeaHnsStore.floatTarget(this, it) }
-        val botRec = OeaHnsStore.byId(this, bottomId)?.let { OeaHnsStore.floatTarget(this, it) }
+        val topRec = OeaMultitaskTarget.resolve(this, topId)
+        val botRec = OeaMultitaskTarget.resolve(this, bottomId)
         if (topRec == null || botRec == null) {
             topController?.destroy()
             bottomController?.destroy()
@@ -304,7 +246,7 @@ class OeaHnsSplitActivity : Activity() {
             finish()
             return
         }
-        if (topRec.virtual && botRec.virtual && topRec.sourcePackage == botRec.sourcePackage) {
+        if (topRec.id == botRec.id || OeaSplitLauncher.isDuplicatePlatform(topRec, botRec, packageName)) {
             topController?.destroy()
             bottomController?.destroy()
             topController = null
@@ -349,17 +291,15 @@ class OeaHnsSplitActivity : Activity() {
         }
         val c1 = topController ?: OeaHnsRuntime.mount(
             baseContext = this,
-            record = topRec,
+            target = topRec,
             hostActivity = this,
-            onInstallRequested = { clone -> OeaHnsCloneInstall.request(this, clone) },
             onRequestClose = ::closeTopPane,
             onRequestBackground = { moveTaskToBack(true) }
         )
         val c2 = bottomController ?: OeaHnsRuntime.mount(
             baseContext = this,
-            record = botRec,
+            target = botRec,
             hostActivity = this,
-            onInstallRequested = { clone -> OeaHnsCloneInstall.request(this, clone) },
             onRequestClose = ::closeBottomPane,
             onRequestBackground = { moveTaskToBack(true) }
         )
@@ -445,7 +385,7 @@ class OeaHnsSplitActivity : Activity() {
     private fun buildPane(
         kit: OeaKit,
         palette: OeaPalette,
-        record: OeaHnsStore.CloneRecord,
+        record: OeaMultitaskTarget,
         ctrl: OeaHnsRuntime.SessionController,
         onClosePane: () -> Unit
     ): LinearLayout {
@@ -581,16 +521,16 @@ class OeaHnsSplitActivity : Activity() {
     }
 
     companion object {
-        const val EXTRA_TOP_CLONE_ID = "top_clone_id"
-        const val EXTRA_BOTTOM_CLONE_ID = "bottom_clone_id"
+        const val EXTRA_TOP_TARGET_ID = "top_clone_id"
+        const val EXTRA_BOTTOM_TARGET_ID = "bottom_clone_id"
         private const val STATE_TOP = "state_top"
         private const val STATE_BOTTOM = "state_bottom"
         private const val STATE_RATIO = "state_ratio"
 
-        fun open(context: Context, firstCloneId: String, secondCloneId: String) {
+        fun open(context: Context, firstTargetId: String, secondTargetId: String) {
             val intent = Intent(context, OeaHnsSplitActivity::class.java)
-                .putExtra(EXTRA_TOP_CLONE_ID, firstCloneId)
-                .putExtra(EXTRA_BOTTOM_CLONE_ID, secondCloneId)
+                .putExtra(EXTRA_TOP_TARGET_ID, firstTargetId)
+                .putExtra(EXTRA_BOTTOM_TARGET_ID, secondTargetId)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             runCatching { context.startActivity(intent) }
         }

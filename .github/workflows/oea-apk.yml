@@ -69,14 +69,14 @@ jobs:
             # failure nobody can act on.
             # Kotlin errors first: they are the common case and the most specific.
             { grep -E '^e: ' "$RUNNER_TEMP/compile.log" || true; } | head -60 | while IFS= read -r line; do
-              printf '::error::%s\n' "${line//%/%25}"
+              printf '::error::%s\\n' "${line//%/%25}"
             done
             # Then resource/plugin causes. Deliberately NOT '> Task' lines: Gradle
             # prints one per task and they filled the whole budget, so a compile
             # error reached the summary as forty lines of "Task ... UP-TO-DATE".
             { grep -nE 'Caused by|Suppressed|Unable to get|Android resource|aapt2?|error:|\* What went wrong|FAILED' "$RUNNER_TEMP/compile.log" \
                 | grep -vE '^[0-9]+:> Task' || true; } | head -40 | while IFS= read -r line; do
-              printf '::error::%s\n' "${line//%/%25}"
+              printf '::error::%s\\n' "${line//%/%25}"
             done
             exit 1
           fi
@@ -89,11 +89,11 @@ jobs:
           set -o pipefail
           if ! ./gradlew :oea:processDebugResources --stacktrace 2>&1 | tee "$RUNNER_TEMP/res.log"; then
             { grep -nE 'Caused by|Suppressed|Unable to|Android resource|aapt|error:' "$RUNNER_TEMP/res.log" || true; } | head -40 | while IFS= read -r line; do
-              printf '::error::%s\n' "${line//%/%25}"
+              printf '::error::%s\\n' "${line//%/%25}"
             done
             echo "---- last 30 lines ----"
             tail -30 "$RUNNER_TEMP/res.log" | while IFS= read -r line; do
-              printf '::error::%s\n' "${line//%/%25}"
+              printf '::error::%s\\n' "${line//%/%25}"
             done
             exit 1
           fi
@@ -102,7 +102,7 @@ jobs:
           set -o pipefail
           if ! ./gradlew :oea:testDebugUnitTest --tests 'com.oea.launcher.camera.OeaCameraOpticsTest' --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle.log"; then
             { grep -E '^e: |FAILED|AssertionError|Exception:|What went wrong' "$RUNNER_TEMP/gradle.log" || true; } | head -60 | while IFS= read -r line; do
-              printf '::error::%s\n' "${line//%/%25}"
+              printf '::error::%s\\n' "${line//%/%25}"
             done
             exit 1
           fi
@@ -111,7 +111,7 @@ jobs:
           set -o pipefail
           if ! ./gradlew :oea:testDebugUnitTest --tests 'com.oea.launcher.search.OeaSearchIndexTest' --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle-search.log"; then
             { grep -E '^e: |FAILED|AssertionError|Exception:|What went wrong' "$RUNNER_TEMP/gradle-search.log" || true; } | head -60 | while IFS= read -r line; do
-              printf '::error::%s\n' "${line//%/%25}"
+              printf '::error::%s\\n' "${line//%/%25}"
             done
             exit 1
           fi
@@ -263,10 +263,9 @@ jobs:
           grep -Fq "fun restoreIfOrphaned" $SRC/gameboost/OeaGameBoostSessionState.kt
           grep -Fq "class OeaGameBoostActivity" $SRC/gameboost/OeaGameBoostActivity.kt
           grep -Fq "OeaGameBoostService.ACTION_REFRESH" $SRC/gameboost/OeaGameBoostActivity.kt
-          # Phone-app Float and Split are always in-process Pocket. Native
-          # freeform and OEM split/projection are not alternate routing modes.
-          grep -Fq "fun floatTarget(context: Context, of: CloneRecord): CloneRecord" $SRC/hns/OeaHnsStore.kt
-          grep -Fq "return ensurePocket(context, of.sourcePackage" $SRC/hns/OeaHnsStore.kt
+          # Phone-app Float and Split are always in-process Pocket. Real APK
+          # clones launch as their own Android apps and cannot occupy a pane.
+          grep -Fq "data class OeaMultitaskTarget(" $SRC/multitask/OeaMultitaskTarget.kt
           grep -Fq "PocketSession.openAsync(" $SRC/hns/OeaHnsRuntime.kt
           grep -Fq "OeaHnsSplitActivity.open(context, first.id, second.id)" $SRC/split/OeaSplitLauncher.kt
           ! grep -Fq "launchDisplayId" $SRC/hns/OeaHnsFloatManager.kt
@@ -560,7 +559,7 @@ jobs:
               --tests 'com.oea.launcher.miniapps.OeaVipFramesTest' \
               --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle-vip.log"; then
             { grep -E '^e: |FAILED|AssertionError|Exception:|What went wrong' "$RUNNER_TEMP/gradle-vip.log" || true; } | head -60 | while IFS= read -r line; do
-              printf '::error::%s\n' "${line//%/%25}"
+              printf '::error::%s\\n' "${line//%/%25}"
             done
             exit 1
           fi
@@ -858,7 +857,7 @@ jobs:
           set -o pipefail
           if ! ./gradlew :oea:testDebugUnitTest --tests 'com.oea.launcher.miniapps.OeaClockFormatTest' --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle-clock.log"; then
             { grep -E '^e: |FAILED|AssertionError|Exception:|What went wrong' "$RUNNER_TEMP/gradle-clock.log" || true; } | head -60 | while IFS= read -r line; do
-              printf '::error::%s\n' "${line//%/%25}"
+              printf '::error::%s\\n' "${line//%/%25}"
             done
             exit 1
           fi
@@ -902,7 +901,7 @@ jobs:
           set -o pipefail
           if ! ./gradlew :oea:testDebugUnitTest --tests 'com.oea.launcher.miniapps.OeaCalendarRecurrenceTest' --tests 'com.oea.launcher.miniapps.OeaCalendarIcsTest' --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle-calendar.log"; then
             { grep -E '^e: |FAILED|AssertionError|Exception:|What went wrong' "$RUNNER_TEMP/gradle-calendar.log" || true; } | head -60 | while IFS= read -r line; do
-              printf '::error::%s\n' "${line//%/%25}"
+              printf '::error::%s\\n' "${line//%/%25}"
             done
             exit 1
           fi
@@ -951,7 +950,7 @@ jobs:
           set -o pipefail
           if ! ./gradlew :oea:testDebugUnitTest --tests 'com.oea.launcher.miniapps.OeaWeatherFormatTest' --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle-weather.log"; then
             { grep -E '^e: |FAILED|AssertionError|Exception:|What went wrong' "$RUNNER_TEMP/gradle-weather.log" || true; } | head -60 | while IFS= read -r line; do
-              printf '::error::%s\n' "${line//%/%25}"
+              printf '::error::%s\\n' "${line//%/%25}"
             done
             exit 1
           fi
@@ -1006,7 +1005,7 @@ jobs:
               --tests 'com.oea.launcher.miniapps.OeaFractalProgramTest' \
               --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle-calculator.log"; then
             { grep -E '^e: |FAILED|AssertionError|Exception:|What went wrong' "$RUNNER_TEMP/gradle-calculator.log" || true; } | head -60 | while IFS= read -r line; do
-              printf '::error::%s\n' "${line//%/%25}"
+              printf '::error::%s\\n' "${line//%/%25}"
             done
             exit 1
           fi
@@ -1406,9 +1405,9 @@ jobs:
           # its own launcher filter and two entries for OEA is a visible bug.
           test "$(grep -c 'android:name=".OeaIconAlias' "$AMF")" -eq 9
           ! grep -Fq 'OeaIconAliasOcean' "$AMF"
-          # 33 launcher entries: OEA Home, the ten mini-apps, H&S (its own entry
-          # since it stopped squatting on the Voice slot), and the icon aliases.
-          test "$(grep -Fc '<category android:name="android.intent.category.LAUNCHER" />' "$AMF")" -eq 33
+          # 32 launcher entries: OEA Home, the nine mini-apps, H&S, and the nine
+          # icon aliases. Standalone Voice was removed; the Assistant is separate.
+          test "$(grep -Fc '<category android:name="android.intent.category.LAUNCHER" />' "$AMF")" -eq 32
           # Every alias ships disabled: a fresh install shows exactly one OEA icon,
           # and Home's own filter is the one that shows it.
           awk '/^[[:space:]]*<activity-alias>[[:space:]]*$/{f=1;next} /<\/activity-alias>/{f=0} f&&/android:enabled="true"/{print}' "$AMF" | grep -q . && { echo "an icon alias ships enabled"; exit 1; }
@@ -1731,9 +1730,9 @@ jobs:
           grep -Fq 'fun uninstall(context: Context, packageName: String, result: PendingIntent? = null)' "$HCI"
           grep -Fq 'ACTION_STALE_REMOVED' "$HCA"
           # Deleting a clone has to delete the app, not just the row.
-          grep -Fq 'OeaHnsCloneInstall.uninstall(context, OeaHnsCloneInstall.clonePackageOf(it))' "$HCS"
+          grep -Fq 'OeaHnsCloneInstall.uninstall(context, OeaHnsCloneInstall.clonePackageOf(removed))' "$HCS"
           # H&S asks the phone before describing a clone.
-          grep -Fq 'val clone = OeaHnsCloneInstall.reconcile(host, record)' oea/src/main/java/com/oea/launcher/hns/OeaHnsApp.kt
+          grep -Fq 'OeaHnsCloneInstall.reconcile(host,' oea/src/main/java/com/oea/launcher/hns/OeaHnsApp.kt
           grep -Fq 'fun aCloneThePhoneHasButTheRecordForgotBecomesInstalled' "$RCT"
           grep -Fq 'fun aRecordedCloneThatIsNoLongerOursIsClearedRatherThanKept' "$RCT"
           # The independent walker has to run over the patcher's real output, not only
@@ -1781,36 +1780,50 @@ jobs:
           # when the activity was reclaimed while it waited, so the views have to
           # exist before a result is handled.
           CIA=oea/src/main/java/com/oea/launcher/hns/OeaHnsCloneInstallActivity.kt
-          grep -Fq 'private fun fail(message: String)' "$CIA"
+          grep -Fq 'private fun fail(message: String, allowRetry: Boolean = true)' "$CIA"
           grep -Fq 'window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)' "$CIA"
           grep -Fq 'actionButton("Try again", 0)' "$CIA"
-          grep -Fq 'actionButton("Copy details", 1)' "$CIA"
+          grep -Fq 'actionButton("Copy diagnostics", 1)' "$CIA"
           grep -Fq 'actionButton("Close", 2) { finish() }' "$CIA"
           grep -Fq 'setTextIsSelectable(true)' "$CIA"
           grep -Fq 'build()' "$CIA"
-          grep -Fq 'if (handleResult(intent)) return@guard' "$CIA"
+          grep -Fq 'if (!handleResult(intent)) start()' "$CIA"
           ! grep -Fq 'finish = ' "$CIA"
-          ! grep -Fq 'Toast.LENGTH_LONG' "$CIA"
-          # Pocket and Clones are different engines, not movable filing labels:
-          # one virtual Pocket per platform, real clones stay on the GENERAL shelf.
+          # Failures remain on screen; a toast is used only between repair-all items.
+          grep -Fq 'Could not install clone' "$CIA"
+          # Clone and Pocket are separate stores and UIs inside H&S. Real clones
+          # never become Float/Split inputs; pickers are complete and original-only.
           HNS=oea/src/main/java/com/oea/launcher/hns/OeaHnsApp.kt
           HST=oea/src/main/java/com/oea/launcher/hns/OeaHnsStore.kt
+          PST=oea/src/main/java/com/oea/launcher/pocket/PocketStore.kt
           SPL=oea/src/main/java/com/oea/launcher/split/OeaSplitLauncher.kt
-          grep -Fq 'enum class Section' "$HST"
-          grep -Fq 'POCKET,' "$HST"
-          grep -Fq 'internal fun normaliseRecord(record: CloneRecord): CloneRecord' "$HST"
-          grep -Fq 'internal fun virtualRecord(' "$HST"
-          grep -Fq 'records.filter { !it.virtual && it.shelfLine < 0 }' "$HST"
-          grep -Fq 'PocketSession.reset(cloneId)' "$HST"
-          ! grep -Fq 'fun moveToSection(' "$HST"
+          MT=oea/src/main/java/com/oea/launcher/multitask/OeaMultitaskTarget.kt
+          PICK=oea/src/main/java/com/oea/launcher/hns/OeaOriginalAppPicker.kt
+          test -f "$PST"
+          test -f "$MT"
+          grep -Fq 'data class PocketRecord(' "$PST"
+          grep -Fq 'data class CloneRecord(' "$HST"
+          ! grep -Fq 'enum class Section' "$HST"
+          ! grep -Fq 'fun virtualRecord(' "$HST"
           ! grep -Fq 'Move to Pocket' "$HNS"
+          ! grep -Fq '.take(45)' "$HNS"
           grep -Fq 'NavItem("pocket", "Pocket"' "$HNS"
-          grep -Fq '"pocket" -> {' "$HNS"
           grep -Fq 'renderPocketTab(host, kit, body, worker, ::toast, renderActive)' "$HNS"
-          grep -Fq '"Pocket (${pocket.size})"' "$HNS"
-          grep -Fq '.filter { it.section == OeaHnsStore.Section.GENERAL }' "$HNS"
-          grep -Fq 'OeaHnsStore.floatTarget(context, requestedFirst)' "$SPL"
-          ! grep -Fq 'section = OeaHnsStore.Section.POCKET' "$SPL"
+          grep -Fq 'private fun realCloneRow(' "$HNS"
+          grep -Fq 'private fun pocketCard(' "$HNS"
+          grep -Fq 'object OeaOriginalAppCatalogue' "$PICK"
+          grep -Fq 'OeaOriginalAppPicker.show' "$HNS"
+          grep -Fq 'fun launchTargets(' "$SPL"
+          grep -Fq 'setCloneHomePinned' oea/src/main/java/com/oea/launcher/engine/OeaLauncherEngine.kt
+          grep -Fq 'applyCloneHomePin' oea/src/main/java/com/oea/launcher/workspace/OeaWorkspace.kt
+          # Coordinated binary identity is pinned to the released Apache-2.0 artifact.
+          grep -Fq 'implementation "io.github.reandroid:ARSCLib:1.4.0"' oea/build.gradle
+          grep -Fq 'requestedClonePackage = clonePackageOf(record)' "$HCI"
+          grep -Fq 'OeaCloneBinaryRewriter.rewriteResources' oea/src/main/java/com/oea/launcher/hns/OeaApkCloner.kt
+          grep -Fq 'OeaCloneBinaryRewriter.rewriteDex' oea/src/main/java/com/oea/launcher/hns/OeaApkCloner.kt
+          grep -Fq 'fun clonePackageFor(sourcePackage: String, cloneId: String)' "$AXP"
+          test -f oea/src/test/resources/axml/whatsapp-like-manifest.axml
+          python3 tools/axml-walk.py oea/src/test/resources/axml/whatsapp-like-manifest.axml
       - name: Clone manifest binary-XML tests
         run: |
           set -o pipefail
@@ -1820,7 +1833,7 @@ jobs:
           # the alignment rule AOSP enforces, across every residue class.
           if ! ./gradlew :oea:testDebugUnitTest --tests 'com.oea.launcher.hns.OeaAxmlPatcherTest' --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle-axml.log"; then
             { grep -E '^e: |FAILED|AssertionError|Exception:|What went wrong' "$RUNNER_TEMP/gradle-axml.log" || true; } | head -60 | while IFS= read -r line; do
-              printf '::error::%s\n' "${line//%/%25}"
+              printf '::error::%s\\n' "${line//%/%25}"
             done
             exit 1
           fi
@@ -1853,6 +1866,24 @@ jobs:
             com.example.app com.oea.hns.clone
           test -f oea/build/axml/patched-manifest.axml
           python3 tools/axml-walk.py oea/build/axml/patched-manifest.axml
+          python3 tools/axml-rename.py \
+            oea/src/test/resources/axml/whatsapp-like-manifest.axml \
+            oea/build/axml/patched-whatsapp-manifest.axml \
+            com.whatsapp com.oea.hns.c_walker_whatsapp
+          python3 tools/axml-walk.py oea/build/axml/patched-whatsapp-manifest.axml
+      - name: Coordinated clone resource, DEX and split APK tests
+        run: |
+          set -o pipefail
+          if ! ./gradlew :oea:testDebugUnitTest \
+            --tests 'com.oea.launcher.hns.OeaCloneRewritePlanTest' \
+            --tests 'com.oea.launcher.hns.OeaCloneBinaryRewriterTest' \
+            --tests 'com.oea.launcher.hns.OeaApkClonerTest' \
+            --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle-clone-binary.log"; then
+            { grep -E '^e: |FAILED|AssertionError|Exception:|What went wrong' "$RUNNER_TEMP/gradle-clone-binary.log" || true; } | head -80 | while IFS= read -r line; do
+              printf '::error::%s\n' "${line//%/%25}"
+            done
+            exit 1
+          fi
       - name: Clone record reconciliation tests
         run: |
           set -o pipefail
@@ -1863,9 +1894,10 @@ jobs:
           # over the copy it still had -- "An app with this clone's package is already
           # installed and was signed differently" -- which reads as Android
           # contradicting itself about a clone the user had just deleted.
-          if ! ./gradlew :oea:testDebugUnitTest --tests 'com.oea.launcher.hns.OeaHnsCloneReconcileTest' --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle-reconcile.log"; then
+          if ! ./gradlew :oea:testDebugUnitTest --tests 'com.oea.launcher.hns.OeaHnsCloneReconcileTest' \
+            --tests 'com.oea.launcher.hns.OeaHnsRepairQueueTest' --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle-reconcile.log"; then
             { grep -E '^e: |FAILED|AssertionError|Exception:|What went wrong' "$RUNNER_TEMP/gradle-reconcile.log" || true; } | head -60 | while IFS= read -r line; do
-              printf '::error::%s\n' "${line//%/%25}"
+              printf '::error::%s\\n' "${line//%/%25}"
             done
             exit 1
           fi
@@ -1876,11 +1908,11 @@ jobs:
             --tests 'com.oea.launcher.pocket.*' \
             --tests 'com.oea.launcher.hns.PocketUiRulesTest' \
             --tests 'com.oea.launcher.hns.PocketSplitPolicyTest' \
-            --tests 'com.oea.launcher.hns.OeaHnsVirtualEngineTest' \
+            --tests 'com.oea.launcher.hns.OeaMultitaskTargetTest' \
             --tests 'com.oea.launcher.hns.OeaHnsCloneReconcileTest' \
             --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle-pocket.log"; then
             { grep -E '^e: |FAILED|AssertionError|Exception:|What went wrong' "$RUNNER_TEMP/gradle-pocket.log" || true; } | head -60 | while IFS= read -r line; do
-              printf '::error::%s\n' "${line//%/%25}"
+              printf '::error::%s\\n' "${line//%/%25}"
             done
             exit 1
           fi
@@ -1919,7 +1951,7 @@ jobs:
               --tests 'com.oea.launcher.ui.OeaSpanLookupTest' \
               --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle-emage.log"; then
             { grep -E '^e: |FAILED|AssertionError|Exception:|What went wrong' "$RUNNER_TEMP/gradle-emage.log" || true; } | head -60 | while IFS= read -r line; do
-              printf '::error::%s\n' "${line//%/%25}"
+              printf '::error::%s\\n' "${line//%/%25}"
             done
             exit 1
           fi
@@ -1971,7 +2003,7 @@ jobs:
           set -o pipefail
           if ! ./gradlew :oea:testDebugUnitTest --tests 'com.oea.launcher.miniapps.OeaMessagingFactsTest' --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle-messaging.log"; then
             { grep -E '^e: |FAILED|AssertionError|Exception:|What went wrong' "$RUNNER_TEMP/gradle-messaging.log" || true; } | head -60 | while IFS= read -r line; do
-              printf '::error::%s\n' "${line//%/%25}"
+              printf '::error::%s\\n' "${line//%/%25}"
             done
             exit 1
           fi
@@ -2045,46 +2077,42 @@ jobs:
             --tests 'com.oea.launcher.miniapps.OeaFileIndexTest' \
             --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle-threat.log"; then
             { grep -E '^e: |FAILED|AssertionError|Exception:|What went wrong' "$RUNNER_TEMP/gradle-threat.log" || true; } | head -60 | while IFS= read -r line; do
-              printf '::error::%s\n' "${line//%/%25}"
+              printf '::error::%s\\n' "${line//%/%25}"
             done
             exit 1
           fi
-      - name: Verify how a clone is shown, installed and floated
+      - name: Verify real-clone launch, install and Pocket separation
         run: |
           set -euo pipefail
           RT=oea/src/main/java/com/oea/launcher/hns/OeaHnsRuntime.kt
           HO=oea/src/main/java/com/oea/launcher/hns/OeaHnsHostActivities.kt
           CI=oea/src/main/java/com/oea/launcher/hns/OeaHnsCloneInstall.kt
           CA=oea/src/main/java/com/oea/launcher/hns/OeaHnsCloneInstallActivity.kt
+          CL=oea/src/main/java/com/oea/launcher/hns/OeaHnsCloneLauncher.kt
           FL=oea/src/main/java/com/oea/launcher/hns/OeaHnsFloatManager.kt
           FH=oea/src/main/java/com/oea/launcher/hns/OeaHnsFloatHostActivity.kt
-          # An installed clone is a real app, so it must never be shown the "not
-          # installed" notice. The runtime used to fall through to that notice for
-          # every record that was not an OEA mini-app, without asking the record.
-          grep -Fq 'enum class Hosted' "$RT"
-          grep -Fq 'fun howToShow(record: OeaHnsStore.CloneRecord): Hosted' "$RT"
-          grep -Fq 'if (howToShow(record) == Hosted.NOT_INSTALLED)' "$RT"
-          grep -Fq 'if (howToShow(record) == Hosted.VIRTUAL)' "$RT"
-          # Float/Split resolve real clones back to Pocket; direct intents into
-          # the two-pane host are normalised there as a second defensive gate.
-          grep -Fq 'OeaHnsStore.floatTarget(this, it)' "$HO"
+          # Runtime hosts only typed Pocket / OEA View targets. Real clones launch
+          # their own Android packages directly and never carry a THEN_FLOAT route.
+          grep -Fq 'target: OeaMultitaskTarget' "$RT"
+          ! grep -Fq 'CloneRecord' "$RT"
+          grep -Fq 'OeaMultitaskTarget.resolve(this, topId)' "$HO"
           grep -Fq 'PocketResultRouter.dispatch' "$HO"
-          grep -Fq 'onHostStop()' "$HO"
+          grep -Fq 'OeaHnsCloneInstall.clonePackageOf(record)' "$CL"
+          grep -Fq 'Intent.FLAG_ACTIVITY_NEW_TASK' "$CL"
+          ! grep -RIn 'EXTRA_THEN_FLOAT\|thenFloat' oea/src/main/java/com/oea/launcher --include='*.kt'
+          grep -Fq 'target: OeaMultitaskTarget' "$FL"
           grep -Fq 'onHostResume()' "$FL"
-          # The installed notice offers the action that actually opens the clone.
-          grep -Fq 'private fun buildInstalledCloneNotice(' "$RT"
-          # The float host is a host, not a screen: no focus, nothing in Recents.
           grep -Fq 'FLAG_NOT_FOCUSABLE' "$FH"
           grep -Fq 'OeaHnsFloatHostActivity.release()' "$FL"
-          # An install is only reported as installed once the package is really there.
-          grep -Fq 'val reallyThere' "$CA"
-          grep -Fq 'val signingConflict' "$CA"
-          # A signing conflict offers the removal OEA can perform itself.
-          grep -Fq 'Remove the old copy and install' "$CA"
+          # Install success requires the real package, current key, resources and
+          # an enabled direct launch component—not just STATUS_SUCCESS.
+          grep -Fq 'private fun verifyInstalled(' "$CA"
+          grep -Fq 'hasCurrentSignature' "$CA"
+          grep -Fq 'OeaHnsCloneLauncher.launchIntent(this, record)' "$CA"
+          grep -Fq 'Remove old copy & install' "$CA"
           grep -Fq 'OeaHnsCloneInstall.uninstall(' "$CA"
           grep -Fq 'fun foreignClonePackage(' "$CI"
-          # The reconcile test knows how a clone is shown, not only whether it is.
-          grep -Fq 'anInstalledCloneIsHostedAsARealAppAndNotAsANotice' \
+          grep -Fq 'fun clonePackageIsStablePerRecordAndDifferentForTwoClonesOfOneOriginal' \
             oea/src/test/java/com/oea/launcher/hns/OeaHnsCloneReconcileTest.kt
       - name: Verify a subtitle that says it was written can be seen and kept
         run: |
@@ -2244,7 +2272,7 @@ jobs:
           set -o pipefail
           if ! ./gradlew :oea:testDebugUnitTest --tests 'com.oea.launcher.power.OeaBatteryMathTest' --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle-battery.log"; then
             { grep -E '^e: |FAILED|AssertionError|Exception:|What went wrong' "$RUNNER_TEMP/gradle-battery.log" || true; } | head -60 | while IFS= read -r line; do
-              printf '::error::%s\n' "${line//%/%25}"
+              printf '::error::%s\\n' "${line//%/%25}"
             done
             exit 1
           fi
@@ -2298,25 +2326,21 @@ jobs:
           grep -Fq 'battery.chargingNote' oea/src/main/java/com/oea/launcher/workspace/OeaGlanceView.kt
           test -z "$(grep -rlF 'EXTRA_LEVEL' oea/src/main/java/com/oea/launcher --include=*.kt | grep -v 'launcher/power/')"
           ! grep -rFq 'BatteryManager.isCharging' oea/src/main/java/com/oea/launcher --include=*.kt
-      - name: Note reminder and voice grammar tests
+      - name: Note reminder tests
         run: |
           set -o pipefail
-          for T in 'com.oea.launcher.miniapps.OeaNoteReminderPlanTest' 'com.oea.launcher.voice.OeaVoiceGrammarTest'; do
-            if ! ./gradlew :oea:testDebugUnitTest --tests "$T" --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle-notes-voice.log"; then
-              { grep -E '^e: |FAILED|AssertionError|Exception:|What went wrong' "$RUNNER_TEMP/gradle-notes-voice.log" || true; } | head -60 | while IFS= read -r line; do
-                printf '::error::%s\n' "${line//%/%25}"
-              done
-              exit 1
-            fi
-          done
-      - name: Verify notes, phone, call block, freezer, voice and the arcade
+          if ! ./gradlew :oea:testDebugUnitTest --tests 'com.oea.launcher.miniapps.OeaNoteReminderPlanTest' --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle-notes.log"; then
+            { grep -E '^e: |FAILED|AssertionError|Exception:|What went wrong' "$RUNNER_TEMP/gradle-notes.log" || true; } | head -60 | while IFS= read -r line; do
+              printf '::error::%s\\n' "${line//%/%25}"
+            done
+            exit 1
+          fi
+      - name: Verify notes, phone, call block, freezer and the arcade
         run: |
           set -euo pipefail
           NOTES=oea/src/main/java/com/oea/launcher/miniapps/OeaNotesApp.kt
           REMIND=oea/src/main/java/com/oea/launcher/miniapps/OeaNoteReminders.kt
           PLAN=oea/src/main/java/com/oea/launcher/miniapps/OeaNoteReminderPlan.kt
-          GRAMMAR=oea/src/main/java/com/oea/launcher/voice/OeaVoiceGrammar.kt
-          ENGINE=oea/src/main/java/com/oea/launcher/voice/OeaSpeechEngine.kt
           SCREEN=oea/src/main/java/com/oea/launcher/callblocker/OeaCallScreeningService.kt
           INCALL=oea/src/main/java/com/oea/launcher/phone/OeaInCallActivity.kt
           TOOLS=oea/src/main/java/com/oea/launcher/OeaSystemToolsActivity.kt
@@ -2337,23 +2361,13 @@ jobs:
           grep -Fq 'enum class Action { ARM, RING_NOW, DROP }' "$PLAN"
           grep -Fq 'const val GRACE_MS' "$PLAN"
           test "$(grep -Fc '@Test' oea/src/test/java/com/oea/launcher/miniapps/OeaNoteReminderPlanTest.kt)" -ge 10
-          # The grammar is pure, and every command it can name is answered.
-          ! grep -Fq 'import android' "$GRAMMAR"
-          grep -Fq 'fun matchingApp(' "$GRAMMAR"
-          grep -Fq 'fun clockTime(' "$GRAMMAR"
-          grep -Fq 'fun durationSeconds(' "$GRAMMAR"
-          grep -Fq 'OeaVoiceGrammar.parse(raw, installedAppNames(context))' "$ENGINE"
-          for PAIR in OPEN_APP:openApp CALL_CONTACT:startCall MESSAGE_CONTACT:startMessage SET_ALARM:setAlarm SET_TIMER:setTimer PLAY_MUSIC:playMusic NAVIGATE:navigate TOGGLE_DND:toggleDnd TOGGLE_LOWMODE:toggleLowMode CHANGE_MODE:changeMode CHANGE_THEME:openThemes; do
-            grep -Fq "LauncherCommand.Type.${PAIR%%:*}" "$ENGINE"
-            grep -Fq "private fun ${PAIR##*:}(" "$ENGINE"
-          done
-          grep -Fq 'fun flashlight(' "$ENGINE"
-          # "call mum" used to open an empty dialer: the name went into an extra ACTION_DIAL ignores.
-          ! grep -Fq 'Uri.parse("tel:")).putExtra' "$ENGINE"
-          grep -Fq 'ACTION_DIAL, android.net.Uri.fromParts("tel", number, null)' "$ENGINE"
-          # "go to" is navigation unless an app is called that.
-          ! grep -Fq 'listOf("open ", "launch ", "start ", "go to ", "show ")' "$ENGINE"
-          test "$(grep -Fc '@Test' oea/src/test/java/com/oea/launcher/voice/OeaVoiceGrammarTest.kt)" -ge 12
+          # Voice is not an OEA mini-app. Notes voice notes and the separate Assistant stay intact.
+          ! grep -Fq 'OeaVoiceActivity' "$MANIFEST"
+          ! grep -Fq '"voice", "Voice"' oea/src/main/java/com/oea/launcher/miniapps/OeaMiniApps.kt
+          ! grep -rFq 'OeaMiniApps.open(context, "voice")' oea/src/main/java --include=*.kt
+          ! grep -rFq 'OeaMiniApps.open(this, "voice")' oea/src/main/java --include=*.kt
+          grep -Fq 'Voice Notes' "$NOTES"
+          grep -Fq 'OeaAssistantService' "$MANIFEST"
           # The call blocker's log keeps the number it decided about.
           grep -Fq 'noteDecision(this, verdict, rawNumber)' "$SCREEN"
           ! grep -Fq 'PRESENTATION_PAYPHONE' "$SCREEN"
@@ -2454,7 +2468,7 @@ jobs:
               grep -E '(^|[^A-Za-z])(error|Error|ERROR):' "$RUNNER_TEMP/gradle.log" | grep -vE '^e: ' || true
               grep -A4 'What went wrong' "$RUNNER_TEMP/gradle.log" || true
             } | sed 's#file:///home/runner/work/[^/]*/[^/]*/##' | awk '!seen[$0]++' | head -60 | while IFS= read -r line; do
-              printf '::error::%s\n' "${line//%/%25}"
+              printf '::error::%s\\n' "${line//%/%25}"
             done
             cat "$RUNNER_TEMP/gradle.log" | tail -n 200
             exit 1
@@ -2501,7 +2515,7 @@ jobs:
               grep -E 'FAILED|AssertionError|Exception:' "$RUNNER_TEMP/tests.log" | grep -vE '^e: ' || true
               grep -A4 'What went wrong' "$RUNNER_TEMP/tests.log" || true
             } | sed 's#file:///home/runner/work/[^/]*/[^/]*/##' | awk '!seen[$0]++' | head -60 | while IFS= read -r line; do
-              printf '::error::%s\n' "${line//%/%25}"
+              printf '::error::%s\\n' "${line//%/%25}"
             done
             exit 1
           fi
@@ -2678,7 +2692,7 @@ jobs:
             # in a log attachment.
             { grep -E -A12 '^(e: |FAILURE:|\* What went wrong:|Could not |Caused by: |.*AAR metadata)' "$RUNNER_TEMP/laptop-build.log" || true; } \
               | head -60 | while IFS= read -r line; do
-                  printf '::error::%s\n' "${line//%/%25}"
+                  printf '::error::%s\\n' "${line//%/%25}"
                 done
             exit 1
           fi

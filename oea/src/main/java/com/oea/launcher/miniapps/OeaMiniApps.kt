@@ -96,11 +96,7 @@ object OeaMiniApps {
             "console", "Console", "Central utility: diagnostics, device info, security, command system", R.drawable.ic_oea_console, OeaConsoleActivity::class.java, Style.FullBleed
         ) { host, palette -> OeaConsoleApp.build(host, palette) },
         App(
-            "voice", "Voice", "Talk to your phone — speech recognition, commands and spoken replies",
-            R.drawable.ic_oea_voice, OeaVoiceActivity::class.java, Style.FullBleed
-        ) { host, palette -> OeaVoiceApp.build(host, palette) },
-        App(
-            "hns", "H&S", "Clone apps, OEA floating & split workspace, PIN-encrypted secret vault",
+            "hns", "H&S", "Real app clones, separate Pocket workspace and PIN-encrypted secret vault",
             R.drawable.ic_oea_hns, OeaHnsActivity::class.java, Style.FullBleed
         ) { host, palette -> OeaHnsEntry.build(host, palette) }
     )

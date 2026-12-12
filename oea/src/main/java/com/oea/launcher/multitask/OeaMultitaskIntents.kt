@@ -5,7 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
 import com.oea.launcher.data.OeaDataStore
-import com.oea.launcher.hns.OeaHnsHostActivity
+import com.oea.launcher.hns.OeaHnsCloneLauncher
 import com.oea.launcher.hns.OeaHnsStore
 import com.oea.launcher.model.OeaAppInfo
 
@@ -106,8 +106,8 @@ object OeaMultitaskIntents {
     fun resolve(context: Context, packageName: String, className: String?): Intent? {
         if (packageName.isBlank()) return null
         OeaHnsStore.cloneIdFromClass(className)?.let { cloneId ->
-            if (OeaHnsStore.byId(context, cloneId) != null) {
-                return OeaHnsHostActivity.intent(context, cloneId)
+            OeaHnsStore.byId(context, cloneId)?.let { record ->
+                return OeaHnsCloneLauncher.launchIntent(context, record)
             }
         }
 
