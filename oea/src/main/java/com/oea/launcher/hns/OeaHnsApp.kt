@@ -150,7 +150,7 @@ object OeaHnsApp {
                             }
                         )
                     } else {
-                        renderPocketTab(host, kit, body, ::toast, renderActive)
+                        renderPocketTab(host, kit, body, worker, ::toast, renderActive)
                     }
                 }
                 "multitask" -> {
@@ -577,6 +577,7 @@ object OeaHnsApp {
         host: Activity,
         kit: OeaAppKit,
         body: LinearLayout,
+        worker: java.util.concurrent.ExecutorService,
         onToast: (String) -> Unit,
         onReload: () -> Unit
     ) {
