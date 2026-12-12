@@ -3,6 +3,7 @@ package com.oea.launcher.hns
 import android.app.Activity
 import android.os.Bundle
 import com.oea.launcher.fault.OeaFaultShield
+import com.oea.launcher.pocket.PocketResultRouter
 
 /**
  * A real Activity for OEA's floating windows to build their Views in.
@@ -25,9 +26,9 @@ class OeaHnsFloatHostActivity : Activity() {
         super.onCreate(savedInstanceState)
         // It is a host, not a screen. Left focusable it took focus from whatever was
         // in front of it, and left in Recents it appeared as an "OEA Floating Window"
-        // entry with nothing in it. A clone that was not OEA's own app never mounts
-        // into this activity at all — it opens through OeaLiveWindowManager — so this
-        // host exists purely to give OEA's own Views an Activity to be built in.
+        // entry with nothing in it. It is never the visible app UI itself — the
+        // overlay owns that surface — so this
+        // host gives Pocket Activities and OEA Views a real Activity owner.
         runCatching {
             window.addFlags(
                 android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
@@ -43,7 +44,22 @@ class OeaHnsFloatHostActivity : Activity() {
         }
     }
 
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        OeaHnsFloatManager.onConfigurationChanged(newConfig)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
+        if (PocketResultRouter.dispatch(this, requestCode, resultCode, data)) return
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+    }
+
     override fun onDestroy() {
+        if (isChangingConfigurations) {
+            OeaHnsFloatManager.onConfigurationChanged(resources.configuration)
+        }
         if (instance === this) instance = null
         super.onDestroy()
     }

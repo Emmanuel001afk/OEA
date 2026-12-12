@@ -269,17 +269,13 @@
         </activity-alias>
         <!-- OEA Settings: its own task, reachable from Home and as an app. -->
         <!--
-            android:allowEmbedded on OEA's own launchable apps (every app in
-            the workspace's "OEA APPS" section; the home screen deliberately
-            does not get it): verified in the Android 13/14/15 AOSP sources
-            (ActivityTaskSupervisorService.isCallerAllowedToLaunchOnDisplay)
-            that an activity can only ever be placed on an app-created
-            virtual display — which is how OEA's live windows work — if the
-            activity itself declares allowEmbedded. Third-party apps never
-            declare it, which is a platform limit OEA reports honestly; for
-            OEA's own apps this attribute is the one thing that makes the
-            OEA-managed floating window possible at all. It grants no
-            permission and changes nothing on the phone screen.
+            android:allowEmbedded on OEA's own launchable apps (the home
+            screen deliberately does not get it) permits Android to place
+            those Activities on an embedded/secondary display when the user
+            explicitly runs Stage-B diagnostics or uses a supported system
+            display. Normal Pocket Float/Split mounts in-process Views and
+            does not depend on this attribute. It grants no permission and
+            changes nothing on the phone's default display.
         -->
         <activity
             android:name=".OeaSystemToolsActivity"
@@ -762,6 +758,7 @@
             android:taskAffinity="com.oea.launcher.hns.float_host"
             android:excludeFromRecents="true"
             android:noHistory="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|density|fontScale"
             android:windowSoftInputMode="adjustResize"
             android:allowEmbedded="true" />
         <activity
@@ -786,20 +783,6 @@
             android:taskAffinity="com.oea.launcher.hns.install"
             android:theme="@style/OeaPanelTheme"
             android:windowSoftInputMode="adjustResize"
-            android:allowEmbedded="true" />
-        <!-- Two real apps side by side: each half is a private display with a
-             clone launched onto it. -->
-        <activity
-            android:name="com.oea.launcher.hns.OeaCloneSplitActivity"
-            android:exported="false"
-            android:label="OEA Split Screen"
-            android:icon="@drawable/ic_oea_hns"
-            android:roundIcon="@drawable/ic_oea_hns"
-            android:taskAffinity="com.oea.launcher.hns.clone_split"
-            android:launchMode="singleTask"
-            android:theme="@style/OeaFullscreenAppTheme"
-            android:windowSoftInputMode="adjustResize"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
             android:allowEmbedded="true" />
         <activity
             android:name="com.oea.launcher.hns.OeaHnsSplitActivity"

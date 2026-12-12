@@ -1,6 +1,6 @@
 # Pocket Virtual Engine — design
 
-Date: 2026-12-11 · Status: design accepted; **slices 1–5 shipped** (#270–#274); slice 6 checklist written, pending device sign-off — see the table below.
+Date: 2026-12-11, updated 2026-12-12 · Status: **mandatory Pocket routing integrated; device verification pending**. Slices 1–5 landed in #270–#274; subsequent lifecycle, isolation, result-routing and API 26–36 bridge work superseded the opt-in switch and native projection fallback. See `pocket-virtual-matrix-2026-12-12.md` for the current release gate.
 Decision owner: the user (two-section model: Clones stay real, Pocket goes virtual).
 
 ## Why this exists
@@ -38,38 +38,49 @@ only**.
   process's single WebView data directory; native login UI is unaffected.
 - **Containment**: a pocket crash must be a contained bomb — logged, closed,
   never taken down with the launcher (JVM-level; see Limits).
+- **Self-`ApplicationInfo` limit**: `Context.applicationInfo` and
+  `Context.dataDir` use Pocket paths, while a direct self
+  `packageManager.getApplicationInfo(...).dataDir` retains the installed
+  source path. A per-manager `mPM` proxy cannot fix this on API 31+ because
+  Android's static cache recomputes via global `ActivityThread.getPackageManager()`;
+  global hooks and a 179-method PackageManager facade were rejected as unsafe/brittle.
 
 ## Architecture
 
 Package: `com.oea.launcher.pocket` (new), plugged into existing H&S plumbing.
 
 ```
-PocketIdentity   proxy PackageManager/Context — package name, paths and
-                 ORIGINAL signing certs of the source APK, so the app's own
-                 integrity checks pass. Own data dir per instance:
-                 filesDir/pocket/<recordId>/data.
+PocketIdentity / Environment / Context
+                 Verified source APK identity and original signing certs via
+                 source-PackageManager delegation; isolated CE/DE files, DBs
+                 and preferences; Pocket-wrapped derived contexts.
 PocketRuntime    PathClassLoader over the source APK (+ split APKs), Asset
                  Manager with the source APK added, resources wrapper that
                  resolves the app's layouts/drawables against its own package.
-PocketSession    creates the app's Activity objects inside OEA's process with
-                 a hooked Instrumentation-lite (constructor + attach +
-                 lifecycle calls we make ourselves — no ActivityThread
-                 takeover in v1), then mounts the resulting View through the
-                 SAME path OEA_VIEW uses: float window, ball, split pane.
+PocketActivityStack + LifecyclePolicy / ClientBridge / FrameworkAccess
+                 Construct and attach Activity objects without an ActivityThread
+                 takeover. Policy-based lifecycle arguments, AndroidX/Fragment
+                 and host/config dispatch, per-stack synthetic task IDs, and
+                 token-filtered client-service proxies across API 26–36.
+PocketSession + ResultRouter
+                 Async mount with crash containment, lifecycle forwarding,
+                 in-process Float/Split views, and external Activity results
+                 returned through the real host Activity.
 ```
 
 Integration points (existing code, unchanged shape):
 
-- `OeaHnsStore.CloneRecord` gains `engine: REAL | VIRTUAL` (JSON default REAL,
-  so every current record is unaffected). Pocket records are created VIRTUAL
-  when the engine is available.
+- `OeaHnsStore.CloneRecord.engine` is `INSTALL` for real installed clones or
+  `VIRTUAL` for Pocket records. Existing real clones remain real; phone
+  Float/Split always resolves to one canonical `VIRTUAL` record per platform.
+  Legacy virtual/own-app records normalize on load; there is no opt-out flag.
 - `OeaHnsRuntime.howToShow`: `engine == VIRTUAL` → new `Hosted.VIRTUAL`,
-  mounted by `PocketSession` (still never `LIVE_WINDOW`, never
+  mounted by `PocketSession` (still never `REAL_APP`, never
   `NOT_INSTALLED` — there is nothing to install).
-- Float/split launchers already route own-app records in-process
-  (`openFloating`'s else-branch, `splitTarget`'s own branch); VIRTUAL records
-  take those same branches — the "Install" mis-routing class of bugs is
-  already fixed for in-process records (#266).
+- `OeaFloatingWindows` and `OeaSplitLauncher` resolve originals, real clones,
+  secret clones and `ownApp` to the canonical Pocket target. OEA mini-apps stay
+  on their in-process view controllers. Installed packages never fall back to
+  VirtualDisplay or native adjacent-task launch.
 - One instance per platform record; closing the window destroys the session
   (data persists on disk, so the account survives).
 
@@ -99,10 +110,11 @@ one UID — banking apps stay out), hidden-API breakage on Android upgrades.
 |---|-------|------------|
 | 1 | ~~`PocketIdentity`~~ **shipped**: package/signature/path proxy, per-instance data dirs (`pocket/PocketIdentity.kt`, `OeaApkSignature.Result.certs`) | ✅ unit tests: original certs returned for a signed fixture, paths are OEA-owned, no write outside instance dir |
 | 2 | ~~`PocketRuntime`~~ **shipped**: class loader + resources wrapper (`pocket/PocketRuntime.kt`) | ✅ loads a known class from a fixture APK; resources resolve `R.layout` of the source package; unit tests over the pure parts — delegation rules (platform/host parent-first, app libraries app-first), dex/asset path lists |
-| 3 | ~~Record `engine` field + `Hosted.VIRTUAL` wiring + flag (off by default)~~ **shipped**: `CloneRecord.engine` (`Engine.INSTALL`/`VIRTUAL`, JSON round-trip), `Hosted.VIRTUAL` + `howToShow` branch, pocket flag (`VIRTUAL_ENGINE_DEFAULT=false`), install-path guards (`CloneInstall.request` backstop, split/float early-returns, H&S copy) (`pocket/OeaHnsStore.kt`, `OeaHnsRuntime.kt`) | ✅ all existing tests green; VIRTUAL records never hit install paths (assert in tests: `OeaHnsVirtualEngineTest`) |
+| 3 | ~~Record `engine` field + `Hosted.VIRTUAL` wiring~~ **shipped, later made mandatory**: `CloneRecord.engine` (`INSTALL`/`VIRTUAL`, JSON round-trip), `Hosted.VIRTUAL` + `howToShow` branch, install-path guards (`CloneInstall.request` backstop, split/float early-returns, H&S copy). The draft `VIRTUAL_ENGINE_DEFAULT=false` switch was removed; `Engine.INSTALL` remains only for real clones | ✅ all existing tests green; VIRTUAL records never hit install paths (assert in tests: `OeaHnsVirtualEngineTest`) |
 | 4 | ~~`PocketSession` + float/split mounting + containment barrier~~ **shipped**: state machine + `PocketContext` proxy + `Activity.attach`-lite bridge mounted through the same `mount()` path all doors use; `PocketCrashBarrier` (stage-tagged `CrashReport`, swallow-at-every-boundary, non-delegating thread handler, watchdog) (`pocket/PocketSession.kt`, `pocket/PocketCrashBarrier.kt`) | ✅ unit tests: report identity (record/stage/component), sink-that-throws cannot crash, state transitions, watchdog verdict; on-device gate (fixture floats, ball-reopens, splits, forced throw closes one window, launcher survives) runs in slice 6's matrix |
-| 5 | ~~Pocket UI: create-virtual flow, one-per-platform rule, float-from-any-record targeting~~ **shipped**: Pocket tab "+ Add Pocket App" (device apps only, pocketed platforms excluded), `createVirtual` (idempotent — one per platform), `pocketFloatTarget` swap at every float door (`openFloating`, `launchClone`, H&S row gate), Pocket switch in H&S Settings with the native-crash limit in its copy (`OeaHnsStore.kt`, `OeaHnsApp.kt`, `OeaHnsFloatManager.kt`) | ✅ user rules from the model section hold end to end (`PocketUiRulesTest`: one-per-platform, float-from-original-and-clone → the pocket, never Home/search/drawer) |
-| 6 | On-device matrix (WhatsApp sign-in, float, split, restart persistence) + enable for the user's phone — checklist written: `docs/pocket-virtual-matrix-2026-12-12.md` | matrix signed off (pending device: steps 1–14 + crash drill + persistence, then default-on) |
+| 5 | ~~Pocket UI: create-virtual flow, one-per-platform rule, float-from-any-record targeting~~ **shipped**: Pocket tab "+ Add Pocket App" (device apps only, pocketed platforms excluded), `createVirtual` (idempotent — one per platform), `pocketFloatTarget` swap at every float door (`openFloating`, `launchClone`, H&S row gate), native-crash limit in H&S copy (the draft Pocket switch was later removed) (`OeaHnsStore.kt`, `OeaHnsApp.kt`, `OeaHnsFloatManager.kt`) | ✅ user rules from the model section hold end to end (`PocketUiRulesTest`: one-per-platform, float-from-original-and-clone → the pocket, never Home/search/drawer) |
+| 6 | Mandatory Float/Split routing, CE/DE storage isolation, lifecycle/config/result propagation, and API 26–36 token-filtered framework bridge | ✅ integrated and covered by pure-JVM/static checks; genuine Gradle/ART/device checks pending |
+| 7 | On-device matrix (WhatsApp sign-in, float, split, rotation/Swap, restart persistence) — `docs/pocket-virtual-matrix-2026-12-12.md` | ☐ pending full build, API 26–36 runtime matrix and physical Infinix XOS sign-off |
 
 ## Test plan
 

@@ -135,12 +135,6 @@ class OeaDataStore private constructor(context: Context) {
         prefs.edit().putBoolean(KEY_DRAWER_WALLPAPER_BACKGROUND, enabled).apply()
     }
 
-    /** Preferred initial size for Android-owned freeform windows. */
-    fun floatingWindowSize() = prefs.getString(KEY_FLOATING_WINDOW_SIZE, "medium")?.takeIf { it in FLOATING_WINDOW_SIZES } ?: "medium"
-    fun setFloatingWindowSize(size: String) {
-        prefs.edit().putString(KEY_FLOATING_WINDOW_SIZE, size.takeIf { it in FLOATING_WINDOW_SIZES } ?: "medium").apply()
-    }
-
     /** Optional system-wide island; requires the user's explicit overlay permission. */
     fun islandOnOtherApps() = prefs.getBoolean(KEY_ISLAND_ON_OTHER_APPS, false)
     fun setIslandOnOtherApps(enabled: Boolean) { prefs.edit().putBoolean(KEY_ISLAND_ON_OTHER_APPS, enabled).apply() }
@@ -545,8 +539,6 @@ class OeaDataStore private constructor(context: Context) {
         private const val KEY_ISLAND_CAMERA_OFFSET_Y = "island_camera_offset_y_dp"
         private const val KEY_DRAWER_WALLPAPER_BACKGROUND = "drawer_wallpaper_background"
         private const val KEY_ISLAND_ON_OTHER_APPS = "island_on_other_apps"
-        private const val KEY_FLOATING_WINDOW_SIZE = "floating_window_size"
-        private val FLOATING_WINDOW_SIZES = setOf("small", "medium", "large")
         const val ISLAND_CARD = "card"
         const val ISLAND_CAMERA = "camera"
         const val ISLAND_BOTH = "both"

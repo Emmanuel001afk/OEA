@@ -233,7 +233,7 @@ object OeaProjectionLaunch {
         val evidence = mutableListOf<OeaEvidenceLine>()
         val start = SystemClock.uptimeMillis()
         fun elapsed() = SystemClock.uptimeMillis() - start
-        val controller = OeaProjectionController { OeaLiveWindowManager.accessibilityService() }
+        val controller = OeaProjectionController { com.oea.launcher.multitask.OeaFloatingWindowService.instance() }
 
         // The display-scoped context: everything launched from here is
         // associated with the virtual display.

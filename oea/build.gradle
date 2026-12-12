@@ -69,6 +69,8 @@ dependencies {
     implementation project(":oea-games")
     implementation libs.androidx.core.ktx
     implementation libs.kotlinx.coroutines.android
+    // Scoped framework attachment for Pocket's in-process Activity runtime (Apache-2.0).
+    implementation libs.android.hidden.api.bypass
     // OEA-owned Wireless Debugging pairing and verified shell transport; no companion app.
     implementation "com.flyfishxu:kadb:2.1.1"
 

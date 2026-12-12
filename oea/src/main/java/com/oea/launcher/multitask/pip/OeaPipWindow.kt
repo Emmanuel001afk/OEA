@@ -37,13 +37,13 @@ import kotlin.math.abs
  *
  * What OEA can do is exactly what its multitasking system already does: draw
  * its own floating window above everything else. So PiP here is a floating
- * window from the same family as OEA's floating workspace and live windows —
+ * window from the same family as OEA's floating workspace and Pocket floats —
  * same window type, same drag/fling-to-edge physics, same corner resize, same
  * rule that "close" really closes.
  *
- * The difference from a live window is the pixels. A live window has to
- * project another app through a virtual display because OEA cannot otherwise
- * get at its picture. VIP is OEA's own player: OEA already owns the decoder,
+ * The difference from a Pocket float is the pixels. Pocket constructs the
+ * source app's Activity UI in-process; VIP is OEA's own player and already
+ * owns the decoder,
  * so the video goes straight into a SurfaceView held by this window — no
  * virtual display, no trampoline, no launch ladder, no per-frame copy. Fewer
  * moving parts, and it works on a phone that refuses secondary displays.
@@ -351,7 +351,7 @@ class OeaPipWindow(
     /**
      * Drag anywhere that is not a button, tap to bring the controls back,
      * fling to the nearest edge — the same physics language as OEA's floating
-     * workspace and live windows.
+     * workspace and Pocket windows.
      */
     private inner class WindowTouchListener(private val layout: View) : View.OnTouchListener {
         private var downX = 0f

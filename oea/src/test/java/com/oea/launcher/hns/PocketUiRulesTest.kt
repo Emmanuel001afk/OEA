@@ -8,20 +8,24 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * The model section's rules, as code: one pocket per platform, the float
- * door shows THE pocket from any of its records, and a pocket entry never
- * reaches Home, search or the drawer. These are the user's acceptance
- * criteria for pocket slice 5, pinned where a refactor cannot quietly
- * drop them.
+ * Pocket's standing model rules: one virtual Pocket per platform, every
+ * original/clone Float targets that Pocket, Clones remain real, and Pocket
+ * entries never reach Home/search/drawer.
  */
 class PocketUiRulesTest {
 
-    private fun real(id: String, pkg: String, installed: String = "") = OeaHnsStore.CloneRecord(
+    private fun real(
+        id: String,
+        pkg: String,
+        installed: String = "",
+        ownApp: Boolean = false
+    ) = OeaHnsStore.CloneRecord(
         id = id,
         sourcePackage = pkg,
         sourceClass = "$pkg.Main",
         label = pkg.substringAfterLast('.'),
-        installedPackage = installed
+        installedPackage = installed,
+        ownApp = ownApp
     )
 
     private fun pocket(id: String, pkg: String) = OeaHnsStore.virtualRecord(
@@ -32,8 +36,6 @@ class PocketUiRulesTest {
         now = 1_000L
     )
 
-    // ------------------------------------------------------- one per platform
-
     @Test
     fun findVirtualReturnsThePlatformSPocketAndNothingElse() {
         val original = real("c1", "com.whatsapp", installed = "com.oea.hns.whatsapp")
@@ -42,74 +44,86 @@ class PocketUiRulesTest {
         val records = listOf(original, clone, other)
 
         assertNull(OeaHnsStore.findVirtual(records, "com.whatsapp"))
-        val found = OeaHnsStore.findVirtual(records, "com.telegram")
-        assertSame(other, found)
-        // Real records never masquerade as the pocket, whatever their state.
+        assertSame(other, OeaHnsStore.findVirtual(records, "com.telegram"))
         assertNull(OeaHnsStore.findVirtual(listOf(original), "com.whatsapp"))
     }
 
-    // ------------------------------------------------ float-from-any-record
-
     @Test
-    fun floatingTheOriginalOrAnyCloneOpensThePocketInstance() {
-        val original = real("c1", "com.whatsapp", installed = "")
+    fun floatingTheOriginalOrAnyCloneAlwaysResolvesThePocketInstance() {
+        val original = real("c1", "com.whatsapp")
         val clone = real("c2", "com.whatsapp", installed = "com.oea.hns.whatsapp_2")
         val thePocket = pocket("v1", "com.whatsapp")
         val records = listOf(original, clone, thePocket)
 
-        // The rule, from both directions: the original AND any clone resolve
-        // to the one pocket — the account lives there.
-        assertSame(thePocket, OeaHnsStore.pocketFloatTarget(records, original, flagOn = true))
-        assertSame(thePocket, OeaHnsStore.pocketFloatTarget(records, clone, flagOn = true))
-        // Floating the pocket itself opens it — no swap through itself.
-        assertNull(OeaHnsStore.pocketFloatTarget(records, thePocket, flagOn = true))
-        // An app with no pocket floats exactly as it always did.
-        assertNull(OeaHnsStore.pocketFloatTarget(records, real("c9", "com.other"), flagOn = true))
-        // Switch off: every record floats as itself — existing behavior,
-        // byte for byte.
-        assertNull(OeaHnsStore.pocketFloatTarget(records, original, flagOn = false))
-        assertNull(OeaHnsStore.pocketFloatTarget(records, thePocket, flagOn = false))
+        assertSame(thePocket, OeaHnsStore.pocketFloatTarget(records, original))
+        assertSame(thePocket, OeaHnsStore.pocketFloatTarget(records, clone))
+        // The Pocket is already the target; null tells the context resolver
+        // not to add another layer of indirection.
+        assertNull(OeaHnsStore.pocketFloatTarget(records, thePocket))
+        // No existing Pocket means ensurePocket/floatTarget provisions one;
+        // it never means "fall back to this clone's projection".
+        assertNull(OeaHnsStore.pocketFloatTarget(records, real("c9", "com.other")))
+        // OEA mini-apps are already in-process and are not virtualised.
+        val own = real("own1", "com.oea.launcher", ownApp = true)
+        assertNull(OeaHnsStore.pocketFloatTarget(records + pocket("vOwn", own.sourcePackage), own))
     }
 
     @Test
-    fun theWorkspacePanelFloatDoorHonoursThePocketSwitch() {
+    fun packageOnlyFloatLookupFindsOnlyAVirtualPocket() {
         val original = real("c1", "com.whatsapp", installed = "com.whatsapp")
         val thePocket = pocket("v1", "com.whatsapp")
         val records = listOf(original, thePocket)
-        // Switch on: a panel float of WhatsApp opens THE pocket — this door
-        // takes a package, not a record, so it looks the pocket up directly.
-        assertSame(thePocket, OeaHnsStore.pocketForFloat(records, "com.whatsapp", flagOn = true))
-        // Switch off: the panel floats exactly as it always did.
-        assertNull(OeaHnsStore.pocketForFloat(records, "com.whatsapp", flagOn = false))
-        // A platform with no pocket, or a package nobody recorded: no swap.
-        assertNull(OeaHnsStore.pocketForFloat(records, "com.telegram", flagOn = true))
-        assertNull(OeaHnsStore.pocketForFloat(emptyList(), "com.whatsapp", flagOn = true))
-    }
 
-    // ----------------------------------------------------- never off-H&S
+        assertSame(thePocket, OeaHnsStore.pocketForFloat(records, "com.whatsapp"))
+        assertNull(OeaHnsStore.pocketForFloat(records, "com.telegram"))
+        assertNull(OeaHnsStore.pocketForFloat(listOf(original), "com.whatsapp"))
+    }
 
     @Test
-    fun aPocketEntryNeverReachesHomeSearchOrTheDrawer() {
-        val entry = pocket("v1", "com.whatsapp")
-        // The catalogue, drawer, search and Home all read visibleOnLauncher —
-        // false here by construction, not by remembering to hide it later.
-        assertFalse(entry.showInLauncher)
-        assertFalse(entry.visibleOnLauncher)
-        assertFalse(entry.secret) // it is not a secret; it is H&S-only by kind
-        assertEquals(OeaHnsStore.Section.POCKET, entry.section)
+    fun legacyRealRecordsMoveBackToClonesAndNeverChangeCloneNumbering() {
+        val legacyReal = real("c1", "com.whatsapp").copy(section = OeaHnsStore.Section.POCKET)
+        val migrated = OeaHnsStore.normaliseRecord(legacyReal)
+        assertFalse(migrated.virtual)
+        assertEquals(OeaHnsStore.Section.GENERAL, migrated.section)
+
+        val pocket = pocket("v1", "com.whatsapp")
+        val firstReal = real("c2", "com.whatsapp")
+        val secondReal = real("c3", "com.whatsapp")
+        val lines = OeaHnsStore.shelfLinesOf(listOf(pocket, firstReal, secondReal))
+        assertEquals(0, lines.getValue(firstReal.id))
+        assertEquals(1, lines.getValue(secondReal.id))
+        assertFalse(lines.containsKey(pocket.id))
+        assertFalse(OeaHnsStore.shelfLinesOf(listOf(pocket.copy(shelfLine = 4))).containsKey(pocket.id))
     }
 
-    // --------------------------------------------------------- record shape
+    @Test
+    fun aPocketEntryNeverReachesHomeSearchOrTheDrawerEvenIfMovedOrPolluted() {
+        val entry = pocket("v1", "com.whatsapp")
+        assertFalse(entry.showInLauncher)
+        assertFalse(entry.visibleOnLauncher)
+        assertFalse(entry.secret)
+        assertEquals(OeaHnsStore.Section.POCKET, entry.section)
+
+        val normalised = OeaHnsStore.normaliseRecord(
+            entry.copy(
+                showInLauncher = true,
+                section = OeaHnsStore.Section.GENERAL,
+                installedPackage = "com.oea.hns.whatsapp"
+            )
+        )
+        assertFalse(normalised.visibleOnLauncher)
+        assertEquals(OeaHnsStore.Section.POCKET, normalised.section)
+        assertEquals("", normalised.installedPackage)
+    }
 
     @Test
     fun aPocketEntryIsVirtualRunsInProcessAndCarriesNoShelfNumbering() {
         val entry = pocket("v1", "com.whatsapp")
         assertTrue(entry.virtual)
         assertEquals(OeaHnsStore.Engine.VIRTUAL, entry.engine)
-        // Not installed, nothing to install, and no "#N" suffix — numbering
-        // belongs to the Clones shelf, and there is only one pocket per app.
         assertFalse(entry.installed)
         assertEquals("", entry.customLabel)
         assertEquals(0L, entry.lastOpenedAt)
+        assertEquals(OeaHnsRuntime.Hosted.VIRTUAL, OeaHnsRuntime.howToShow(entry))
     }
 }

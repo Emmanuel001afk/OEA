@@ -1,6 +1,7 @@
 package com.oea.launcher.hns
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -41,7 +42,7 @@ class OeaHnsCloneReconcileTest {
     @Test
     fun anInstalledCloneIsHostedAsARealAppAndNotAsANotice() {
         val installed = record(installed = "com.oea.hns.app_a1b2c3")
-        assertEquals(OeaHnsRuntime.Hosted.LIVE_WINDOW, OeaHnsRuntime.howToShow(installed))
+        assertEquals(OeaHnsRuntime.Hosted.REAL_APP, OeaHnsRuntime.howToShow(installed))
         // Not yet installed: nothing to draw, so the honest notice is correct.
         assertEquals(OeaHnsRuntime.Hosted.NOT_INSTALLED, OeaHnsRuntime.howToShow(record()))
         // OEA's own apps are Views, installable or not.
@@ -120,6 +121,39 @@ class OeaHnsCloneReconcileTest {
             imported, phoneHasClonePackage = true, signedByUs = true
         )
         assertEquals("the imported copy is no longer needed", "", after.importedApkPath)
+    }
+
+    @Test
+    fun aRealClonePackageIsNeverAdoptedByTheSameAppsPocketRecord() {
+        val pocket = OeaHnsStore.virtualRecord(
+            id = "v1",
+            packageName = "com.example.app",
+            className = "com.example.app.Main",
+            label = "Example",
+            now = 1L
+        )
+        val after = OeaHnsCloneInstall.reconcileRecord(
+            pocket, phoneHasClonePackage = true, signedByUs = true
+        )
+        assertTrue(after.virtual)
+        assertFalse(after.installed)
+        assertEquals("", after.installedPackage)
+        assertEquals(OeaHnsRuntime.Hosted.VIRTUAL, OeaHnsRuntime.howToShow(after))
+    }
+
+    @Test
+    fun reconcileScrubsAClonePackageWrittenOntoAPocketByAnOlderBuild() {
+        val stale = record(installed = "com.oea.hns.app_aabbcc").copy(
+            id = "v1",
+            engine = OeaHnsStore.Engine.VIRTUAL,
+            section = OeaHnsStore.Section.POCKET
+        )
+        val clean = OeaHnsCloneInstall.reconcileRecord(
+            stale, phoneHasClonePackage = true, signedByUs = true
+        )
+        assertEquals("", clean.installedPackage)
+        assertFalse(clean.installed)
+        assertEquals(OeaHnsRuntime.Hosted.VIRTUAL, OeaHnsRuntime.howToShow(clean))
     }
 
     @Test

@@ -26,9 +26,6 @@ import android.widget.ScrollView
 import android.widget.LinearLayout
 import com.oea.launcher.R
 import com.oea.launcher.model.OeaAppInfo
-import com.oea.launcher.multitask.projection.OeaLiveWindowManager
-import com.oea.launcher.multitask.projection.OeaLiveWindows
-import com.oea.launcher.multitask.projection.OeaProjectionPolicy
 import kotlin.math.abs
 
 /**
@@ -52,11 +49,10 @@ import kotlin.math.abs
  *      touchable window without the separate Display-over-other-apps
  *      special access; it does not grant control of other apps' tasks.
  *
- * The service hosts an OEA-owned floating workspace with launchable
- * app shortcuts. Android does not allow an ordinary app to embed arbitrary
- * third-party Activities inside this overlay. Android 13+ cross-app activity
- * embedding also requires each target app to opt in. For arbitrary third-party
- * apps, actual floating tasks must be created by Android's freeform window manager.
+ * The service hosts an OEA-owned floating workspace with launchable shortcuts.
+ * Phone apps open through OeaHnsFloatManager's in-process Pocket controller;
+ * OEA mini-apps mount their real in-process Views. No Android freeform task or
+ * VirtualDisplay projection is used.
  *
  * THE CONTAINER (vertical stack)
  * ------------------------------
@@ -108,11 +104,6 @@ class OeaFloatingWindowService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
-        // Live app windows (experimental) also live in this service: they
-        // render a real app on an app-created virtual display inside OEA
-        // floating windows. The manager only keeps state; it draws nothing
-        // until the user starts a live window from the workspace.
-        OeaLiveWindowManager.attach(this)
         // The accessibility config (res/xml/oea_floating_window.xml)
         // is applied by the framework before this runs. The flags are
         // re-asserted at runtime so a config change can never leave
@@ -144,30 +135,51 @@ class OeaFloatingWindowService : AccessibilityService() {
 
     override fun onUnbind(intent: android.content.Intent?): Boolean {
         hideAll()
-        OeaLiveWindowManager.detach()
         instance = null
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
         hideAll()
-        OeaLiveWindowManager.detach()
         instance = null
         super.onDestroy()
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return
+        val metrics = resources.displayMetrics
+        windowRoot?.let { root ->
+            windowParams?.let { params ->
+                windowWidth = windowWidth.coerceIn(
+                    minWindowWidth().coerceAtMost(metrics.widthPixels), metrics.widthPixels
+                )
+                windowHeight = windowHeight.coerceIn(
+                    minWindowHeight().coerceAtMost(metrics.heightPixels), metrics.heightPixels
+                )
+                params.width = windowWidth
+                params.height = windowHeight
+                params.x = params.x.coerceIn(0, (metrics.widthPixels - windowWidth).coerceAtLeast(0))
+                params.y = params.y.coerceIn(0, (metrics.heightPixels - windowHeight).coerceAtLeast(0))
+                if (root.parent != null) runCatching { wm.updateViewLayout(root, params) }
+            }
+        }
+        ballRoot?.let { ball ->
+            ballParams?.let { params ->
+                params.x = params.x.coerceIn(0, (metrics.widthPixels - params.width).coerceAtLeast(0))
+                params.y = params.y.coerceIn(0, (metrics.heightPixels - params.height).coerceAtLeast(0))
+                if (ball.parent != null) runCatching { wm.updateViewLayout(ball, params) }
+            }
+        }
     }
 
     override fun onInterrupt() = Unit
 
     /**
-     * Required by AccessibilityService. The workspace itself needs no
-     * window-content events, so they are dropped unless a live app window
-     * is running — then they are forwarded (they carry the target app's
-     * state changes on the private display, which keeps projections from
-     * looking live when they are stale).
+     * Pocket needs no window-content events from other apps. Stage-B
+     * diagnostics queries Accessibility explicitly only while it is running.
      */
-    override fun onAccessibilityEvent(event: android.view.accessibility.AccessibilityEvent?) {
-        if (event != null) OeaLiveWindowManager.onAccessibilityEvent(event)
-    }
+    override fun onAccessibilityEvent(event: android.view.accessibility.AccessibilityEvent?) = Unit
 
     /**
      * Hardware-key filter (enabled by flagRequestFilterKeyEvents).
@@ -389,11 +401,9 @@ class OeaFloatingWindowService : AccessibilityService() {
     }
 
     /**
-     * OEA's overlay workspace. Tapping an app requests a real Android
-     * freeform task by default; when the user turns on live app windows
-     * (experimental), tapping instead starts an OEA live window: the real
-     * app on a private virtual display, presented and controlled through
-     * this overlay while the phone screen keeps the user's current app.
+     * OEA's overlay workspace. Tapping a phone app opens its single in-process
+     * Pocket window above the current app; tapping an OEA app mounts its real
+     * mini-app View. The workspace itself is only a launcher surface.
      *
      * The list contains OEA's OWN launchable apps first (mini-apps, tools,
      * games — everything the phone's app drawer can also open, except the
@@ -412,16 +422,12 @@ class OeaFloatingWindowService : AccessibilityService() {
             setPadding(dp(4), dp(2), dp(4), dp(6))
         })
         body.addView(TextView(this).apply {
-            text = if (OeaLiveWindows.enabled(this@OeaFloatingWindowService)) {
-                "Live windows are on: tap an app to open it here for real, on a private display. Your current app stays on the phone screen. OEA's own apps (Notes, Calculator, Messages, Phone, Clock, Weather and the rest) open here for real; other apps are marked below, because Android only lets an activity that declares allowEmbedded run on a display an app created. Long-press any app for the old freeform request."
-            } else {
-                "Tap an app to request Android freeform. This panel is a floating launcher, not an embedded app window. Android/OEM may ignore the request and open the app full-screen; tap the arrow above to shrink this panel into a small floating ball (tap the ball to reopen it) and check. Reboot after enabling freeform in Developer options."
-            }
+            text = "Tap a phone app to open or create its single Pocket instance inside OEA. No projection or Android freeform is used."
             setTextColor(0xFFD6E2F3.toInt())
             textSize = 11f
             setPadding(dp(4), 0, dp(4), dp(8))
         })
-        buildLiveWindowsHeader(body)
+        buildPocketHeader(body)
 
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val launchIntent = android.content.Intent(android.content.Intent.ACTION_MAIN).addCategory(android.content.Intent.CATEGORY_LAUNCHER)
@@ -468,15 +474,8 @@ class OeaFloatingWindowService : AccessibilityService() {
         }
 
         fun addAppRow(info: android.content.pm.ResolveInfo) {
-            // Say up front which apps Android will actually let onto the
-            // private display, instead of letting the user tap into a window
-            // that can only ever be empty. Android requires
-            // android:allowEmbedded of the activity itself; OEA's own apps
-            // declare it and third-party apps never do.
-            val blockedForLive = OeaLiveWindows.enabled(this) &&
-                OeaProjectionPolicy.check(
-                    this, info.activityInfo.packageName, info.activityInfo.name
-                ).verdict == OeaProjectionPolicy.Verdict.BLOCKED
+            val label = info.loadLabel(packageManager).toString()
+            val own = info.activityInfo.packageName == packageName
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -484,79 +483,49 @@ class OeaFloatingWindowService : AccessibilityService() {
                 isFocusable = true
                 background = android.graphics.drawable.GradientDrawable().apply {
                     setColor(0x182F80ED)
-                    cornerRadius = dp(10).toFloat()
+                    cornerRadius = dp(12).toFloat()
                 }
-                setPadding(dp(8), dp(6), dp(8), dp(6))
-                contentDescription = if (blockedForLive) {
-                    "${info.loadLabel(packageManager)} cannot be opened in a live window"
-                } else {
-                    "Request ${info.loadLabel(packageManager)} in an Android freeform window"
-                }
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+                contentDescription = if (own) "Float OEA app $label"
+                else "Open $label in its Pocket window"
             }
-            val icon = ImageView(this).apply {
-                setImageDrawable(info.loadIcon(packageManager))
-                scaleType = ImageView.ScaleType.FIT_CENTER
-            }
-            row.addView(icon, LinearLayout.LayoutParams(dp(34), dp(34)))
+            row.addView(
+                ImageView(this).apply {
+                    setImageDrawable(info.loadIcon(packageManager))
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                },
+                LinearLayout.LayoutParams(dp(36), dp(36))
+            )
             val labels = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(10), 0, 0, 0)
             }
             labels.addView(TextView(this).apply {
-                text = info.loadLabel(packageManager).toString()
-                setTextColor(if (blockedForLive) 0xFF9FB4CC.toInt() else 0xFFF1F8FF.toInt())
+                text = label
+                setTextColor(0xFFF1F8FF.toInt())
                 textSize = 13f
                 maxLines = 1
                 ellipsize = android.text.TextUtils.TruncateAt.END
             })
-            if (blockedForLive) {
-                labels.addView(TextView(this).apply {
-                    text = "No live window — " + OeaProjectionPolicy.shortNote()
-                    setTextColor(0xFFFFB86B.toInt())
-                    textSize = 10f
-                    maxLines = 2
-                })
-            }
+            labels.addView(TextView(this).apply {
+                text = if (own) "OEA app · in-process window" else "One Pocket · its own saved account"
+                setTextColor(0xFF9FB4CC.toInt())
+                textSize = 10.5f
+                maxLines = 1
+            })
             row.addView(labels, LinearLayout.LayoutParams(0, -2, 1f))
             row.setOnClickListener {
-                val label = info.loadLabel(packageManager).toString()
-                // Float-from-any-record targeting applies to this door too:
-                // a pocketed platform opens THE pocket (in-process), never a
-                // projection this phone would refuse anyway.
-                val pocket = com.oea.launcher.hns.OeaHnsStore.pocketForFloat(
-                    this, info.activityInfo.packageName
-                )
-                if (pocket != null) {
-                    val out = com.oea.launcher.hns.OeaHnsFloatManager.openFloating(this, pocket)
-                    android.widget.Toast.makeText(this, out.message, android.widget.Toast.LENGTH_LONG).show()
-                    return@setOnClickListener
-                }
-                if (OeaLiveWindows.enabled(this)) {
-                    // Pass the component this row is showing. Package alone
-                    // collapsed every OEA tool into "OEA Home".
-                    val message = OeaLiveWindowManager.start(
-                        this, info.activityInfo.packageName, label, info.activityInfo.name
-                    )
-                    android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show()
-                } else {
-                    val result = OeaMultitaskLauncher.launchFloating(
-                        this,
-                        OeaAppInfo(info.activityInfo.packageName, info.activityInfo.name, label)
-                    )
-                    android.widget.Toast.makeText(this, result.message, android.widget.Toast.LENGTH_LONG).show()
-                }
-            }
-            // Escape hatch: long-press always keeps the old freeform path.
-            row.setOnLongClickListener {
-                val label = info.loadLabel(packageManager).toString()
-                val result = OeaMultitaskLauncher.launchFloating(
+                haptic()
+                val result = OeaFloatingWindows.launchInOea(
                     this,
                     OeaAppInfo(info.activityInfo.packageName, info.activityInfo.name, label)
                 )
                 android.widget.Toast.makeText(this, result.message, android.widget.Toast.LENGTH_LONG).show()
-                true
+                // Leave only the app's own window/bubble above other apps, not
+                // the old blue workspace underneath it.
+                if (result.success) hideWindow(animate = true)
             }
-            list.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(5) })
+            list.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
         }
 
         if (mine.isEmpty() && others.isEmpty()) {
@@ -581,95 +550,17 @@ class OeaFloatingWindowService : AccessibilityService() {
         content.addView(scroll, FrameLayout.LayoutParams(-1, -1))
     }
 
-    /**
-     * The live-windows section of the workspace: an on/off pill, a capacity
-     * line, and a Restore row per running session. Toggling rebuilds the
-     * workspace so the app rows change meaning immediately.
-     */
-    private fun buildLiveWindowsHeader(body: LinearLayout) {
-        val liveOn = OeaLiveWindows.enabled(this)
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(4), dp(2), dp(4), dp(6))
-        }
-        header.addView(TextView(this).apply {
-            text = "LIVE APP WINDOWS"
-            setTextColor(if (liveOn) 0xFF7AE7C7.toInt() else 0xFF9CCEFF.toInt())
+    /** Compact status for direct Pocket windows — no projection mode or status footer. */
+    private fun buildPocketHeader(body: LinearLayout) {
+        val count = com.oea.launcher.hns.OeaHnsFloatManager.count()
+        val max = com.oea.launcher.hns.OeaHnsFloatManager.MAX_WINDOWS
+        body.addView(TextView(this).apply {
+            text = "POCKET WINDOWS  •  $count/$max OPEN"
+            setTextColor(0xFF7AE7C7.toInt())
             textSize = 10f
             typeface = Typeface.DEFAULT_BOLD
-        }, LinearLayout.LayoutParams(0, -2, 1f))
-        val toggle = TextView(this).apply {
-            text = if (liveOn) "ON ✓" else "OFF"
-            setTextColor(0xFFF1F8FF.toInt())
-            textSize = 11f
-            typeface = Typeface.DEFAULT_BOLD
-            isClickable = true
-            setPadding(dp(12), dp(6), dp(12), dp(6))
-            background = android.graphics.drawable.GradientDrawable().apply {
-                setColor(if (liveOn) 0x332DE1A0 else 0x33FFFFFF)
-                cornerRadius = dp(12).toFloat()
-            }
-            contentDescription = if (liveOn) "Turn live app windows off" else "Turn live app windows on"
-        }
-        toggle.setOnClickListener {
-            haptic()
-            OeaLiveWindows.setEnabled(this, !liveOn)
-            android.widget.Toast.makeText(
-                this,
-                if (!liveOn)
-                    "Live windows on. Tapping an app opens it here for real, on a private display."
-                else
-                    "Live windows off. Tapping an app requests Android freeform again.",
-                android.widget.Toast.LENGTH_LONG
-            ).show()
-            rebuildWorkspace()
-        }
-        header.addView(toggle, LinearLayout.LayoutParams(-2, -2))
-        body.addView(header, LinearLayout.LayoutParams(-1, -2))
-
-        val sessions = OeaLiveWindowManager.list()
-        if (liveOn) {
-            body.addView(TextView(this).apply {
-                text = "${OeaLiveWindowManager.count()} of ${OeaLiveWindowManager.MAX_WINDOWS} windows • " +
-                        (if (OeaLiveWindowManager.canStart()) "tap an app below to add one" else "close one to add another")
-                setTextColor(0xFF9CCEFF.toInt())
-                textSize = 10f
-                setPadding(dp(4), 0, dp(4), dp(4))
-            })
-            sessions.forEach { session ->
-                val row = TextView(this).apply {
-                    text = "• ${session.describe()}  —  tap to ${if (session.minimised) "restore" else "hide"}"
-                    setTextColor(0xFFD6E2F3.toInt())
-                    textSize = 11f
-                    isClickable = true
-                    setPadding(dp(8), dp(6), dp(8), dp(6))
-                    background = android.graphics.drawable.GradientDrawable().apply {
-                        setColor(0x142DE1A0)
-                        cornerRadius = dp(8).toFloat()
-                    }
-                }
-                row.setOnClickListener {
-                    haptic()
-                    if (session.minimised) session.restore() else session.onMinimise()
-                    rebuildWorkspace()
-                }
-                row.setOnLongClickListener {
-                    OeaLiveWindowManager.stop(session)
-                    android.widget.Toast.makeText(this, "Closed the ${session.appLabel} live window.", android.widget.Toast.LENGTH_SHORT).show()
-                    rebuildWorkspace()
-                    true
-                }
-                body.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
-            }
-        }
-    }
-
-    /** Rebuilds the whole workspace (used when the live-windows mode changes). */
-    private fun rebuildWorkspace() {
-        if (windowRoot == null) return
-        hideWindow(animate = false)
-        showWindow(animate = false)
+            setPadding(dp(4), dp(2), dp(4), dp(7))
+        })
     }
 
     private fun iconButton(res: Int, description: String, onClick: () -> Unit): ImageView = ImageView(this).apply {
@@ -982,26 +873,11 @@ class OeaFloatingWindowService : AccessibilityService() {
         showWindow(animate = true)
     }
 
-    /**
-     * Opens [app] from the workspace, using the only method OEA's own overlay
-     * can really deliver: a live projection window.
-     *
-     * "Float" on an app used to expand the workspace and forget which app was
-     * asked for, so the user had to find it again in the list. Returns false
-     * when live windows are off — the caller then leaves the workspace open
-     * rather than silently switching to Android freeform, which is a
-     * different method the user did not choose.
-     */
-    fun openApp(app: OeaAppInfo): String? {
-        // Float-from-any-record targeting: a pocketed platform opens THE
-        // pocket regardless of which door asked.
-        val pocket = com.oea.launcher.hns.OeaHnsStore.pocketForFloat(this, app.packageName)
-        if (pocket != null) {
-            return com.oea.launcher.hns.OeaHnsFloatManager.openFloating(this, pocket).message
-        }
-        if (!OeaLiveWindows.enabled(this)) return null
-        if (!OeaLiveWindowManager.canStart() && OeaLiveWindowManager.find(app.packageName, app.className) == null) return null
-        return OeaLiveWindowManager.start(this, app.packageName, app.label, app.className)
+    /** Opens [app] through Pocket and dismisses the picker workspace on success. */
+    fun openApp(app: OeaAppInfo): String {
+        val result = OeaFloatingWindows.launchInOea(this, app)
+        if (result.success) hideWindow(animate = true)
+        return result.message
     }
 
     /**

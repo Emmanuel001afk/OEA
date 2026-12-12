@@ -1,48 +1,101 @@
-# Pocket on-device matrix — slice 6 sign-off
+# Pocket on-device verification matrix
 
-Date: 2026-12-12 · Status: **pending device** — every step runs on the
-target phone (the Infinix/XOS device from the display-gate investigation);
-CI cannot stand in for it. Sign-off in the table below flips slice 6 to
-shipped and is the gate for turning the pocket switch on by default.
+Date: 2026-12-12 · Status: **pending Android 11+ / Infinix XOS device verification**.
 
-Prereqs: a build containing slices 1–5 installed over the existing OEA (same
-signature, upgrades in place); the original app under test (WhatsApp) **is
-installed and signed in normally** — the pocket runs the original's APK from
-its own data, it does not replace the original.
+Pocket routing is mandatory for phone Float and Split. There is no longer a
+Pocket enable switch, VirtualDisplay fallback or native adjacent-task path.
+This matrix is the release gate for calling Pocket device-verified; static
+checks and desktop JVM tests cannot reproduce ART hidden-API enforcement,
+OEM window/background-launch policy or real third-party application behavior.
 
-## Matrix
+Prerequisites:
+
+- Install the APK built from the current branch over OEA with the same signing
+  identity (upgrade in place; do not clear data).
+- Enable Android **OEA Floating Window** Accessibility service. Keep OEA's
+  notification permission enabled if the keep-alive foreground service is used.
+- Install the source app under test (WhatsApp) normally and sign into a
+  different account there than the one intended for Pocket.
+- Have two different phone platforms available for Split. A platform has one
+  Pocket account per phone, regardless of which clone/original record opens it.
+
+## Routing and compatibility
 
 | # | Step | Expected |
 |---|------|----------|
-| 1 | H&S → Settings → enable **Pocket apps (virtual)** | Switch on; its copy states the native-crash limit. Off by default everywhere until this matrix signs off. |
-| 2 | Pocket tab → **+ Add Pocket App** → pick WhatsApp | Sheet lists device apps only (no OEA, no clones); entry appears in Pocket with `Pocket app — runs inside OEA`. |
-| 3 | Pick WhatsApp a second time (via + again) | WhatsApp is not offered (one entry per app); if raced, `already has a Pocket entry` — never a second record. |
-| 4 | Check Home, search, all-apps for the pocket entry | Absent everywhere — Pocket is H&S-only. |
-| 5 | Tap the pocket entry (full-screen in H&S) | WhatsApp's own UI opens **in-process** — no install prompt, no browser stand-in. |
-| 6 | Sign up / sign in inside the pocket | Full UI stack works; TLS succeeds (OEA's INTERNET permission); after force-stopping OEA and relaunching, still signed in (instance data dir holds the session). |
-| 7 | Float from the **pocket entry** | Opens in an OEA floating window showing the pocket's account. |
-| 8 | Float from the **original** record — Home / all-apps long-press, or a row in the OEA FLOAT workspace panel — with switch on | Shows **the pocket's account** (float-from-any-record targeting), not the original's login. The workspace panel is a float door too: a pocketed platform there opens the pocket, never a projection. |
-| 9 | Float from a **clone** record of the same app with switch on | Same: the pocket's account — one instance, any door. |
-| 10 | Ball: minimise and restore the floating pocket window | Session survives; no re-login; window restores with the app's state. |
-| 11 | Split a pair including a pocketed app | The pocket's half opens in-process (or an honest pocket result — never an install offer). |
-| 12 | Crash drill: a fault thrown inside the pocket session (a throw-on-tap in a fixture app, or any pocket fault on-device) | Only that window closes, on the contained-failure notice; logcat `PocketCrash` shows `record=… component=…` naming stage + top frame; the same line is in Stability; **OEA Home stays alive**. |
-| 13 | Restart persistence: force-stop OEA → relaunch → reopen pocket | Entry still there (JSON round-trip), still signed in, no duplicate entries. |
-| 14 | Switch **off** → float the original | Behaves exactly as before this feature: original floats itself / install path as usual — no pocket swap. |
+| 1 | Upgrade over data containing old real clones and a draft Pocket entry | Real clones remain real. Legacy virtual/own-app records normalize to Pocket records; Home/search/all-apps do not show virtual Pocket entries. |
+| 2 | H&S → **Pocket** → add WhatsApp | Source APK opens in-process with no install prompt or browser stand-in. Its own UI renders inside OEA. |
+| 3 | Try adding WhatsApp again | WhatsApp is not offered a second time; racing requests cannot create two Pocket rows for one package. |
+| 4 | Check Home, search, all-apps and clone shelf numbering | Virtual Pocket entries are absent and do not consume clone shelf numbers. |
+| 5 | Sign up/sign in inside Pocket, force-stop OEA, reopen | TLS and native login UI work; the account and session survive process death. |
+| 6 | Float WhatsApp from the Pocket row | The Pocket account opens in the in-process float. No VirtualDisplay or XOS display-launch gate is involved. |
+| 7 | Float from the original package, a real clone and a secret clone | Every door opens the same Pocket account for that phone platform. A duplicate real/secret clone is never opened as a second virtual account. |
+| 8 | Open an uninstalled/installed real clone normally from H&S | Normal real-clone open/install behavior still works. Float and Split—not ordinary clone launch—are the Pocket-routed surfaces. |
+| 9 | Float OEA Notes/Calculator | Mini-app UI still works. Floating OEA itself ensures its GENERAL own-app record; it never installs a re-signed REAL clone of OEA. |
+| 10 | Split WhatsApp with another platform | Both panes render in-process. Same-platform Pocket pairs are rejected with an actionable message. |
+| 11 | Split the same OEA mini-app in both panes | Two independent mini-app controllers render; no synthetic clone is created. |
 
-## Known limits to observe (not failures)
+## Window, lifecycle and task behavior
 
-- WebView-based logins share the process's single WebView data directory
-  (documented v1 limit; native login UI — WhatsApp's — is unaffected).
-- A crash in **native code** inside the shared process is not containable —
-  step 12 only covers JVM-level faults, which is what the enable copy says.
-- Push/FCM, widgets, jobs/alarms, `android:process` apps and Play Integrity
-  are out of scope by design (see the engine doc's "What breaks").
+| # | Step | Expected |
+|---|------|----------|
+| 12 | Navigate several screens deep in a float; press Back repeatedly | AndroidX/Fragment back handling and Pocket stack navigation work; results return to the caller Activity; Back at the root minimizes/closes according to the surface policy. |
+| 13 | Minimize to the ball, background OEA, rotate the phone, then restore | The Pocket Activity receives pause/stop/start/restart/resume and configuration changes without returning to its launcher screen or losing the session. |
+| 14 | In Split, navigate in both apps, drag the divider, press **Swap**, rotate | Controllers and navigation state are preserved. Both panes receive configuration changes and resize cleanly. |
+| 15 | Launch an external picker/share Activity from Pocket and complete/cancel it | Result code/data return through the real host to the originating Pocket Activity. Closing the owner cancels outstanding result requests. |
+| 16 | Use CLEAR_TOP, `finish()`, `finishAffinity()`, task finish and `navigateUpTo` | Existing Activities are reused where requested, caller results are delivered in stack order, and task/affinity finishes close the Pocket cleanly. No launch escapes to an unintended OEA/phone task. |
+| 17 | Rapidly tap a control that starts another Activity | Reentrant launches are serialized; no duplicate/stack-corrupted Activity appears. |
+| 18 | Open three floats, then try a fourth; close one and retry | The real three-Pocket slot limit is enforced. H&S Doctor/status reports the actual Accessibility, overlay, keep-alive and slot gates. |
+| 19 | Leave one float active, then close all floats | Keep-alive runs only while an actual in-process float exists and stops after the last float closes. |
 
-## Sign-off
+## Isolation, integrity and containment
+
+| # | Step | Expected |
+|---|------|----------|
+| 20 | Inspect app-created files, databases and preferences via a fixture app | Reads/writes stay under that record's Pocket CE/DE roots. SharedPreferences names and SQLite databases/sidecars cannot collide with OEA, the original app or another Pocket. |
+| 21 | Request device-protected storage before/after unlock in a fixture | CE and DE remain separate Pocket namespaces; reset/delete clears instance files and both preference stores. |
+| 22 | Try `../`, absolute-path, database-sidecar and symlink escape probes in a fixture | Every escape is rejected or confined to the instance root; `:memory:` SQLite remains in-memory. |
+| 23 | Run an app that reads its package/signing certificate and `ApplicationInfo` | Source signing certificates are preserved; `context.applicationInfo` and `context.dataDir` report Pocket paths. Known accepted limit: a direct self `packageManager.getApplicationInfo(...).dataDir` still reports the source package path (see decision below). |
+| 24 | Run on Android 8/8.1 (26/27), 9 (28), 10/11 (29/30), and 12–16 (31–36) emulators/devices where available | Correct client bridge family installs per SDK; only synthetic Pocket tokens are intercepted. API 36 exercises both `Singleton.mInstance` and private `mKnownInstance` caches. |
+| 25 | Force a JVM exception inside Pocket and make its crash sink throw | Only the affected Pocket closes. Logcat/Stability identifies record, stage and component; OEA Home and the other Split pane stay alive. |
+| 26 | Run an app with WebView login, native crash, push/FCM, alarm/job, `android:process`, or Play Integrity | Observe and document the known shared-process limits honestly; native crashes cannot be contained in-process. |
+| 27 | Stage-B experiment in OEA Settings (optional diagnostic only) | Clearly labelled experiment runs independently. No normal Float/Split path depends on Stage-B or creates a projection session. |
+
+## Build and sign-off gates
 
 | Gate | Result |
 |------|--------|
-| Matrix steps 1–14 pass | ☐ pending |
-| Crash drill contained (step 12) | ☐ pending |
-| Persistence holds (step 13) | ☐ pending |
-| Enable for the user's phone (default on) | ☐ pending — after all of the above |
+| Full Gradle debug/release compile, resource linking, unit tests and R8 APK build | ☐ pending CI environment with Android SDK/Maven artifacts |
+| HiddenApiBypass 6.1 (compileSdk 35; 6.2 requires compileSdk 37) resolves from Maven and R8 keep rules are packaged | ☐ pending full build |
+| API 26–36 bridge/lifecycle matrix (step 24) | ☐ pending emulators/devices |
+| Infinix XOS matrix steps 1–23 and 25–27 | ☐ pending physical phone |
+| WhatsApp sign-in, persistence and containment (steps 5, 13, 25) | ☐ pending physical phone |
+
+## Self-`ApplicationInfo` decision
+
+A narrow `ApplicationPackageManager.mPM` proxy was investigated and rejected
+using the API 31 and 34 AOSP sources. `getApplicationInfoAsUser` calls the
+static `PackageManager.getApplicationInfoAsUserCached`; that cache recomputes
+through `ActivityThread.getPackageManager()`, not the manager instance's
+`mPM`. Such a proxy is ineffective, while replacing the process-global service
+or cache would make Pocket identity leak across callers. Implementing a full
+`PackageManager` subclass requires 179 abstract delegates on API 36. The safe
+boundary is therefore unchanged: preserve the real source PackageManager and
+certificates, isolate `Context.applicationInfo`/`Context.dataDir`, and treat
+direct PM-reported source data directories as a documented compatibility
+limit pending device evidence that a target app depends on them.
+
+## Local checks already completed (not device sign-off)
+
+- Kotlin static checker: **478 sources passed**.
+- Standalone pure-JVM suites: **35/35 passed**, covering Pocket routing/UI/split
+  policy, real-clone reconciliation, storage confinement, lifecycle arguments,
+  SDK bridge selection, finish/navigation policy, result-registry lifecycle
+  and virtual-engine rules.
+- Targeted API 36 Kotlin type-check passes for the real Pocket/H&S runtime,
+  Float/Split/full-screen hosts, Float manager and Accessibility overlay
+  service (deprecation warnings only).
+- Stage-B diagnostics package compiles against the API 36 platform jar with
+  `tools/projection-compilecheck` (non-fatal warnings only).
+- The four edited shell-only verification steps in `oea-apk.yml` pass locally.
+- All **3 workflow files** pass `tools/check-workflows.py` with PyYAML installed.

@@ -1,5 +1,13 @@
 # H&S Float / Split — Deep Dive: Why Pressing Float or Split Produces Nothing (2026-12-11)
 
+> **Historical investigation — superseded for normal Float/Split (2026-12-12).**
+> This document describes the former VirtualDisplay / live-window pipeline and
+> classes that have since been removed (`OeaLiveWindowManager`,
+> `OeaLiveWindowSession`, `OeaMultitaskLauncher`, `OeaCloneSplitActivity`).
+> Normal phone Float and Split now use mandatory in-process Pocket routing;
+> only the explicit Stage-B diagnostics experiment retains projection code.
+> Keep the device findings below as historical evidence, not current control flow.
+
 Investigation only. Per the working agreement for this session, no fixes were
 applied to the float/split projection pipeline itself; this document records
 where the pipeline can die, how each failure surfaces (or fails to), and what

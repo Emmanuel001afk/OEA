@@ -2,6 +2,7 @@ package com.oea.launcher.hns
 
 import android.app.Activity
 import android.content.Context
+import android.content.res.Configuration
 import android.os.Handler
 import android.os.Looper
 import android.view.ContextThemeWrapper
@@ -10,7 +11,6 @@ import android.view.View
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import com.oea.launcher.R
-import com.oea.launcher.multitask.projection.OeaLiveWindowManager
 import com.oea.launcher.miniapps.OeaMiniApps
 import com.oea.launcher.pocket.PocketMounted
 import com.oea.launcher.pocket.PocketSession
@@ -38,18 +38,14 @@ import com.oea.launcher.ui.OeaType
  *     window asked for them: a floating window, a split-screen pane or the
  *     full-screen host. No projection, no accessibility service, no browser.
  *
- *  2. **Clones** — a clone is a *real installed app* (`com.oea.hns.<slug>`) with its
- *     own package, process and Linux uid. It is not a web page and it is not code
- *     loaded into OEA's process. Because it is a real app, Android will not hand its
- *     views to OEA: it is shown by putting its activity on a display OEA owns
- *     (`OeaLiveWindowManager`), which is also why a clone declares
- *     `android:allowEmbedded="true"` when it is patched.
+ *  2. **Clones** — a clone is a real installed package with its own Linux
+ *     uid and account. H&S opens it as an Android Activity. When that clone
+ *     is floated or split, routing deliberately resolves it back to the
+ *     source platform's single in-process Pocket; the projection-only
+ *     VirtualDisplay path is not a Float/Split backend.
  *
- *     Until the clone is installed there is nothing to draw. [buildNotInstalledNotice]
- *     says so and offers the one action that fixes it. It deliberately does *not*
- *     substitute a browser for the app: opening `google.com/search?q=WhatsApp` when
- *     someone pressed Float on WhatsApp is what this file used to do, and it is the
- *     single most confusing thing the feature has ever shipped.
+ *  3. **Pockets** — the original signed APK runs in-process with isolated
+ *     storage and its own Activity stack, in Float, Split or full screen.
  */
 object OeaHnsRuntime {
 
@@ -58,6 +54,11 @@ object OeaHnsRuntime {
         val title: String
         /** Navigate back inside the hosted app. Returns true if consumed. */
         fun goBack(): Boolean
+        fun onHostPause() {}
+        fun onHostStop() {}
+        fun onHostStart() {}
+        fun onHostResume() {}
+        fun onConfigurationChanged(newConfig: Configuration) {}
         /** Releases whatever the hosted view is holding when the window closes. */
         fun destroy()
     }
@@ -65,32 +66,31 @@ object OeaHnsRuntime {
     /**
      * How a record can actually be shown, decided in one place.
      *
-     * The three answers are genuinely different, and conflating them is what made an
+     * The four answers are genuinely different, and conflating them is what made an
      * installed clone announce that it was not installed: [mountInternal] returned the
      * install notice for anything that was not an OEA mini-app, without asking whether
      * the clone existed on the phone.
      *
      *  - [Hosted.OEA_VIEW]   OEA's own app. Its Views are OEA's code, so they are built
      *                        and mounted directly.
-     *  - [Hosted.LIVE_WINDOW] A real installed app. Android does not hand one app's
-     *                        views to another, so it goes on a display OEA owns — in a
-     *                        floating window, or inside a split pane.
+     *  - [Hosted.REAL_APP] A real installed clone. H&S shows its direct-launch
+     *                        action; Float/Split resolve it to Pocket before mounting.
      *  - [Hosted.NOT_INSTALLED] No package on the phone yet. The only honest content is
      *                        the notice and the button that installs it.
      *  - [Hosted.VIRTUAL]   A pocket-engine record ([OeaHnsStore.Engine.VIRTUAL]).
      *                        There is no package by design — the app runs inside
      *                        OEA from its instance data — so neither the install
-     *                        notice nor the live-window opener is the right
+     *                        notice nor the real-app launcher is the right
      *                        answer. This branch is checked before both, which
      *                        is what keeps a virtual record off every install
      *                        path no matter what its package fields say.
      */
-    enum class Hosted { OEA_VIEW, LIVE_WINDOW, NOT_INSTALLED, VIRTUAL }
+    enum class Hosted { OEA_VIEW, REAL_APP, NOT_INSTALLED, VIRTUAL }
 
     fun howToShow(record: OeaHnsStore.CloneRecord): Hosted = when {
         record.ownApp -> Hosted.OEA_VIEW
         record.virtual -> Hosted.VIRTUAL
-        record.installed -> Hosted.LIVE_WINDOW
+        record.installed -> Hosted.REAL_APP
         else -> Hosted.NOT_INSTALLED
     }
 
@@ -98,7 +98,10 @@ object OeaHnsRuntime {
         baseContext: Context,
         record: OeaHnsStore.CloneRecord,
         hostActivity: Activity? = null,
-        onInstallRequested: ((OeaHnsStore.CloneRecord) -> Unit)? = null
+        hostActivityProvider: (() -> Activity?)? = null,
+        onInstallRequested: ((OeaHnsStore.CloneRecord) -> Unit)? = null,
+        onRequestClose: () -> Unit = {},
+        onRequestBackground: () -> Unit = onRequestClose
     ): SessionController {
         val appCtx = baseContext.applicationContext
         OeaHnsStore.touchOpened(appCtx, record.id)
@@ -109,13 +112,21 @@ object OeaHnsRuntime {
             clipChildren = true
         }
 
-        val mounted = mountInternal(themedCtx, appCtx, record, palette, hostActivity, onInstallRequested)
+        val mounted = mountInternal(
+            themedCtx, appCtx, record, palette, hostActivity, hostActivityProvider,
+            onInstallRequested, onRequestClose, onRequestBackground
+        )
         container.addView(mounted.view, FrameLayout.LayoutParams(-1, -1))
 
         return object : SessionController {
             override val rootView: View get() = container
             override val title: String get() = record.displayLabel
             override fun goBack(): Boolean = mounted.goBack()
+            override fun onHostPause() = mounted.onHostPause()
+            override fun onHostStop() = mounted.onHostStop()
+            override fun onHostStart() = mounted.onHostStart()
+            override fun onHostResume() = mounted.onHostResume()
+            override fun onConfigurationChanged(newConfig: Configuration) = mounted.onConfigurationChanged(newConfig)
             override fun destroy() {
                 mounted.destroy()
                 container.removeAllViews()
@@ -126,6 +137,11 @@ object OeaHnsRuntime {
     private interface InnerMount {
         val view: View
         fun goBack(): Boolean = false
+        fun onHostPause() {}
+        fun onHostStop() {}
+        fun onHostStart() {}
+        fun onHostResume() {}
+        fun onConfigurationChanged(newConfig: Configuration) {}
         fun destroy() {}
     }
 
@@ -135,7 +151,10 @@ object OeaHnsRuntime {
         record: OeaHnsStore.CloneRecord,
         palette: OeaPalette,
         hostActivity: Activity?,
-        onInstallRequested: ((OeaHnsStore.CloneRecord) -> Unit)?
+        hostActivityProvider: (() -> Activity?)?,
+        onInstallRequested: ((OeaHnsStore.CloneRecord) -> Unit)?,
+        onRequestClose: () -> Unit,
+        onRequestBackground: () -> Unit
     ): InnerMount {
         // OEA's own mini-apps: build the real View, in OEA's own window.
         if (howToShow(record) == Hosted.OEA_VIEW && record.sourcePackage == appCtx.packageName) {
@@ -173,7 +192,7 @@ object OeaHnsRuntime {
         // already there, said so, and floated it instead. Anyone opening the clone
         // through the H&S host (or a second Float) got the notice and nothing else.
         // A pocket record: no package exists or should exist, so the install
-        // notice (with its button) and the live-window opener below are both
+        // notice (with its button) and the real-app launcher below are both
         // wrong doors. This branch comes first so neither is reachable.
         if (howToShow(record) == Hosted.VIRTUAL) {
             // Switch off: the honest notice says so. Switch on: the session
@@ -181,64 +200,15 @@ object OeaHnsRuntime {
             // reports (record, stage, component) and closes that window only,
             // and the notice below says exactly that — never an install that
             // cannot exist.
-            if (!OeaHnsStore.virtualEngineEnabled(appCtx)) {
-                return buildVirtualNotice(themedCtx, appCtx, record, palette)
-            }
-            return mountPocketAsync(themedCtx, appCtx, record, palette, hostActivity)
+            return mountPocketAsync(
+                themedCtx, appCtx, record, palette, hostActivity, hostActivityProvider,
+                onRequestClose, onRequestBackground
+            )
         }
         if (howToShow(record) == Hosted.NOT_INSTALLED) {
             return buildNotInstalledNotice(themedCtx, record, palette, onInstallRequested, hostActivity)
         }
         return buildInstalledCloneNotice(themedCtx, record, palette, hostActivity)
-    }
-
-    /**
-     * What a pocket-engine record shows when asked to draw inside an OEA host.
-     *
-     * The honest state, and nothing else: the app runs inside OEA from its own
-     * instance data with no package on the phone, so this screen offers no
-     * install button (there is nothing to install) and no live-window opener
-     * (there is no package to open). The pocket switch being off is said
-     * plainly rather than hidden — a record the user cannot open should say
-     * why in one sentence.
-     *
-     * With the pocket switch on, [PocketSession] replaces this with the real
-     * session; with it off — the default — this is the door that tells the
-     * truth, which is the same standard the not-installed notice is held to.
-     */
-    private fun buildVirtualNotice(
-        themedCtx: Context,
-        appCtx: Context,
-        record: OeaHnsStore.CloneRecord,
-        palette: OeaPalette
-    ): InnerMount {
-        val kit = OeaKit(themedCtx, palette)
-        val box = LinearLayout(themedCtx).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            val p = kit.dp(20)
-            setPadding(p, p, p, p)
-            setBackgroundColor(palette.background)
-        }
-        box.addView(kit.text(record.displayLabel, 18f, palette.text, OeaType.medium))
-        val enabled = OeaHnsStore.virtualEngineEnabled(appCtx)
-        val body = if (enabled) {
-            "${record.displayLabel} runs inside OEA from its own data — nothing is " +
-                "installed on the phone, and nothing needs to be. It is ready to " +
-                "open as a pocket window."
-        } else {
-            "${record.displayLabel} runs inside OEA from its own data — nothing is " +
-                "installed on the phone. Pocket apps are switched off right now; " +
-                "turn them on in H&S Settings to open it."
-        }
-        box.addView(
-            kit.text(body, 13f, palette.textSecondary).apply {
-                setPadding(0, kit.dp(8), 0, kit.dp(16))
-            }
-        )
-        return object : InnerMount {
-            override val view: View = box
-        }
     }
 
     /**
@@ -262,44 +232,87 @@ object OeaHnsRuntime {
         appCtx: Context,
         record: OeaHnsStore.CloneRecord,
         palette: OeaPalette,
-        hostActivity: Activity?
+        hostActivity: Activity?,
+        hostActivityProvider: (() -> Activity?)?,
+        onRequestClose: () -> Unit,
+        onRequestBackground: () -> Unit
     ): InnerMount {
         val kit = OeaKit(themedCtx, palette)
         val container = FrameLayout(themedCtx).apply {
             setBackgroundColor(palette.background)
             clipChildren = true
         }
-        container.addView(
-            kit.text("Starting ${record.displayLabel} inside OEA…", 13f, palette.textSecondary).apply {
+        var mounted: PocketMounted? = null
+        var openHandle: PocketSession.OpenHandle? = null
+        var closed = false
+        var generation = 0
+        var hostStarted = true
+        var hostResumed = true
+
+        fun applyHostState(target: PocketMounted) {
+            if (!hostStarted) target.onHostStop()
+            else if (!hostResumed) target.onHostPause()
+        }
+
+        fun showLoading() {
+            container.removeAllViews()
+            val loading = LinearLayout(themedCtx).apply {
+                orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
                 setPadding(kit.dp(20), kit.dp(20), kit.dp(20), kit.dp(20))
-            },
-            FrameLayout.LayoutParams(-1, -1)
-        )
+            }
+            loading.addView(
+                android.widget.ProgressBar(themedCtx).apply { isIndeterminate = true },
+                LinearLayout.LayoutParams(kit.dp(36), kit.dp(36)).apply { bottomMargin = kit.dp(12) }
+            )
+            loading.addView(
+                kit.text("Opening ${record.displayLabel}…", 13f, palette.textSecondary).apply {
+                    gravity = Gravity.CENTER
+                }
+            )
+            container.addView(loading, FrameLayout.LayoutParams(-1, -1))
+        }
 
-        var mounted: PocketMounted? = null
-        var closed = false
-        val main = Handler(Looper.getMainLooper())
-        PocketSession.openExecutor.execute {
-            val outcome = PocketSession.open(themedCtx, appCtx, record, hostActivity)
-            main.post {
-                if (closed) {
+        fun startOpen() {
+            if (closed) return
+            openHandle?.cancel()
+            mounted?.destroy()
+            mounted = null
+            val myGeneration = ++generation
+            showLoading()
+            openHandle = PocketSession.openAsync(
+                baseContext = themedCtx,
+                appCtx = appCtx,
+                record = record,
+                hostActivity = hostActivity,
+                hostActivityProvider = hostActivityProvider,
+                onAppClosed = onRequestClose,
+                onAppBackground = onRequestBackground
+            ) { outcome ->
+                if (closed || myGeneration != generation) {
                     (outcome as? PocketSession.Outcome.Ready)?.mounted?.destroy()
-                    return@post
+                    return@openAsync
                 }
                 when (outcome) {
                     is PocketSession.Outcome.Ready -> {
                         mounted = outcome.mounted
+                        applyHostState(outcome.mounted)
                         container.removeAllViews()
-                        container.addView(
-                            outcome.mounted.view,
-                            FrameLayout.LayoutParams(-1, -1)
-                        )
+                        container.addView(outcome.mounted.view, FrameLayout.LayoutParams(-1, -1))
                     }
                     is PocketSession.Outcome.Failed -> {
+                        mounted?.destroy()
+                        mounted = null
                         container.removeAllViews()
                         container.addView(
-                            buildVirtualClosedNotice(themedCtx, record, palette).view,
+                            buildVirtualClosedNotice(
+                                themedCtx = themedCtx,
+                                appCtx = appCtx,
+                                record = record,
+                                palette = palette,
+                                report = outcome.report,
+                                onRetry = { if (!closed && myGeneration == generation) startOpen() }
+                            ).view,
                             FrameLayout.LayoutParams(-1, -1)
                         )
                     }
@@ -307,28 +320,50 @@ object OeaHnsRuntime {
             }
         }
 
+        startOpen()
         return object : InnerMount {
             override val view: View get() = container
             override fun goBack(): Boolean = mounted?.goBack() ?: false
+            override fun onHostPause() {
+                hostResumed = false
+                mounted?.onHostPause()
+            }
+            override fun onHostStop() {
+                hostStarted = false
+                hostResumed = false
+                mounted?.onHostStop()
+            }
+            override fun onHostStart() {
+                hostStarted = true
+                mounted?.onHostStart()
+            }
+            override fun onHostResume() {
+                hostResumed = true
+                hostStarted = true
+                mounted?.onHostResume()
+            }
+            override fun onConfigurationChanged(newConfig: Configuration) {
+                mounted?.onConfigurationChanged(newConfig)
+            }
             override fun destroy() {
                 closed = true
+                generation++
+                openHandle?.cancel()
+                openHandle = null
                 mounted?.destroy()
+                mounted = null
             }
         }
     }
 
-    /**
-     * What a pocket window shows when the session could not open: it failed
-     * contained — logged with record, stage and component, closed by the
-     * barrier, and the launcher running this screen is proof the blast radius
-     * held. No install button (there is nothing to install), no retry loop
-     * (the same input would fail the same way); the stability screen is where
-     * the details live.
-     */
+    /** A direct Pocket error surface: specific, retryable, and never a projection status footer. */
     private fun buildVirtualClosedNotice(
         themedCtx: Context,
+        appCtx: Context,
         record: OeaHnsStore.CloneRecord,
-        palette: OeaPalette
+        palette: OeaPalette,
+        report: com.oea.launcher.pocket.CrashReport,
+        onRetry: () -> Unit
     ): InnerMount {
         val kit = OeaKit(themedCtx, palette)
         val box = LinearLayout(themedCtx).apply {
@@ -338,15 +373,26 @@ object OeaHnsRuntime {
             setPadding(p, p, p, p)
             setBackgroundColor(palette.background)
         }
-        box.addView(kit.text(record.displayLabel, 18f, palette.text, OeaType.medium))
+        box.addView(kit.text("${record.displayLabel} could not open in Pocket", 17f, palette.text, OeaType.medium))
+        val stage = report.stage.name.lowercase().replace('_', ' ')
+        val reason = report.message.lineSequence().firstOrNull()?.trim().orEmpty().take(180)
+            .ifBlank { report.errorClass.substringAfterLast('.') }
         box.addView(
             kit.text(
-                "${record.displayLabel} hit a problem and was closed. The fault was " +
-                    "logged with the part that failed — Stability has the details — " +
-                    "and OEA itself is running normally.",
-                13f,
+                "Pocket stopped at $stage: $reason\n\nOEA is still running and your Pocket data was kept.",
+                12.5f,
                 palette.textSecondary
-            ).apply { setPadding(0, kit.dp(8), 0, kit.dp(16)) }
+            ).apply { setPadding(0, kit.dp(10), 0, kit.dp(16)) }
+        )
+        box.addView(
+            kit.primaryButton("Try again", R.drawable.oic_refresh, onRetry),
+            LinearLayout.LayoutParams(-1, kit.dp(44)).apply { bottomMargin = kit.dp(8) }
+        )
+        box.addView(
+            kit.tonalButton("View diagnostic in Stability") {
+                com.oea.launcher.OeaSystemToolsActivity.openSection(appCtx, "stability")
+            },
+            LinearLayout.LayoutParams(-1, kit.dp(42))
         )
         return object : InnerMount {
             override val view: View = box
@@ -433,12 +479,24 @@ object OeaHnsRuntime {
             ).apply { setPadding(0, kit.dp(8), 0, kit.dp(16)) }
         )
         val opener = hostActivity ?: themedCtx as? Activity
+        val context = opener ?: themedCtx
         box.addView(
-            kit.primaryButton("Open ${record.displayLabel}", R.drawable.oic_open_in_new) {
-                val context = opener ?: themedCtx
-                OeaLiveWindowManager.start(context, record.installedPackage, record.displayLabel)
+            kit.primaryButton("Open installed clone", R.drawable.oic_open_in_new) {
+                val launch = context.packageManager.getLaunchIntentForPackage(record.installedPackage)
+                if (launch != null) {
+                    launch.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                    runCatching { context.startActivity(launch) }
+                } else {
+                    OeaHnsCloneInstall.request(context, record)
+                }
             },
-            LinearLayout.LayoutParams(-1, kit.dp(46))
+            LinearLayout.LayoutParams(-1, kit.dp(46)).apply { bottomMargin = kit.dp(8) }
+        )
+        box.addView(
+            kit.tonalButton("Float ${record.label}'s Pocket instead", R.drawable.oic_select_window) {
+                com.oea.launcher.multitask.OeaFloatingWindows.launchRecord(context, record)
+            },
+            LinearLayout.LayoutParams(-1, kit.dp(44))
         )
         return object : InnerMount {
             override val view: View = box

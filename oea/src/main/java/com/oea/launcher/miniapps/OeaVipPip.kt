@@ -26,9 +26,9 @@ import java.util.Locale
  *
  * So OEA draws its own. The window comes from the multitasking family
  * ([OeaPipWindow] — same overlay types, same drag/fling-to-edge, same corner
- * resize), and because VIP is OEA's *own* player the picture does not have to
- * take the detour a live window takes: no virtual display, no trampoline, no
- * launch ladder. OEA already owns the decoder, so the video is fed straight
+ * resize). Because VIP is OEA's *own* player, it needs neither Pocket's
+ * in-process Activity bridge nor Stage-B's virtual-display diagnostics: OEA
+ * already owns the decoder, so the video is fed straight
  * into the window's own SurfaceView. On a device that refuses secondary
  * displays outright, this still works.
  *

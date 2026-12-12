@@ -12,8 +12,9 @@ import com.oea.launcher.model.OeaAppInfo
 /**
  * One place that turns "this app" into an Intent Android will actually open.
  *
- * Every multitasking surface — floating windows, split screen, live projection
- * windows — used to ask for `packageManager.getLaunchIntentForPackage(...)`.
+ * Every multitasking surface — Pocket floating windows, Split and the
+ * explicit Stage-B experiment — used to ask for
+ * `packageManager.getLaunchIntentForPackage(...)`.
  * That call answers a different question than the one being asked: it returns
  * the *package's* default entry point, and says nothing about the specific
  * activity OEA is holding. Three things went wrong because of it:

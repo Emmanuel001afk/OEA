@@ -236,7 +236,7 @@ object OeaProjectionDiagnostics {
         rec.line("Freeform window management feature: $freeform")
         rec.line("Activities on secondary displays feature: $secondaryDisplays")
 
-        val service = OeaLiveWindowManager.accessibilityService()
+        val service = com.oea.launcher.multitask.OeaFloatingWindowService.instance()
         if (service == null) {
             rec.line("Accessibility service: NOT BOUND — the experiment cannot run.")
             rec.line("Enable OEA Floating Window in Android Accessibility first (OEA Settings › Multitasking).")
@@ -245,14 +245,6 @@ object OeaProjectionDiagnostics {
         }
         rec.stage("service-check", "PASSED", "OEA Floating Window service is bound")
         rec.saveNow()
-        // The trampoline handshake is global: stop any running live windows
-        // so the experiment owns the whole pipeline for its duration.
-        if (OeaLiveWindowManager.count() > 0) {
-            rec.line("Stopping ${OeaLiveWindowManager.count()} running live window(s) for a clean experiment…")
-            OeaLiveWindowManager.stopAll()
-            // vitals: background-thread — runExperiment() is started on a worker by the settings screen.
-            Thread.sleep(500)
-        }
 
         // A11y screenshot capability (used only for the default display here;
         // the virtual display needs no screenshot because OEA owns its surface).
@@ -313,7 +305,7 @@ object OeaProjectionDiagnostics {
 
         // ---------------------------------------------------------------- pillar 3 pre-read
         rec.section("Foreground preservation (pillar 3)")
-        val controller = OeaProjectionController { OeaLiveWindowManager.accessibilityService() }
+        val controller = OeaProjectionController { com.oea.launcher.multitask.OeaFloatingWindowService.instance() }
         val foregroundBefore = controller.activePackageOnDisplay(android.view.Display.DEFAULT_DISPLAY)
         rec.line("Foreground app before the experiment: ${foregroundBefore ?: "unknown (no active window reported)"}")
         rec.stage(

@@ -24,6 +24,7 @@ import com.oea.launcher.miniapps.OeaApk
 import com.oea.launcher.model.OeaAppInfo
 import com.oea.launcher.model.OeaAppModel
 import com.oea.launcher.multitask.OeaFloatingWindows
+import com.oea.launcher.split.OeaSplitLauncher
 import com.oea.launcher.ui.OeaAppKit
 import com.oea.launcher.ui.OeaKit
 import com.oea.launcher.ui.OeaPalette
@@ -64,22 +65,24 @@ object OeaHnsApp {
     /** Whether the Pocket is currently listing everything or only the preview. */
     private var pocketExpanded = false
 
-    /**
-     * A float failure, with the diagnosis that says which gate stopped it.
-     *
-     * "Could not float" on its own sends the user back to guessing. Appended to it is
-     * what the phone actually reports: whether the clone is installed, whether the
-     * assistant is running, and whether the activity carries the one attribute
-     * Android demands of anything drawn on a private display.
-     */
+    /** Explains the actual Pocket/overlay gate without projection-only diagnostics. */
     private fun floatFailure(
         host: android.app.Activity,
         clone: OeaHnsStore.CloneRecord,
         message: String
-    ): String {
-        val pkg = clone.installedPackage.ifBlank { clone.sourcePackage }
-        return message + "\n\n" +
-            com.oea.launcher.multitask.projection.OeaLiveWindowManager.diagnose(host, pkg)
+    ): String = buildString {
+        append(message)
+        append("\n\nEngine: Pocket (in-process)")
+        append("\nSource package: ").append(clone.sourcePackage)
+        append("\nDisplay over other apps: ").append(
+            if (OeaHnsFloatManager.overlayGranted(host)) "granted" else "not granted"
+        )
+        append("\nOEA Floating Window accessibility: ").append(
+            if (OeaHnsFloatManager.floatServiceBound()) "bound" else "off"
+        )
+        append("\nFloating slots: ").append(OeaHnsFloatManager.count())
+            .append('/').append(OeaHnsFloatManager.MAX_WINDOWS)
+        append("\nApp startup errors appear inside the Pocket and in Settings › Stability.")
     }
 
     const val REQ_IMPORT_APK = 0x4841
@@ -301,26 +304,12 @@ object OeaHnsApp {
                         OeaHnsStore.setBadgeClones(host, checked)
                         OeaIconController.shared(host.applicationContext).invalidate()
                     }
-                    kit.switchRow(
+                    kit.row(
                         g,
                         R.drawable.oic_grid_view,
-                        "Pocket apps (virtual)",
-                        "Run apps inside OEA from their own data — nothing installed, nothing " +
-                            "re-signed. JVM faults are logged and closed per window; a crash in " +
-                            "native code inside OEA cannot be contained.",
-                        OeaHnsStore.virtualEngineEnabled(host)
-                    ) { checked ->
-                        OeaHnsStore.setVirtualEngineEnabled(host, checked)
-                    }
-                    kit.switchRow(
-                        g,
-                        R.drawable.oic_bolt_fill,
-                        "Auto-prepare on Home Float / Split",
-                        "Automatically bind an H&S workspace instance when floating or splitting from Home in OEA Multitask mode",
-                        OeaHnsStore.autoCloneOnMultitask(host)
-                    ) { checked ->
-                        OeaHnsStore.setAutoCloneOnMultitask(host, checked)
-                    }
+                        "Pocket is always used for Float & Split",
+                        "Original apps and any of their real clones open the app's one Pocket account. First use prepares it automatically; Clones stay real installed apps."
+                    ) { }
                     kit.row(
                         g,
                         R.drawable.oic_shield,
@@ -583,7 +572,7 @@ object OeaHnsApp {
     ) {
         val pocket = OeaHnsStore.list(host)
             .filterNot { it.secret }
-            .filter { it.section == OeaHnsStore.Section.POCKET }
+            .filter { it.virtual && it.section == OeaHnsStore.Section.POCKET }
 
         kit.banner(
             body,
@@ -676,29 +665,18 @@ object OeaHnsApp {
             subtitle = "$modeBadge · $engineLabel",
             onPrimaryTap = { OeaHnsCloneLauncher.open(host, clone) },
             onFloatTap = {
-                // Float-from-any-record targeting decides what "float" means
-                // here: a pocketed platform floats its pocket, so the install
-                // gate must judge the target, not the tapped record.
                 val target = OeaHnsStore.floatTarget(host, clone)
-                if (!target.installed && !target.virtual) {
-                    OeaHnsCloneInstall.request(host, target)
-                    onToast("${target.displayLabel} is being cloned. Android will ask you to confirm.")
+                val out = OeaFloatingWindows.launchRecord(host, clone)
+                if (!out.success && !OeaHnsFloatManager.canDrawFloating(host)) {
+                    kit.confirm(
+                        "Allow Display over other apps",
+                        "Grant OEA permission once so ${target.displayLabel}'s Pocket can float over any app on your phone.",
+                        "Grant"
+                    ) { OeaHnsFloatManager.openOverlayPermissionSetup(host) }
+                } else if (!out.success) {
+                    kit.confirm("Could not float ${target.displayLabel}", out.message, "OK") { }
                 } else {
-                    val out = OeaHnsFloatManager.openFloating(host, target)
-                    if (out.needsOverlayPermission) {
-                        kit.confirm(
-                            "Allow Display over other apps",
-                            "Grant OEA permission once so ${target.displayLabel} can float over any app on your phone.",
-                            "Grant"
-                        ) { OeaHnsFloatManager.openOverlayPermissionSetup(host) }
-                    } else if (!out.success) {
-                        // A float that cannot happen stays on screen. A toast was the
-                        // wrong shape for it: gone in two seconds, with the one sentence
-                        // that named the blocker.
-                        kit.confirm("Could not float ${target.displayLabel}", floatFailure(host, target, out.message), "OK") { }
-                    } else {
-                        onToast(out.message)
-                    }
+                    onToast(out.message)
                 }
             },
             onMoreTap = {
@@ -718,96 +696,74 @@ object OeaHnsApp {
         onToast: (String) -> Unit,
         onReload: () -> Unit
     ) {
-        // The two controls are read separately, and each surface that names one
-        // reads that one: the "Display over other apps" row below answers about
-        // Android's switch via overlayGranted — never through the combined
-        // capability check, which is also true whenever the OEA Floating Window
-        // service alone is on, and used to make the screen claim "Granted" with
-        // the switch off.
         val overlayOk = OeaHnsFloatManager.overlayGranted(host)
         val floatServiceOn = OeaHnsFloatManager.floatServiceBound()
-        val oeaModeSelected = OeaFloatingWindows.defaultMode(host) == OeaFloatingWindows.MODE_OEA
+        val canFloat = OeaHnsFloatManager.canDrawFloating(host)
         val activeFloats = OeaHnsFloatManager.activeSessions()
-        val clones = OeaHnsStore.list(host).filterNot { it.secret }
+        val records = OeaHnsStore.list(host).filterNot { it.secret }
+        // All real clones of WhatsApp are the same Float/Split destination:
+        // WhatsApp's one Pocket. Offer that destination once, not N times.
+        val splitChoices = records.distinctBy {
+            if (it.ownApp) "own:${it.sourceClass}" else "platform:${it.sourcePackage}"
+        }
 
-        val modeDesc = if (oeaModeSelected) "OEA Multitask is active for Home Float & Split."
-        else "Android Multitask is currently selected in Settings — switch to OEA Multitask below to use OEA windows from Home."
         kit.banner(
             body,
-            if (floatServiceOn) R.drawable.oic_check_circle_fill else R.drawable.oic_warning_fill,
-            when {
-                floatServiceOn -> "OEA Multitasking Ready"
-                overlayOk -> "OEA Floating Window Needed for Real Apps"
-                else -> "One-Time Setup: Overlay + OEA Floating Window"
+            if (canFloat) R.drawable.oic_check_circle_fill else R.drawable.oic_warning_fill,
+            if (canFloat) "Pocket Multitasking Ready" else "One-Time Pocket Window Setup",
+            if (canFloat) {
+                "Floating Windows (${activeFloats.size}/${OeaHnsFloatManager.MAX_WINDOWS} active) and Split Screen render phone apps directly inside OEA. " +
+                    "No Android freeform, OEM split-screen or screen projection is used. Floating an original or any clone always opens its one Pocket account."
+            } else {
+                "Allow Display over other apps, or turn on OEA Floating Window in Accessibility, so Pocket windows can stay above your other apps. Split Screen inside OEA needs neither switch."
             },
-            when {
-                floatServiceOn ->
-                    "Floating Windows (${activeFloats.size}/${OeaHnsFloatManager.MAX_WINDOWS} active) and OEA Split Screen run through OEA Floating Window. $modeDesc"
-                overlayOk ->
-                    "\"Display over other apps\" is granted, so OEA's own tools already float. " +
-                        "Turn on OEA Floating Window to float or split installed apps — Android does not " +
-                        "let OEA reach into an app it does not own without it."
-                else ->
-                    "Grant \"Display over other apps\" for OEA's own floating windows, then turn on " +
-                        "OEA Floating Window — floats and splits of installed apps go through it. " +
-                        "Both are one-time switches."
-            },
-            if (floatServiceOn) OeaKit.Tone.SUCCESS else OeaKit.Tone.WARNING
+            if (canFloat) OeaKit.Tone.SUCCESS else OeaKit.Tone.WARNING
         )
 
-        val setupGroup = kit.group(body)
-        if (!overlayOk) {
-            kit.row(
-                setupGroup,
-                R.drawable.oic_layers,
-                "Grant Display over other apps",
-                "Android's own switch, read live — required once so OEA's floating windows stay above other apps"
-            ) {
-                OeaHnsFloatManager.openOverlayPermissionSetup(host)
+        if (!canFloat) {
+            val setupGroup = kit.group(body)
+            if (!overlayOk) {
+                kit.row(
+                    setupGroup,
+                    R.drawable.oic_layers,
+                    "Allow Display over other apps",
+                    "Android's one-time switch for draggable Pocket windows above other apps"
+                ) { OeaHnsFloatManager.openOverlayPermissionSetup(host) }
             }
-        }
-        if (!floatServiceOn) {
-            kit.row(
-                setupGroup,
-                R.drawable.oic_accessibility_new,
-                "Turn on OEA Floating Window",
-                "The Accessibility switch of that name — needed to float or split installed apps"
-            ) {
-                OeaFloatingWindows.openSetup(host)
+            if (!floatServiceOn) {
+                kit.row(
+                    setupGroup,
+                    R.drawable.oic_accessibility_new,
+                    "Or turn on OEA Floating Window",
+                    "The Accessibility switch can host the same Pocket overlay instead"
+                ) { OeaFloatingWindows.openSetup(host) }
             }
-        }
-        kit.switchRow(
-            setupGroup,
-            R.drawable.oic_select_window,
-            "Use OEA Multitask on Home",
-            "When ON, long-pressing any app on Home -> Floating Window or Split Screen uses OEA's own engine directly",
-            oeaModeSelected
-        ) { checked ->
-            OeaFloatingWindows.setDefaultMode(
-                host,
-                if (checked) OeaFloatingWindows.MODE_OEA else OeaFloatingWindows.MODE_ANDROID
-            )
-            if (checked) OeaFloatingWindows.setEnabled(host, true)
-            onReload()
         }
 
-        // Active floating windows section
         if (activeFloats.isNotEmpty()) {
-            kit.sectionTitle(body, "Active Floating Windows (${activeFloats.size})")
+            kit.sectionTitle(body, "Active Pocket Windows (${activeFloats.size})")
             val activeGroup = kit.group(body)
             activeFloats.forEach { session ->
+                val engine = if (session.clone.virtual) "Pocket" else "OEA app"
                 kit.row(
                     activeGroup,
                     R.drawable.oic_select_window,
                     session.clone.displayLabel,
-                    if (session.minimised) "Minimised bubble · Tap to restore" else "Floating on screen · Tap to close"
+                    "$engine · " + if (session.minimised) "Circular bubble on screen" else "Floating on screen"
                 ) {
-                    if (session.minimised) {
-                        OeaHnsFloatManager.restoreSession(session)
-                    } else {
-                        OeaHnsFloatManager.closeSession(host, session)
+                    val actions = buildList {
+                        add(if (session.minimised) "Restore window" else "Shrink to circular bubble")
+                        add("Close window")
                     }
-                    onReload()
+                    kit.choose(session.clone.displayLabel, null, actions, -1) { which ->
+                        if (which == 0) {
+                            if (session.minimised) OeaHnsFloatManager.restoreSession(session)
+                            else OeaHnsFloatManager.minimiseSession(session)
+                        } else {
+                            OeaHnsFloatManager.closeSession(host, session)
+                        }
+                        onReload()
+                    }
                 }
             }
             body.addView(
@@ -819,64 +775,78 @@ object OeaHnsApp {
             )
         }
 
-        // Launch OEA Split Screen pair
         kit.sectionTitle(body, "Launch OEA Split Screen")
+        kit.note(
+            body,
+            "Both panes run inside OEA with a draggable divider. Choosing a real clone opens its platform's Pocket account; one platform cannot occupy both panes."
+        )
         body.addView(
-            kit.primaryButton("Start Two-App Split Screen", R.drawable.oic_splitscreen) {
-                if (clones.isEmpty()) {
-                    onToast("Clone at least one app in the Clones tab first, or long-press any app on Home -> Split screen.")
+            kit.primaryButton("Start Two-App Pocket Split", R.drawable.oic_splitscreen) {
+                if (splitChoices.isEmpty()) {
+                    onToast("Add an app in Pocket or Clones first, or long-press any app on Home → Split Screen.")
                     return@primaryButton
+                }
+                fun choiceLabel(record: OeaHnsStore.CloneRecord): String = when {
+                    record.ownApp -> "${record.displayLabel} · OEA app"
+                    record.virtual -> "${record.displayLabel} · Pocket"
+                    else -> "${record.label} · Pocket (from clone)"
                 }
                 kit.choose(
                     "Top / First App",
-                    "Choose the first app for OEA Split Screen",
-                    clones.map { it.displayLabel },
+                    "Phone apps open their single Pocket instance",
+                    splitChoices.map(::choiceLabel),
                     0
                 ) { firstIdx ->
-                    val first = clones[firstIdx]
+                    val first = splitChoices[firstIdx]
+                    val secondChoices = splitChoices.filter { candidate ->
+                        if (first.sourcePackage == host.packageName) {
+                            candidate.sourceClass != first.sourceClass || candidate.sourcePackage != first.sourcePackage
+                        } else {
+                            candidate.sourcePackage != first.sourcePackage
+                        }
+                    }
+                    if (secondChoices.isEmpty()) {
+                        onToast("Add a second app so it can share the screen with ${first.displayLabel}.")
+                        return@choose
+                    }
                     kit.choose(
                         "Bottom / Second App",
-                        "Choose the second app to run alongside ${first.displayLabel}",
-                        clones.map { it.displayLabel },
-                        (if (clones.size > 1 && firstIdx == 0) 1 else 0)
+                        "Choose the app alongside ${first.displayLabel}",
+                        secondChoices.map(::choiceLabel),
+                        0
                     ) { secondIdx ->
-                        val second = clones[secondIdx]
-                        val secondActual = if (second.id == first.id) {
-                            // Create a temporary or second clone slot if user picked the exact same instance!
-                            OeaHnsStore.createClone(
-                                context = host,
-                                packageName = first.sourcePackage,
-                                className = first.sourceClass,
-                                label = first.label
-                            )
-                        } else second
-                        OeaHnsSplitActivity.open(host, first.id, secondActual.id)
+                        val result = OeaSplitLauncher.launchRecords(
+                            host, first, secondChoices[secondIdx]
+                        )
+                        onToast(result.message)
                     }
                 }
             },
             LinearLayout.LayoutParams(-1, kit.dp(48))
         )
 
-        if (clones.isNotEmpty()) {
-            kit.sectionTitle(body, "Quick Float Any Cloned App")
+        if (splitChoices.isNotEmpty()) {
+            kit.sectionTitle(body, "Quick Float")
             val floatGroup = kit.group(body)
-            clones.forEach { clone ->
+            splitChoices.forEach { clone ->
                 kit.row(
                     floatGroup,
                     R.drawable.oic_open_in_new,
-                    clone.displayLabel,
-                    "Tap to pop out in an OEA floating window"
+                    if (clone.ownApp) clone.displayLabel else clone.label,
+                    when {
+                        clone.ownApp -> "Float this OEA app"
+                        clone.virtual -> "Open this app's Pocket window"
+                        else -> "Open this platform's single Pocket window"
+                    }
                 ) {
-                    val res = OeaHnsFloatManager.openFloating(host, clone)
-                    if (res.needsOverlayPermission) {
+                    val res = OeaFloatingWindows.launchRecord(host, clone)
+                    if (!res.success && !OeaHnsFloatManager.canDrawFloating(host)) {
                         OeaHnsFloatManager.openOverlayPermissionSetup(host)
                     } else if (!res.success) {
-                        kit.confirm("Could not float ${clone.displayLabel}", floatFailure(host, clone, res.message), "OK") { }
-                        onReload()
-                    } else {
-                        onToast(res.message)
-                        onReload()
+                        kit.confirm("Could not float ${clone.displayLabel}", res.message, "OK") { }
                     }
+                    onToast(res.message)
+                    onReload()
                 }
             }
         }
@@ -1117,7 +1087,7 @@ object OeaHnsApp {
         onToast: (String) -> Unit,
         onReload: () -> Unit
     ) {
-        kit.sheet(clone.displayLabel, clone.sourcePackage) { panel, dialog ->
+        kit.sheet(clone.displayLabel, (if (clone.virtual) "Pocket · " else "Clone · ") + clone.sourcePackage) { panel, dialog ->
             val g = kit.group(panel)
             kit.row(
                 g,
@@ -1138,24 +1108,30 @@ object OeaHnsApp {
                 dialog.dismiss()
                 OeaHnsCloneLauncher.open(host, clone)
             }
-            // Companion apps have one setup step, and it is the app's own.
-            OeaHnsCloneLauncher.companionHint(clone.sourcePackage)?.let { hint ->
-                kit.note(panel, hint)
+            if (!clone.virtual) {
+                OeaHnsCloneLauncher.companionHint(clone.sourcePackage)?.let { hint -> kit.note(panel, hint) }
+                OeaHnsCloneLauncher.signInNote(clone.sourcePackage)?.let { note -> kit.note(panel, note) }
+            } else {
+                kit.note(
+                    panel,
+                    "This is ${clone.label}'s only Pocket instance. Its sign-in and app data stay here and are separate from the original app and real clones."
+                )
             }
-            OeaHnsCloneLauncher.signInNote(clone.sourcePackage)?.let { note ->
-                kit.note(panel, note)
-            }
-            kit.row(g, R.drawable.oic_select_window, "Open in OEA Floating Window", "Draggable resizable window above apps") {
+            kit.row(
+                g,
+                R.drawable.oic_select_window,
+                if (clone.virtual) "Float this Pocket app" else "Float in its Pocket window",
+                "Draggable, resizable, and collapsible to the circular bubble"
+            ) {
                 dialog.dismiss()
-                val res = OeaHnsFloatManager.openFloating(host, clone)
-                if (res.needsOverlayPermission) OeaHnsFloatManager.openOverlayPermissionSetup(host)
-                else if (!res.success) kit.confirm(
-                    "Could not float ${clone.displayLabel}",
-                    floatFailure(host, clone, res.message), "OK"
-                ) { }
-                else onToast(res.message)
+                val res = OeaFloatingWindows.launchRecord(host, clone)
+                if (!res.success && !OeaHnsFloatManager.canDrawFloating(host)) {
+                    OeaHnsFloatManager.openOverlayPermissionSetup(host)
+                } else if (!res.success) {
+                    kit.confirm("Could not float ${clone.displayLabel}", res.message, "OK") { }
+                } else onToast(res.message)
             }
-            if (!clone.secret) {
+            if (!clone.secret && !clone.virtual) {
                 // Where the clone lives is the user's call, and both answers are
                 // legitimate: a Home icon behaves like any other app, while
                 // H&S-only keeps it out of the drawer entirely.
@@ -1192,32 +1168,6 @@ object OeaHnsApp {
                     }
                 }
             }
-            // The two areas are one set of clones seen two ways, so this row files
-            // the clone in the other one and leaves everything else alone: no
-            // reinstall, no new identity, no change to its data or its Home icon.
-            val inPocket = clone.section == OeaHnsStore.Section.POCKET
-            kit.row(
-                g,
-                R.drawable.oic_drive_file_move,
-                if (inPocket) "Move to Clones" else "Move to Pocket",
-                if (inPocket) {
-                    "File it with the clones you asked for by name. Nothing else about it changes."
-                } else {
-                    "File it with the clones multitasking made. Nothing else about it changes."
-                }
-            ) {
-                dialog.dismiss()
-                val target = if (inPocket) OeaHnsStore.Section.GENERAL else OeaHnsStore.Section.POCKET
-                OeaHnsStore.moveToSection(host, clone.id, target)
-                onToast(
-                    if (target == OeaHnsStore.Section.POCKET) {
-                        "${clone.displayLabel} is now in the Pocket."
-                    } else {
-                        "${clone.displayLabel} is now in Clones."
-                    }
-                )
-                onReload()
-            }
             kit.switchRow(
                 g,
                 R.drawable.oic_lock,
@@ -1237,9 +1187,9 @@ object OeaHnsApp {
                     onReload()
                 }
             }
-            kit.row(g, R.drawable.oic_edit, "Rename clone", "Give this account or workspace a custom label") {
+            kit.row(g, R.drawable.oic_edit, if (clone.virtual) "Rename Pocket app" else "Rename clone", "Give this account or workspace a custom label") {
                 dialog.dismiss()
-                kit.prompt("Rename Clone", "Shown in H&S and on OEA Home", "Custom name", initial = clone.customLabel.ifBlank { clone.label }) { typed ->
+                kit.prompt(if (clone.virtual) "Rename Pocket App" else "Rename Clone", if (clone.virtual) "Shown only inside H&S Pocket" else "Shown in H&S and on OEA Home", "Custom name", initial = clone.customLabel.ifBlank { clone.label }) { typed ->
                     OeaHnsStore.update(host, clone.copy(customLabel = typed.trim()))
                     onReload()
                     null
@@ -1256,7 +1206,13 @@ object OeaHnsApp {
                     OeaHnsCloneInstall.request(host, clone)
                 }
             }
-            kit.row(g, R.drawable.oic_add, "Create another clone of ${clone.label}", "Run a 2nd or 3rd separate account") {
+            kit.row(
+                g,
+                R.drawable.oic_add,
+                if (clone.virtual) "Create a real clone in Clones" else "Create another clone of ${clone.label}",
+                if (clone.virtual) "A separate patched/installed app — your one Pocket is unchanged"
+                else "Run a 2nd or 3rd separate account"
+            ) {
                 dialog.dismiss()
                 val extra = OeaHnsStore.createClone(
                     context = host,
@@ -1269,24 +1225,27 @@ object OeaHnsApp {
                 onToast("Created ${extra.displayLabel}")
                 onReload()
             }
-            kit.row(g, R.drawable.oic_refresh, "Wipe this clone's data", "Clears isolated storage without touching your main phone app") {
+            kit.row(g, R.drawable.oic_refresh, if (clone.virtual) "Reset Pocket data & sign out" else "Wipe this clone's data", "Clears only this isolated workspace; the original app is untouched") {
                 dialog.dismiss()
                 kit.confirm(
                     "Reset ${clone.displayLabel}?",
                     "This wipes only this H&S clone's cookies, files, and preferences. Your main phone app is untouched.",
-                    "Wipe Clone",
+                    if (clone.virtual) "Reset Pocket" else "Wipe Clone",
                     destructive = true
                 ) {
                     OeaHnsStore.resetCloneData(host, clone.id)
                     onToast("Cleared data for ${clone.displayLabel}.")
                 }
             }
-            kit.row(g, R.drawable.oic_delete, "Delete clone", "Remove ${clone.displayLabel} from H&S") {
+            kit.row(g, R.drawable.oic_delete, if (clone.virtual) "Remove from Pocket" else "Delete clone", "Remove ${clone.displayLabel} from H&S") {
                 dialog.dismiss()
                 kit.confirm(
                     "Delete ${clone.displayLabel}?",
-                    "Removes this H&S clone, the installed copy of the app, and its " +
-                        "isolated workspace data.",
+                    if (clone.virtual) {
+                        "Removes ${clone.displayLabel}'s Pocket account and isolated data. The original app and any real clones stay installed."
+                    } else {
+                        "Removes this H&S clone, its installed copy, and its isolated workspace data."
+                    },
                     "Delete",
                     destructive = true
                 ) {

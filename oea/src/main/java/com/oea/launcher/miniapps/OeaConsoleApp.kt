@@ -61,7 +61,7 @@ import java.util.concurrent.Executors
  * - OeaPrivileges opens exact Android pages and verifies result (canDrawOverlays, isNotificationListener, etc.)
  * - OeaAccessDoctor verifies live state, not just switch (probe overlay window, check assistant connection)
  * - No fake overlay tricks, no claiming ordinary app can bypass security
- * - Broader than few functions: covers overlay, multitasking (freeform, split, PIP), suspension (freeze), restricted settings (DND, battery optimization, write settings, secure settings), diagnostics, device info, security, storage, performance, sound
+ * - Broader than few functions: covers overlay, multitasking (Pocket Float, Split, PiP), suspension (freeze), restricted settings (DND, battery optimization, write settings, secure settings), diagnostics, device info, security, storage, performance, sound
  * - On-device, no laptop needed, no Shizuku helper, no third-party
  * - Commands are OEA's own DSL, not ADB: e.g., "device info", "package list", "freeze com.example", "overlay status", "multitask split pkg1 pkg2", etc.
  */
@@ -1947,8 +1947,9 @@ object OeaConsoleApp {
             "Honest limits: frozen/hidden packages may fail; OEA reports the real startActivity result."
         "overlay" -> "overlay status|request|list\n" +
             "status draws a real 1px probe window to verify (some firmware lies about granted). request opens the system page."
-        "multitask", "split", "float", "pip" -> "multitask status | multitask split <p1> <p2> | split <p1> <p2> | float <pkg> | pip\n" +
-            "Split needs Android 7+, freeform needs Developer options enable-freeform. OEA verifies with Assistant after requesting."
+        "multitask", "split", "float", "pip" ->
+            "multitask status | multitask split <p1> <p2> | split <p1> <p2> | float <pkg> | pip\n" +
+            "Phone apps always run in their one in-process Pocket. Split needs no special access; Float needs Display over other apps OR OEA Floating Window in Accessibility. Neither uses Android freeform or OEM split-screen."
         "dnd" -> "dnd status|on|off — needs Do Not Disturb special access; verified via currentInterruptionFilter after setting."
         "lowmode", "low", "ultra" -> "lowmode status|on|off|auto on|off\n" +
             "LOW = OEA's Ultra Power Saving: cheap locker, frozen scenes, sensors released, optional app suspension tier."
@@ -1980,7 +1981,7 @@ Categories:
   package — list packages, frozen, hidden, system, details
   freeze/suspend/unfreeze — app suspension (genuine via DO/root, else OEA Freeze)
   overlay — overlay permission status/request/verify/list
-  multitask — freeform, split, float, pip status
+  multitask — Pocket float, split and PiP status
   settings — get/put global/secure/system (needs WRITE_SECURE_SETTINGS or root)
   appops — get/set appops (needs root/privileged)
   dnd — Do Not Disturb on/off/status
@@ -2007,7 +2008,7 @@ Examples:
   overlay status
   overlay request
   multitask status
-  split com.android.chrome com.youtube
+  split com.android.chrome com.google.android.youtube
   float com.example.app
   dnd status
   lowmode status
@@ -2137,37 +2138,21 @@ Examples:
 
             "multitask" -> when (parts.getOrNull(1)?.lowercase()) {
                 "status" -> {
-                    val mode = com.oea.launcher.multitask.OeaFloatingWindows.defaultMode(ctx)
-                    // Each control reported from its own live reading: the
-                    // combined capability check used to stand in for both, so
-                    // this line could say "Display over other apps: ready"
-                    // while the switch itself was off (float service bound) and
-                    // "Split Screen: 0 permissions needed" while real-app
-                    // splits were refusing to start without OEA Floating Window.
                     val overlayOk = OeaHnsFloatManager.overlayGranted(ctx)
                     val floatServiceOn = OeaHnsFloatManager.floatServiceBound()
                     val activeFloats = OeaHnsFloatManager.count()
-                    val clones = OeaHnsStore.list(ctx).size
-                    val freeform = com.oea.launcher.multitask.OeaMultitaskLauncher.freeformEnabled(ctx)
-                    "Selected mode: ${if (mode == com.oea.launcher.multitask.OeaFloatingWindows.MODE_OEA) "OEA Multitask" else "Android Multitask"}\n" +
+                    val records = OeaHnsStore.list(ctx)
+                    val pockets = records.count { it.virtual }
+                    val clones = records.count { !it.virtual }
+                    "Engine: Pocket in-process Float & Split (always)\n" +
                         "Display over other apps: ${if (overlayOk) "granted" else "not granted"}\n" +
                         "OEA Floating Window (accessibility): ${if (floatServiceOn) "on" else "off"}\n" +
-                        "OEA Floating Windows: ${if (floatServiceOn || overlayOk) "can attach ($activeFloats/${OeaHnsFloatManager.MAX_WINDOWS} active)" else "cannot attach — grant Display over other apps or turn on OEA Floating Window"}\n" +
-                        "OEA Split Screen: ${if (floatServiceOn) "ready" else "needs OEA Floating Window for real apps (OEA's own apps need nothing)"}\n" +
-                        "H&S Workspace Clones: $clones configured\n" +
-                        "Android native freeform: ${if (freeform) "enabled" else "disabled on this phone"}"
+                        "Pocket Float: ${if (floatServiceOn || overlayOk) "ready ($activeFloats/${OeaHnsFloatManager.MAX_WINDOWS} windows open)" else "needs overlay permission or OEA Floating Window"}\n" +
+                        "Pocket Split: ready in-process (no overlay/Accessibility needed)\n" +
+                        "H&S records: $pockets Pockets • $clones real/mini-app clones\n" +
+                        "Routing: originals and real clones share one Pocket account per phone platform"
                 }
-                "mode" -> when (parts.getOrNull(2)?.lowercase()) {
-                    "oea" -> {
-                        com.oea.launcher.multitask.OeaFloatingWindows.setDefaultMode(ctx, com.oea.launcher.multitask.OeaFloatingWindows.MODE_OEA)
-                        "Multitasking mode set to: OEA Multitask"
-                    }
-                    "android", "native" -> {
-                        com.oea.launcher.multitask.OeaFloatingWindows.setDefaultMode(ctx, com.oea.launcher.multitask.OeaFloatingWindows.MODE_NATIVE)
-                        "Multitasking mode set to: Android Multitask"
-                    }
-                    else -> "Usage: multitask mode oea|android"
-                }
+                "mode" -> "Phone-app Float & Split always use Pocket. VirtualDisplay projection is Stage-B diagnostics only."
                 "window" -> {
                     val svc = com.oea.launcher.multitask.OeaFloatingWindows
                     when (parts.getOrNull(2)?.lowercase()) {
@@ -2190,20 +2175,20 @@ Examples:
                     val result = com.oea.launcher.split.OeaSplitLauncher.launchPair(ctx, parts[2], parts[3])
                     "Split result: ${result.message} • success=${result.success}"
                 }
-                else -> "Usage: multitask status|mode oea|android|split <pkg1> <pkg2>|window on|off"
+                else -> "Usage: multitask status|split <pkg1> <pkg2>|window on|off"
             }
 
             "split" -> {
                 if (parts.size < 3) return "Usage: split <pkg1> <pkg2>"
                 val result = com.oea.launcher.split.OeaSplitLauncher.launchPair(ctx, parts[1], parts[2])
-                "Split result: ${result.message} • success=${result.success}\nWhat it does: requests Android split-screen\nWhy might fail: OEM disables, app opts out\nConfirm: recents shows split"
+                "Split result: ${result.message} • success=${result.success}\nWhat it does: mounts two in-process Pockets in OEA's two-pane Activity\nWhy it might fail: one platform was chosen twice, or an APK has no launchable Activity\nConfirm: both live apps appear with a draggable divider"
             }
 
             "float" -> {
                 if (parts.size < 2) return "Usage: float <package>"
                 val app = com.oea.launcher.model.OeaAppInfo(parts[1], "", parts[1])
                 val result = com.oea.launcher.multitask.OeaFloatingWindows.launchDefault(ctx, app)
-                "Floating result: ${result.message}\nWhat it does: launches app as freeform window (floating)\nNeeds: freeform enabled in Developer options\nAlternative on phones without freeform: multitask window on\nConfirm: window appears movable/resizable if granted"
+                "Floating result: ${result.message}\nWhat it does: opens the app's single Pocket instance in an OEA window\nNeeds: Display over other apps OR OEA Floating Window in Accessibility\nConfirm: live app is draggable/resizable and shrinks to its circular bubble"
             }
 
             "pip" -> {
@@ -2458,12 +2443,34 @@ Examples:
     }
 
     private fun showMultitaskDoctor(host: Activity, kit: OeaKit) {
-        kit.sheet("Multitasking Doctor", "Freeform, split, PIP") { panel, _ ->
-            val freeform = com.oea.launcher.multitask.OeaMultitaskLauncher.freeformEnabled(host)
-            kit.banner(panel, if (freeform) R.drawable.oic_check_circle_fill else R.drawable.oic_info, "Freeform: ${if (freeform) "enabled" else "disabled"}", "Floating windows need Developer options › Enable freeform windows. OEM may not expose it.", tone = if (freeform) OeaKit.Tone.SUCCESS else OeaKit.Tone.INFO)
-            val systemPip = host.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE)
+        kit.sheet("Multitasking Doctor", "Pocket Float, Split and PiP") { panel, _ ->
+            val overlay = OeaHnsFloatManager.overlayGranted(host)
+            val accessibility = OeaHnsFloatManager.floatServiceBound()
+            val floatReady = overlay || accessibility
+            kit.banner(
+                panel,
+                if (floatReady) R.drawable.oic_check_circle_fill else R.drawable.oic_warning_fill,
+                "Pocket Float: ${if (floatReady) "ready" else "setup needed"}",
+                "Display over other apps: ${if (overlay) "granted" else "off"} • " +
+                    "OEA Floating Window accessibility: ${if (accessibility) "bound" else "off"}. " +
+                    "Active windows: ${OeaHnsFloatManager.count()}/${OeaHnsFloatManager.MAX_WINDOWS}.",
+                tone = if (floatReady) OeaKit.Tone.SUCCESS else OeaKit.Tone.WARNING
+            )
+            val systemPip = host.packageManager.hasSystemFeature(
+                android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE
+            )
             val pipBlocked = com.oea.launcher.miniapps.OeaVipPip.blocked(host)
-            kit.note(panel, "Split-screen: Android 7+ supports via ActivityManager. OEM and app can deny. OEA waits for first app to be in front before launching adjacent, verifies with Assistant and recovers once via system split toggle.\nPIP: Android's own picture-in-picture is ${if (systemPip) "reported by this phone" else "NOT available on this phone — FEATURE_PICTURE_IN_PICTURE is missing, so no app can enter it"}. ${if (pipBlocked == null) "VIP's pip button falls back to OEA's own floating video window (multitasking overlay; VIP is OEA's player, so no virtual display is involved)." else "OEA's fallback window cannot be drawn yet: $pipBlocked"}")
+            kit.note(
+                panel,
+                "Pocket Split: ready without overlay or Accessibility. Both phone apps run in-process; " +
+                    "choosing the same phone platform twice is rejected because each platform has one Pocket account.\n" +
+                    "Android PiP: ${if (systemPip) "reported by this phone" else "not advertised"}. " +
+                    if (pipBlocked == null) {
+                        "VIP's OEA floating video window is available and uses no VirtualDisplay."
+                    } else {
+                        "VIP's floating video window is blocked: $pipBlocked"
+                    }
+            )
         }
     }
 

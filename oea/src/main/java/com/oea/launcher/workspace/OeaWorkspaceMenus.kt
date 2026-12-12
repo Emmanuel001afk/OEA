@@ -36,7 +36,6 @@ import com.oea.launcher.hns.OeaHnsStore
 import com.oea.launcher.miniapps.OeaMiniApps
 import com.oea.launcher.model.OeaAppInfo
 import com.oea.launcher.multitask.OeaFloatingWindows
-import com.oea.launcher.multitask.OeaMultitaskLauncher
 import com.oea.launcher.ui.OeaKit
 import com.oea.launcher.ui.OeaTheme
 import com.oea.launcher.ui.OeaType
@@ -793,60 +792,43 @@ internal class OeaWorkspaceMenus(private val w: OeaWorkspace) {
 
     private fun splitWith(app: OeaAppInfo) {
         val k = activityKit() ?: return
-        // Compare components, not packages: every OEA tool shares one package,
-        // so a package filter left each OEA app with none of the others to pair
-        // with (and hid the rest of OEA from the picker entirely).
+        // Compare components, not packages: every OEA tool shares one package.
         val others = w.drawerApps().filter { w.appKey(it) != w.appKey(app) }
-        val oeaMode = OeaFloatingWindows.defaultMode(context) == OeaFloatingWindows.MODE_OEA
-        val sub = if (oeaMode) {
-            "Pick the second app to open immediately in OEA Split Screen."
-        } else {
-            "Pick the app for the other half of Android split screen."
-        }
-        k.pickApps("Split ${app.label} with…", sub, others, emptySet(), { w.appKey(it) }, multi = false) { chosen ->
+        k.pickApps(
+            "Split ${app.label} with…",
+            "Both phone apps open their single Pocket accounts inside OEA — no OEM split-screen needed.",
+            others,
+            emptySet(),
+            { w.appKey(it) },
+            multi = false
+        ) { chosen ->
             val other = others.firstOrNull { w.appKey(it) in chosen } ?: return@pickApps
-            if (oeaMode) {
-                // Immediate seamless execution in OEA Multitask mode — no extra detour dialog!
-                w.launchPair(OeaWorkspaceStore.Folder("tmp", "", 0, 0, listOf(w.appKey(app), w.appKey(other)), OeaWorkspaceStore.KIND_PAIR))
-                return@pickApps
-            }
-            k.sheet("${app.label} + ${other.label}", "Open both apps in Android split screen, or save the pair to Home.") { panel, dialog ->
-                panel.addView(k.buttonRow(
-                    k.quietButton("Save pair") {
-                        dialog.dismiss()
-                        w.createPair(app, other)
-                    },
-                    k.primaryButton("Open now") {
-                        dialog.dismiss()
-                        w.launchPair(OeaWorkspaceStore.Folder("tmp", "", 0, 0, listOf(w.appKey(app), w.appKey(other)), OeaWorkspaceStore.KIND_PAIR))
-                    }
-))
-            }
+            w.launchPair(
+                OeaWorkspaceStore.Folder(
+                    "tmp", "", 0, 0,
+                    listOf(w.appKey(app), w.appKey(other)),
+                    OeaWorkspaceStore.KIND_PAIR
+                )
+            )
         }
     }
 
     private fun floating(app: OeaAppInfo) {
-        val selectedMode = OeaFloatingWindows.defaultMode(context)
-        if (selectedMode == OeaFloatingWindows.MODE_OEA) {
-            // Strictly obey OEA Multitask mode: NEVER check Android freeformEnabled() and
-            // NEVER show false warnings claiming floating windows are off on the device!
-            //
-            // The overlay sheet is offered only for OEA's own apps, whose Views
-            // really do float through the "Display over other apps" switch.
-            // Any other app's window runs through the OEA Floating Window
-            // service (or gets cloned first), so for those the sheet's promise —
-            // "allow once and floats will open immediately" — was one this
-            // switch could not keep. launchDefault states what each case needs.
-            if (!OeaHnsFloatManager.canDrawFloating(context) && app.packageName == context.packageName) {
+        fun go() {
+            if (!OeaHnsFloatManager.canDrawFloating(context)) {
                 val k = activityKit()
                 if (k != null) {
                     k.sheet(
-                        "One-time setup for OEA Floating Windows",
-                        "OEA Multitask is selected. Allow \"Display over other apps\" once for OEA, and floating windows will open immediately whenever you tap Float."
+                        "One-time setup for Pocket windows",
+                        "Phone apps render directly inside OEA. Allow overlay access (or enable OEA Floating Window in Accessibility) so the Pocket window can stay above other apps."
                     ) { panel, dialog ->
                         panel.addView(k.buttonRow(
                             k.quietButton("Not now") { dialog.dismiss() },
-                            k.primaryButton("Allow permission") {
+                            k.quietButton("Accessibility") {
+                                dialog.dismiss()
+                                OeaFloatingWindows.openSetup(context)
+                            },
+                            k.primaryButton("Allow overlay") {
                                 dialog.dismiss()
                                 OeaHnsFloatManager.openOverlayPermissionSetup(context)
                             }
@@ -857,41 +839,10 @@ internal class OeaWorkspaceMenus(private val w: OeaWorkspace) {
                 }
                 return
             }
-            val launchOea = {
-                val res = OeaFloatingWindows.launchDefault(context, app)
-                if (!res.success) w.toast(res.message)
-            }
-            if (OeaAppLockStore.isLocked(context, w.appKey(app))) showUnlockPrompt(app) { launchOea() } else launchOea()
-            return
+            val res = OeaFloatingWindows.launchInOea(context, app)
+            if (!res.success) w.toast(res.message)
         }
-
-        // MODE_NATIVE (Android Multitask explicitly selected in Settings):
-        if (!OeaMultitaskLauncher.freeformEnabled(context)) {
-            val k = activityKit() ?: return
-            k.sheet(
-                "Android Freeform is off on this phone",
-                "You selected Android Multitask in OEA Settings, which requires Developer options › \"Enable freeform windows\" (plus a reboot on many phones). If your phone blocks Android freeform, switch to OEA Multitask in Settings › Multitasking."
-            ) { panel, dialog ->
-                panel.addView(k.buttonRow(
-                    k.quietButton("Try Android anyway") {
-                        dialog.dismiss()
-                        w.toast(OeaMultitaskLauncher.launchFloating(context, app).message)
-                    },
-                    k.quietButton("Switch to OEA Multitask") {
-                        dialog.dismiss()
-                        OeaFloatingWindows.setDefaultMode(context, OeaFloatingWindows.MODE_OEA)
-                        floating(app)
-                    },
-                    k.primaryButton("Developer options") {
-                        dialog.dismiss()
-                        if (!OeaMultitaskLauncher.openDeveloperOptions(context)) w.toast("Turn on Developer options first: Settings › About phone › tap Build number 7 times")
-                    }
-))
-            }
-            return
-        }
-        val launchNative = { w.toast(OeaMultitaskLauncher.launchFloating(context, app).message) }
-        if (OeaAppLockStore.isLocked(context, w.appKey(app))) showUnlockPrompt(app) { launchNative() } else launchNative()
+        if (OeaAppLockStore.isLocked(context, w.appKey(app))) showUnlockPrompt(app) { go() } else go()
     }
 
     private fun homeIntent(): Intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
