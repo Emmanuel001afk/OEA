@@ -107,7 +107,10 @@ internal class PocketContext(
     override fun getSharedPreferences(name: String, mode: Int): SharedPreferences =
         environment.sharedPreferences(name, mode, deviceProtected)
 
-    override fun getSharedPreferences(file: File, mode: Int): SharedPreferences =
+    // Hidden framework overload used reflectively by some support libraries;
+    // like Instrumentation's hooks, it is absent from the public SDK stub.
+    @Suppress("VIRTUAL_MEMBER_HIDDEN")
+    fun getSharedPreferences(file: File, mode: Int): SharedPreferences =
         environment.sharedPreferences(
             PocketStoragePolicy.preferenceKey(storageRoot, file), mode, deviceProtected
         )

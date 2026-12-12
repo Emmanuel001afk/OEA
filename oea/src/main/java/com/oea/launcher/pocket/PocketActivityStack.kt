@@ -93,7 +93,12 @@ internal class PocketActivityStack(
     }
 
     private val instrumentation = object : Instrumentation() {
-        override fun execStartActivity(
+        // These framework virtual methods are @UnsupportedAppUsage and absent
+        // from Google's public android.jar. Defining their exact signatures
+        // still overrides them in ART's vtable; `override` would not compile
+        // against the public SDK. Pocket's R8 keep rule preserves both methods.
+        @Suppress("VIRTUAL_MEMBER_HIDDEN")
+        fun execStartActivity(
             who: Context,
             contextThread: android.os.IBinder,
             token: android.os.IBinder,
@@ -107,7 +112,8 @@ internal class PocketActivityStack(
             return null
         }
 
-        override fun execStartActivity(
+        @Suppress("VIRTUAL_MEMBER_HIDDEN")
+        fun execStartActivity(
             who: Context,
             contextThread: android.os.IBinder,
             token: android.os.IBinder,

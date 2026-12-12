@@ -200,8 +200,17 @@ internal class PocketEnvironment private constructor(
             }
             val isolatedInfo = ApplicationInfo(rawInfo).apply {
                 dataDir = identity.dataDir.absolutePath
-                credentialProtectedDataDir = identity.dataDir.absolutePath
                 deviceProtectedDataDir = File(identity.dataDir, "device_protected").absolutePath
+            }
+            // credentialProtectedDataDir exists since API 24 but is @hide and
+            // therefore absent from Google's public compileSdk stub.
+            runCatching {
+                PocketFrameworkAccess.declaredField(
+                    ApplicationInfo::class.java, "credentialProtectedDataDir"
+                ).apply { isAccessible = true }
+                    .set(isolatedInfo, identity.dataDir.absolutePath)
+            }.onFailure {
+                android.util.Log.w("PocketEnvironment", "CE ApplicationInfo path was not available", it)
             }
             File(isolatedInfo.deviceProtectedDataDir, "files").mkdirs()
             return PocketEnvironment(

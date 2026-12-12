@@ -1889,10 +1889,10 @@ jobs:
           set -euo pipefail
           PK=oea/src/main/java/com/oea/launcher/pocket
           grep -Fq 'org.lsposed.hiddenapibypass:hiddenapibypass' gradle/libs.versions.toml
-          grep -Fq 'hiddenApiBypass = "6.2"' gradle/libs.versions.toml
+          grep -Fq 'hiddenApiBypass = "6.1"' gradle/libs.versions.toml
           grep -Fq 'implementation libs.android.hidden.api.bypass' oea/build.gradle
           grep -Fq 'HiddenApiBypass' oea/proguard-rules.pro
-          grep -Fq 'credentialProtectedDataDir = identity.dataDir.absolutePath' "$PK/PocketEnvironment.kt"
+          grep -Fq 'ApplicationInfo::class.java, "credentialProtectedDataDir"' "$PK/PocketEnvironment.kt"
           grep -Fq 'deviceProtectedDataDir = File(identity.dataDir, "device_protected").absolutePath' "$PK/PocketEnvironment.kt"
           grep -Fq 'override fun getPackageManager(): PackageManager = environment.sourceContext.packageManager' "$PK/PocketContext.kt"
           grep -Fq 'process-wide static cache' "$PK/PocketContext.kt"
@@ -2475,10 +2475,15 @@ jobs:
           set -euo pipefail
           # The annotations only carry the first errors and a log tail only the last,
           # so a broken module hid half its own list. Quote every compiler error.
-          LOG_TAIL=$({ grep -E '^e: ' "$RUNNER_TEMP/gradle.log" || true; } | sed 's#file:///home/runner/work/[^/]*/[^/]*/##;s/`//g' | awk '!seen[$0]++' | head -160 | head -c 60000)
-          if [ -z "$LOG_TAIL" ]; then
-            LOG_TAIL=$(tail -n 300 "$RUNNER_TEMP/gradle.log" | sed 's/`//g' | head -c 60000)
+          LOG_FILE=$(find "$RUNNER_TEMP" -maxdepth 1 -type f \( -name 'gradle.log' -o -name 'compile.log' -o -name 'res.log' \) -print -quit)
+          LOG_TAIL=""
+          if [ -n "$LOG_FILE" ]; then
+            LOG_TAIL=$({ grep -E '^e: ' "$LOG_FILE" || true; } | sed 's#file:///home/runner/work/[^/]*/[^/]*/##;s/`//g' | awk '!seen[$0]++' | head -160 | head -c 60000)
+            if [ -z "$LOG_TAIL" ]; then
+              LOG_TAIL=$(tail -n 300 "$LOG_FILE" | sed 's/`//g' | head -c 60000)
+            fi
           fi
+          if [ -z "$LOG_TAIL" ]; then LOG_TAIL="See the failed step annotations for the compiler or resource error."; fi
           PR=${{ github.event.pull_request.number }}
           if [ -n "$PR" ]; then
             gh pr comment "$PR" --repo "${{ github.repository }}" --body "### Gradle build failed
@@ -2671,8 +2676,8 @@ jobs:
             # Annotations are the only part of a failed job this repository can
             # read back through the API, so name the cause instead of hiding it
             # in a log attachment.
-            { grep -E '^(e: |FAILURE:|\* What went wrong:|Could not |Caused by: )' "$RUNNER_TEMP/laptop-build.log" || true; } \
-              | head -30 | while IFS= read -r line; do
+            { grep -E -A12 '^(e: |FAILURE:|\* What went wrong:|Could not |Caused by: |.*AAR metadata)' "$RUNNER_TEMP/laptop-build.log" || true; } \
+              | head -60 | while IFS= read -r line; do
                   printf '::error::%s\n' "${line//%/%25}"
                 done
             exit 1

@@ -66,7 +66,7 @@ Prerequisites:
 | Gate | Result |
 |------|--------|
 | Full Gradle debug/release compile, resource linking, unit tests and R8 APK build | ☐ pending CI environment with Android SDK/Maven artifacts |
-| HiddenApiBypass 6.2 resolves from Maven and R8 keep rules are packaged | ☐ pending full build |
+| HiddenApiBypass 6.1 (compileSdk 35; 6.2 requires compileSdk 37) resolves from Maven and R8 keep rules are packaged | ☐ pending full build |
 | API 26–36 bridge/lifecycle matrix (step 24) | ☐ pending emulators/devices |
 | Infinix XOS matrix steps 1–23 and 25–27 | ☐ pending physical phone |
 | WhatsApp sign-in, persistence and containment (steps 5, 13, 25) | ☐ pending physical phone |
