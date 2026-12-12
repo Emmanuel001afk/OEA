@@ -1825,7 +1825,7 @@ jobs:
           # Pocket is its own nav destination with its own renderer...
           grep -Fq 'NavItem("pocket", "Pocket"' "$HNS"
           grep -Fq '"pocket" -> {' "$HNS"
-          grep -Fq 'renderPocketTab(host, kit, body, ::toast, renderActive)' "$HNS"
+          grep -Fq 'renderPocketTab(host, kit, body, worker, ::toast, renderActive)' "$HNS"
           grep -Fq '"Pocket (${pocket.size})"' "$HNS"
           # ...and the Clones shelf lists Section.GENERAL only.
           grep -Fq '.filter { it.section == OeaHnsStore.Section.GENERAL }' "$HNS"
