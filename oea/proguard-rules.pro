@@ -31,6 +31,11 @@
 -keep class org.lsposed.hiddenapibypass.** { *; }
 -keep class com.oea.launcher.pocket.** { *; }
 
+# ARSCLib can construct its small XML pull/serializer implementations by class
+# name. Keep only those two; the resource-table and DEX writers still shrink.
+-keep class com.reandroid.xml.kxml2.KXmlParser { *; }
+-keep class com.reandroid.xml.kxml2.KXmlSerializer { *; }
+
 # The ADB wireless-pairing stack is constant-time crypto (Ed25519, SPAKE2,
 # HKDF, a TLS 1.3 client). Optimisation passes that restructure it are not
 # worth the risk for the bytes they would save.

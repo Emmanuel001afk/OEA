@@ -53,6 +53,9 @@ android {
                 "/META-INF/LICENSE",
                 "/META-INF/LICENSE.txt",
                 "/META-INF/services/javax.annotation.processing.Processor",
+                // ARSCLib's optional offline Android framework decoders are not used
+                // by OeaCloneBinaryRewriter (2.5 MB of nested framework APKs).
+                "/frameworks/**",
                 "DebugProbesKt.bin",
                 "kotlin-tooling-metadata.json",
             ]

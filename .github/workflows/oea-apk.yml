@@ -1818,6 +1818,8 @@ jobs:
           grep -Fq 'applyCloneHomePin' oea/src/main/java/com/oea/launcher/workspace/OeaWorkspace.kt
           # Coordinated binary identity is pinned to the released Apache-2.0 artifact.
           grep -Fq 'implementation "io.github.reandroid:ARSCLib:1.4.0"' oea/build.gradle
+          grep -Fq '"/frameworks/**"' oea/build.gradle
+          grep -Fq 'com.reandroid.xml.kxml2.KXmlParser' oea/proguard-rules.pro
           grep -Fq 'requestedClonePackage = clonePackageOf(record)' "$HCI"
           grep -Fq 'OeaCloneBinaryRewriter.rewriteResources' oea/src/main/java/com/oea/launcher/hns/OeaApkCloner.kt
           grep -Fq 'OeaCloneBinaryRewriter.rewriteDex' oea/src/main/java/com/oea/launcher/hns/OeaApkCloner.kt
