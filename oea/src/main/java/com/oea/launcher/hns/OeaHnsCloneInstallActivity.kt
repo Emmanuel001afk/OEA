@@ -405,9 +405,9 @@ class OeaHnsCloneInstallActivity : Activity() {
     }
 
     private fun advanceRepairQueue(toastMessage: String? = null): Boolean {
-        val (next, remaining) = OeaHnsCloneInstall.nextRepairRecord(repairQueue()) {
-            OeaHnsStore.byId(this, it)
-        } ?: return false
+        val byId = OeaHnsStore.list(this).associateBy { it.id }
+        val (next, remaining) = OeaHnsCloneInstall.nextRepairRecord(repairQueue()) { byId[it] }
+            ?: return false
         if (toastMessage != null) Toast.makeText(this, toastMessage, Toast.LENGTH_LONG).show()
         OeaHnsCloneInstall.request(this, next, forceRebuild = true, remainingRepairIds = remaining)
         finish()

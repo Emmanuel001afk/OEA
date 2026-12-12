@@ -73,20 +73,21 @@ internal object OeaHnsCloneInstall {
         queue: List<String>,
         lookup: (String) -> T?
     ): Pair<T, ArrayList<String>>? {
-        val remaining = ArrayList(queue)
-        while (remaining.isNotEmpty()) {
-            val id = remaining.removeAt(0)
-            val record = lookup(id) ?: continue
-            return record to remaining
+        val remaining = ArrayList<String>()
+        val seen = HashSet<String>()
+        var first: Pair<T, ArrayList<String>>? = null
+        queue.forEach { id ->
+            if (!seen.add(id)) return@forEach
+            val record = lookup(id) ?: return@forEach
+            if (first == null) first = record to remaining else remaining += id
         }
-        return null
+        return first
     }
 
     /** Sequential repair queue: Android gets one install confirmation at a time. */
     fun requestAll(context: Context, records: List<OeaHnsStore.CloneRecord>) {
-        val (first, queue) = nextRepairRecord(records.map { it.id }.distinct()) {
-            OeaHnsStore.byId(context, it)
-        } ?: return
+        val byId = OeaHnsStore.list(context).associateBy { it.id }
+        val (first, queue) = nextRepairRecord(records.map { it.id }) { byId[it] } ?: return
         request(context, first, forceRebuild = true, remainingRepairIds = queue)
     }
 

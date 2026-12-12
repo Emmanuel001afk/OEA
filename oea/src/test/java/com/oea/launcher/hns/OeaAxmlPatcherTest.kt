@@ -30,7 +30,7 @@ class OeaAxmlPatcherTest {
     private fun fixture(): ByteArray {
         val stream = javaClass.getResourceAsStream("/axml/base-manifest.axml")
         assertNotNull("the aapt2 fixture is missing from src/test/resources", stream)
-        return stream.use { it.readBytes() }
+        return requireNotNull(stream).use { it.readBytes() }
     }
 
     /** Chunk headers as (type, headerSize, size), walked from the file header. */
@@ -135,7 +135,7 @@ class OeaAxmlPatcherTest {
     private fun permissionFixture(): ByteArray {
         val stream = javaClass.getResourceAsStream("/axml/permission-manifest.axml")
         assertNotNull("the permission fixture is missing from src/test/resources", stream)
-        return stream.use { it.readBytes() }
+        return requireNotNull(stream).use { it.readBytes() }
     }
 
     @Test
@@ -199,7 +199,7 @@ class OeaAxmlPatcherTest {
     private fun whatsappFixture(): ByteArray {
         val stream = javaClass.getResourceAsStream("/axml/whatsapp-like-manifest.axml")
         assertNotNull("the WhatsApp-shaped aapt-compatible fixture is missing", stream)
-        return stream.use { it.readBytes() }
+        return requireNotNull(stream).use { it.readBytes() }
     }
 
     @Test

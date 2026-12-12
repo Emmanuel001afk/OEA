@@ -10,7 +10,7 @@ class OeaHnsRepairQueueTest {
     fun deletedClonesAreSkippedWithoutReorderingOrDroppingSurvivors() {
         val existing = setOf("first", "third", "fourth")
         val (next, remaining) = OeaHnsCloneInstall.nextRepairRecord(
-            listOf("deleted-a", "first", "deleted-b", "third", "fourth")
+            listOf("deleted-a", "first", "deleted-b", "third", "third", "fourth")
         ) { id -> id.takeIf(existing::contains) }!!
         assertEquals("first", next)
         assertEquals(listOf("third", "fourth"), remaining)
