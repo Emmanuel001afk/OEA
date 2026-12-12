@@ -188,9 +188,11 @@ internal object PocketSession {
                 if (handle.isCancelled) return@execute
                 stage = Stage.ATTACH
                 PocketFrameworkAccess.requireReady()
-                check(PocketClientBridge.install()) {
-                    "Android's Activity client bridge could not be prepared" +
-                        (PocketClientBridge.installError?.message?.let { ": $it" } ?: "")
+                if (!PocketClientBridge.install()) {
+                    throw activityClientBridgeFailure(
+                        android.os.Build.VERSION.SDK_INT,
+                        PocketClientBridge.installError
+                    )
                 }
                 stage = Stage.RESOLVE
                 val component = resolveLauncher(appCtx, record)

@@ -35,7 +35,9 @@ data class OeaFaultRecord(
     fun body(): String = buildString {
         append(subsystem)
         append(" on ").append(thread).append(" (").append(kind.name.lowercase()).append(")\n")
-        if (message.isNotBlank()) append(message).append('\n')
+        append(errorClass)
+        if (message.isNotBlank()) append(": ").append(message)
+        append('\n')
         frames.forEach { append("  ").append(it).append('\n') }
         append(action.name.lowercase().replace('_', ' ')).append(": ").append(reason)
         if (repeats > 1) append(" (x").append(repeats).append(')')

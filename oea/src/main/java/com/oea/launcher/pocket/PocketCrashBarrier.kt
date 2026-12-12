@@ -111,7 +111,8 @@ internal object PocketCrashBarrier {
             Log.w(
                 TAG,
                 "contained pocket fault — record=${report.recordId} " +
-                    "component=${report.component} ${report.errorClass}: ${report.message}"
+                    "component=${report.component} ${report.errorClass}: ${report.message}",
+                error
             )
         }
         runCatching {
