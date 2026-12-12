@@ -48,7 +48,9 @@ object OeaOriginalAppCatalogue {
         // Third-party packages are one original app even if they expose several
         // launcher aliases. OEA's mini-apps are separate native multitask targets.
         val distinct = if (purpose == OeaAppPickPurpose.MULTITASK) {
-            filtered.distinctBy { it.packageName + "/" + it.className }
+            filtered.distinctBy {
+                if (it.packageName == hostPackage) it.packageName + "/" + it.className else it.packageName
+            }
         } else {
             filtered.distinctBy { it.packageName }
         }
