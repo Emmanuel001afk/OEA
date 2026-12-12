@@ -47,6 +47,20 @@ internal data class PocketTokenState(
 /** ActivityClient exists on Android 12+; older stacks keep Back in-process. */
 internal fun requiresActivityClientBridge(sdkInt: Int): Boolean = sdkInt >= 31
 
+/**
+ * Preserve the original reflection class and call stack in incident exports.
+ * The API-level context rides as a suppressed exception instead of replacing
+ * the useful `NoSuchFieldException` with a wrapper's executor-only stack.
+ */
+internal fun activityClientBridgeFailure(sdkInt: Int, cause: Throwable?): Throwable {
+    val context = IllegalStateException(
+        "Android API $sdkInt Activity client bridge could not be prepared"
+    )
+    if (cause == null) return context
+    cause.addSuppressed(context)
+    return cause
+}
+
 /** Pure task-finish semantics shared by the proxy and JVM policy tests. */
 internal fun pocketFinishClosesStack(finishTask: Int, affinity: Boolean): Boolean =
     affinity || finishTask == 1 /* FINISH_TASK_WITH_ROOT_ACTIVITY */ ||

@@ -61,23 +61,54 @@ internal object PocketFrameworkAccess {
 
     fun declaredMethods(type: Class<*>): List<Method> {
         requireReady()
-        return if (requiresHiddenApiBridge(Build.VERSION.SDK_INT)) {
-            // The library's API returns Executable (methods + constructors).
-            HiddenApiBypass.getDeclaredMethods(type).filterIsInstance<Method>()
-        } else {
-            type.declaredMethods.toList()
-        }
+        if (!requiresHiddenApiBridge(Build.VERSION.SDK_INT)) return type.declaredMethods.toList()
+        return platformReflectionFirst(
+            platform = { type.declaredMethods.toList() },
+            artFallback = {
+                // The library's API returns Executable (methods + constructors).
+                HiddenApiBypass.getDeclaredMethods(type).filterIsInstance<Method>()
+            }
+        )
     }
 
     fun declaredField(type: Class<*>, name: String): Field {
         requireReady()
-        return if (requiresHiddenApiBridge(Build.VERSION.SDK_INT)) {
-            HiddenApiBypass.getInstanceFields(type).firstOrNull { it.name == name }
-                ?: HiddenApiBypass.getStaticFields(type).firstOrNull { it.name == name }
-                ?: throw NoSuchFieldException("${type.name}.$name")
-        } else {
-            type.getDeclaredField(name)
-        }
+        if (!requiresHiddenApiBridge(Build.VERSION.SDK_INT)) return type.getDeclaredField(name)
+        return platformReflectionFirst(
+            platform = { type.getDeclaredField(name) },
+            artFallback = {
+                HiddenApiBypass.getInstanceFields(type).firstOrNull { it.name == name }
+                    ?: HiddenApiBypass.getStaticFields(type).firstOrNull { it.name == name }
+                    ?: throw NoSuchFieldException("${type.name}.$name")
+            }
+        )
+    }
+}
+
+/**
+ * Once [PocketFrameworkAccess.requireReady] has installed the scoped class
+ * exemptions, ordinary Java reflection is both sufficient and preferable: ART
+ * resolves the member itself and honours those exemptions.
+ *
+ * HiddenApiBypass's raw Class.iFields/sFields walk is retained only for an OEM
+ * that still filters a member from regular reflection. Depending on it first
+ * made Pocket fail in the first physical-device report with
+ * `android.util.Singleton.mInstance`, even though that field exists in AOSP and
+ * `Singleton` was already exempted.
+ */
+internal fun <T> platformReflectionFirst(platform: () -> T, artFallback: () -> T): T {
+    val platformFailure = try {
+        return platform()
+    } catch (error: ReflectiveOperationException) {
+        error
+    } catch (error: SecurityException) {
+        error
+    }
+    try {
+        return artFallback()
+    } catch (artFailure: Throwable) {
+        if (artFailure !== platformFailure) artFailure.addSuppressed(platformFailure)
+        throw artFailure
     }
 }
 

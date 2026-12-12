@@ -71,6 +71,35 @@ Prerequisites:
 | Infinix XOS matrix steps 1–23 and 25–27 | ☐ pending physical phone |
 | WhatsApp sign-in, persistence and containment (steps 5, 13, 25) | ☐ pending physical phone |
 
+## Physical-device incident — 2026-12-12 16:41
+
+Two attached single-incident exports were byte-for-byte identical. Both reported
+record `vmxkl1jne_190` contained at `ATTACH` on `pocket-prepare` with:
+
+```
+Android's Activity client bridge could not be prepared: android.util.Singleton.mInstance
+```
+
+AOSP API 31–35 still declares private `Singleton.mInstance` and API 31–35 still
+uses `ActivityClientControllerSingleton.mKnownInstance`; this was not an
+intentional SDK field removal. Pocket had already installed its scoped
+`android.util.Singleton` exemption, but then unnecessarily required
+HiddenApiBypass's raw `Class.iFields`/`sFields` walker to find the field first.
+
+The follow-up candidate uses ordinary Java reflection first after the scoped
+exemptions (also the upstream maintainer's recommended pattern when raw field
+walking fails), retaining the raw walker only as a fallback. If both paths fail,
+the original reflection exception and stack are reported, with API-level context
+suppressed rather than hidden behind an executor wrapper. Single-incident
+Downloads now include the same Android/device header as full diagnostics, and
+incident bodies include the exception class.
+
+**Status: fix candidate, not device-proven.** The original exports omitted the
+phone model and API level. After installing the identically signed follow-up APK,
+repeat steps 2, 6, 7, 10 and 12–16 on the physical phone and export any new
+incident. Do not mark the matrix device-verified until source UI renders, input
+and navigation work, and separate account persistence is demonstrated.
+
 ## Self-`ApplicationInfo` decision
 
 A narrow `ApplicationPackageManager.mPM` proxy was investigated and rejected
@@ -87,11 +116,12 @@ limit pending device evidence that a target app depends on them.
 
 ## Local checks already completed (not device sign-off)
 
-- Kotlin static checker: **478 sources passed**.
-- Standalone pure-JVM suites: **35/35 passed**, covering Pocket routing/UI/split
-  policy, real-clone reconciliation, storage confinement, lifecycle arguments,
-  SDK bridge selection, finish/navigation policy, result-registry lifecycle
-  and virtual-engine rules.
+- Kotlin static checker: **479 sources passed** after the incident follow-up.
+- Original standalone pure-JVM suites: **35/35 passed**, covering Pocket
+  routing/UI/split policy, real-clone reconciliation, storage confinement,
+  lifecycle arguments, SDK bridge selection, finish/navigation policy,
+  result-registry lifecycle and virtual-engine rules. The added reflection-order
+  and incident-export regression tests run in Gradle CI.
 - Targeted API 36 Kotlin type-check passes for the real Pocket/H&S runtime,
   Float/Split/full-screen hosts, Float manager and Accessibility overlay
   service (deprecation warnings only).

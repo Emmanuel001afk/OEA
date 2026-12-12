@@ -3760,13 +3760,14 @@ open class OeaSystemToolsActivity : Activity() {
         }
     }
 
-    /** One incident, as its own file - the same text the sheet shows. */
+    /** One incident with the same Android/device header as a full diagnostics report. */
     private fun downloadFault(fault: com.oea.launcher.fault.OeaFaultRecord) {
         val app = applicationContext
         val stamp = java.text.SimpleDateFormat("yyyy-MM-dd-HHmm", java.util.Locale.US).format(java.util.Date(fault.at))
         val name = "oea-incident-$stamp.txt"
         Thread({
-            val where = com.oea.launcher.fault.OeaFaultExport.saveToDownloads(app, fault.body(), name)
+            val text = com.oea.launcher.fault.OeaFaultExport.render(app, listOf(fault), fault.at)
+            val where = com.oea.launcher.fault.OeaFaultExport.saveToDownloads(app, text, name)
             main.post {
                 if (isDestroyed) return@post
                 toast(where?.let { "Saved to $it" } ?: "Android would not create the file. Try Share instead.")
