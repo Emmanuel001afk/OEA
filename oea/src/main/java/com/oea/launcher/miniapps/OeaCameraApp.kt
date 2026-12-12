@@ -431,6 +431,8 @@ object OeaCameraApp {
         // parts exist: the level's repaint and the last-shot thumbnail.
         var refreshLevelUi: () -> Unit = {}
         var refreshLastShot: (Int) -> Unit = {}
+        // Repaints the capture-shape bar when the aspect chip changes.
+        var refreshShapePreviewForChip: () -> Unit = {}
         // How many burst frames are still in the air; the shutter re-enables when
         // the last one has been handed back by the camera.
         var shotsOutstanding = 0
@@ -539,6 +541,24 @@ object OeaCameraApp {
             isOpaque = false
         }
         root.addView(textureView, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
+
+        /**
+         * The grid and the crop guide, drawn over the preview panel.
+         *
+         * It used to be a full-window view. The window is the panel plus whatever
+         * letterbox the panel's shape leaves, so the guide compared the still's
+         * shape against the *window* and shaded bands the camera was never going to
+         * crop — a "Saved area" line across a width the photograph did not have. On
+         * the panel, the comparison is between the photograph and the frame it
+         * actually comes from, and the two cannot disagree.
+         *
+         * The panel is the upright sensor frame, so the chip decides a crop *inside*
+         * it and Full keeps the panel — which shades nothing, because the whole
+         * panel is what gets saved.
+         */
+        val gridOverlay = GridOverlayView(host, grid)
+        gridOverlay.setAspect(OeaCameraOptics.stillAspect(aspect.ratio, true))
+        root.addView(gridOverlay, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
         /**
          * The last buffer shape the camera reported, so the container can be the
          * upright shape of what the lens is actually sending.
@@ -576,19 +596,25 @@ object OeaCameraApp {
                 params.height = height
                 textureView.layoutParams = params
             }
+            // The crop guide belongs on the preview panel, not on the window. The
+            // panel is the upright sensor frame; the window is that panel plus the
+            // letterbox around it. Drawing the guide across the window compared the
+            // still's shape with a shape the lens never produced, so the line said
+            // "saved area" across the whole width while the capture was a tall crop
+            // of that frame — the guide and the photograph disagreed by exactly the
+            // letterbox. Guarded against re-entrant layout: setLayoutParams on a
+            // child triggers another layout pass.
+            val guideParams = gridOverlay.layoutParams as FrameLayout.LayoutParams
+            if (guideParams.width != width || guideParams.height != height) {
+                guideParams.width = width
+                guideParams.height = height
+                gridOverlay.layoutParams = guideParams
+            }
         }
         root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> layoutViewfinder() }
 
         val studioOverlay = com.oea.launcher.camera.OeaFrameStudio(host)
         var refreshStudio: () -> Unit = {}
-        val gridOverlay = GridOverlayView(host, grid)
-        // The preview is the sensor's full frame; the crop guide shows what the
-        // chosen aspect will actually keep, so 1:1 is never a surprise.
-        gridOverlay.setAspect(OeaCameraOptics.stillAspect(aspect.ratio, host.resources.configuration.orientation != android.content.res.Configuration.ORIENTATION_LANDSCAPE))
-        root.addView(gridOverlay, FrameLayout.LayoutParams(-1, -1))
-        root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-            gridOverlay.setAspect(OeaCameraOptics.stillAspect(aspect.ratio, root.height >= root.width))
-        }
         root.addView(studioOverlay, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
         textureView.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
             val params = studioOverlay.layoutParams as FrameLayout.LayoutParams
@@ -707,9 +733,9 @@ object OeaCameraApp {
                         // A guide is about the saved file, so it is given the still's
                         // shape. Its own width/height is the viewfinder panel, which
                         // is where the comparison to the frame actually happens.
-                        gridOverlay.setAspect(
-                            OeaCameraOptics.stillAspect(aspect.ratio, root.height >= root.width)
-                        )
+                        // The panel the guide sits on is always upright, so the
+                        // still's shape is the chip's shape as the user sees it.
+                        gridOverlay.setAspect(OeaCameraOptics.stillAspect(aspect.ratio, true))
                     }
                 }
             }
@@ -874,7 +900,8 @@ object OeaCameraApp {
             p.edit().putString(KEY_ASPECT, aspect.name).apply()
             cameraHelper.setAspect(aspect)
             layoutViewfinder()
-            gridOverlay.setAspect(OeaCameraOptics.stillAspect(aspect.ratio, textureView.height >= textureView.width))
+            gridOverlay.setAspect(OeaCameraOptics.stillAspect(aspect.ratio, true))
+            refreshShapePreviewForChip()
             refreshChips()
         }
         flashChip.setOnClickListener {
@@ -944,7 +971,8 @@ object OeaCameraApp {
                         p.edit().putString(KEY_ASPECT, chosen.name).apply()
                         cameraHelper.setAspect(chosen)
                         layoutViewfinder()
-                        gridOverlay.setAspect(OeaCameraOptics.stillAspect(chosen.ratio, host.resources.configuration.orientation != android.content.res.Configuration.ORIENTATION_LANDSCAPE))
+                        gridOverlay.setAspect(OeaCameraOptics.stillAspect(chosen.ratio, true))
+                        refreshShapePreviewForChip()
                         refreshChips()
                     },
                     onVisualChange = { refreshLevelUi(); refreshStudio() },
@@ -1014,6 +1042,50 @@ object OeaCameraApp {
         }
         listOf(isoBar, expBar, wbBar, focusBar).forEach { it.setOnSeekBarChangeListener(proListener) }
         bottom.addView(proBox, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+
+        /**
+         * The bar the shutter takes, in the shape the file will be saved in.
+         *
+         * Strictly a preview: the capture uses the full pipeline and the aspect
+         * chip, and nothing about this view reaches the file. It exists because a
+         * camera should answer "what am I about to get" without a tap, and because
+         * the file's shape was the one thing this screen never showed anywhere.
+         *
+         * It follows the panel on the next layout pass, because the panel's size is
+         * only known once the window has been measured; until then it is the chip's
+         * shape, which is what the file will be.
+         */
+        val shapePreview = LinearLayout(host).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        val shapeBar = View(host).apply {
+            background = kit.rounded(0x66FFFFFF, 3)
+        }
+        shapePreview.addView(shapeBar, LinearLayout.LayoutParams(dp(72), dp(10)))
+        bottom.addView(shapePreview, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
+        fun refreshShapePreview() {
+            val still = OeaCameraOptics.stillAspect(aspect.ratio, true)
+            val barAspect = if (still > 0f) still else {
+                val w = textureView.width
+                val h = textureView.height
+                if (w > 0 && h > 0) w.toFloat() / h else 3f / 4f
+            }
+            val params = shapeBar.layoutParams as LinearLayout.LayoutParams
+            val widthDp = 72
+            val heightDp = (widthDp / barAspect).toInt().coerceIn(4, 72)
+            if (params.width != dp(widthDp) || params.height != dp(heightDp)) {
+                params.width = dp(widthDp)
+                params.height = dp(heightDp)
+                shapeBar.layoutParams = params
+                shapeBar.background = kit.rounded(0x66FFFFFF, if (heightDp <= 12) 3 else 4)
+            }
+        }
+        refreshShapePreview()
+        root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> refreshShapePreview() }
+        // The chip is the one control that changes the file's shape, so the bar
+        // repaints with it rather than waiting for a layout that may never come.
+        refreshShapePreviewForChip = { refreshShapePreview() }
 
         // Zoom presets and a fine slider share one row; pinching moves both.
         val zoomRow = LinearLayout(host).apply {
@@ -1314,9 +1386,17 @@ object OeaCameraApp {
             // The crop asked of the saved file: exactly the shape the guide over the
             // viewfinder drew, from the same function, so the shaded band and the
             // finished photograph cannot disagree.
+            //
+            // "Upright" here means upright on the *panel*, which is the sensor frame
+            // stood on end. A tall panel showing a tall frame keeps the whole frame,
+            // so Full is the panel's shape and needs no crop; a wide panel keeps its
+            // width. Both were previously asked in the window's orientation, which
+            // is what made a landscape-held capture crop a different slice from the
+            // one the guide showed.
+            val panelPortrait = textureView.height >= textureView.width
             val cropAspect = if (aspect == AspectMode.FULL && textureView.width > 0 && textureView.height > 0)
-                textureView.width.toFloat() / textureView.height
-            else OeaCameraOptics.stillAspect(aspect.ratio, root.height >= root.width)
+                OeaCameraOptics.frameAspect(textureView.width.toFloat() / textureView.height, panelPortrait)
+            else OeaCameraOptics.stillAspect(aspect.ratio, true)
             CAPTURE.execute {
                 val saved = saveFrame(
                     host = host,
@@ -1821,50 +1901,77 @@ object OeaCameraApp {
         withLocation: Boolean,
         mirror: Boolean = false
     ): File? {
-        // A still from the sensor is stored sideways: the pixels are always in the
-        // sensor's landscape frame and the EXIF tag is what turns them. Every pass
-        // that runs below — night, portrait, document, the aspect crop, a selfie
-        // mirror — therefore works on *upright* pixels. Before this, a portrait
-        // photo's Portrait pass blurred a horizontal band across a picture that a
-        // viewer then rotated, so the band was 90° away from the tap.
+        // A still from the sensor is usually stored in the sensor's landscape frame,
+        // and the EXIF tag is what stands the picture on end. Nothing here may assume
+        // which of the two it got: the delivered buffer is measured, its own tag is
+        // read, and the turn is decided from those two facts
+        // (OeaCameraOptics.stillGeometry). Every pass that runs below — night,
+        // portrait, document, the aspect crop, a selfie mirror — then works on
+        // *upright* pixels, which is what keeps the crop in the shape the user framed
+        // and keeps a portrait pass off a band 90° away from the face.
+        //
         // When no pass is needed at all the file is written exactly as the camera
-        // delivered it and its own tag turns it, which is what keeps a portrait
-        // still at full resolution instead of the decoder's working size.
-        // HALs may rotate pixels or write EXIF. Trust the delivered JPEG, never
-        // apply a guessed rotation a second time.
-        val deliveredTag = jpeg?.let { bytes -> runCatching {
-            ExifInterface(java.io.ByteArrayInputStream(bytes)).getAttributeInt(
-                ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
-        }.getOrDefault(orientationTag) } ?: 1
+        // delivered it and its own tag turns it, which is what keeps a portrait still
+        // at full resolution instead of the decoder's working size.
+        //
+        // The tag the JPEG actually carries — or null when it carries none. That
+        // distinction is the whole point: `getAttributeInt(key, NORMAL)` answers 1
+        // both for "this file is upright" and for "this file says nothing", and
+        // treating silence as "upright" is what wrote a sideways photograph with an
+        // orientation of 1. Every viewer then trusted the tag and showed it on its
+        // side, while the viewfinder had shown it straight. Absent means OEA's own
+        // request is the only thing that knows which way round the pixels are, so
+        // that is what is written.
+        // `getAttribute` answers null for a tag the file does not carry; asking for
+        // an int with a default cannot tell "absent" from "1".
+        val carriedTag = jpeg?.let { bytes -> runCatching {
+            ExifInterface(java.io.ByteArrayInputStream(bytes))
+                .getAttribute(ExifInterface.TAG_ORIENTATION)?.trim()?.toIntOrNull()
+        }.getOrNull() }
+        val deliveredTag = carriedTag ?: if (jpeg != null) orientationTag else 1
         val rotation = OeaCameraOptics.rotationForOrientationTag(deliveredTag)
-        val mirrorPixels = jpeg != null && (mirror xor OeaCameraOptics.orientationTagMirrors(deliveredTag))
-        val needsTurn = rotation != 0 || mirrorPixels
         val uprightAspect = aspect
-        // The shape that was asked for, expressed in the buffer's own orientation:
-        // a portrait 3:4 photo is a 4:3 buffer turned 90°. Comparing the request
-        // against the upright shape while the buffer is still sideways is what used
-        // to force a decode of every portrait still.
-        val bufferAspect = if (uprightAspect <= 0f) 0f else OeaCameraOptics.displayAspect(uprightAspect, rotation)
-        // The Camera2 reader already chooses the requested aspect when the device
-        // offers it. Do not decode/re-encode a full-resolution JPEG just because an
-        // aspect ratio is selected: that used to downsample otherwise untouched
-        // photos to preview-ish dimensions. Only crop when the actual JPEG buffer
-        // does not match the requested shape.
-        val jpegMatchesAspect = if (jpeg != null && bufferAspect > 0f) {
+        // The buffer's own shape, measured from the JPEG header. This is the one
+        // fact the crop cannot assume: the sensor's frame is often stored on its
+        // side, and a crop asked in the sensor's coordinates takes a wide slice of
+        // a picture the viewfinder showed as a tall one. See
+        // OeaCameraOptics.stillGeometry.
+        val deliveredBufferAspect = if (jpeg != null) {
             runCatching {
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, bounds)
-                OeaCameraOptics.bufferMatchesRequest(
-                    bufferAspect = OeaCameraOptics.aspectOf(bounds.outWidth, bounds.outHeight),
-                    uprightAspect = uprightAspect,
-                    rotationDegrees = rotation,
-                    tolerance = 1f / (bounds.outHeight.coerceAtLeast(1) * bufferAspect)
-                )
-            }.getOrDefault(false)
+                OeaCameraOptics.aspectOf(bounds.outWidth, bounds.outHeight)
+            }.getOrDefault(0f)
         } else {
-            false
+            0f
         }
-        val needsCrop = bufferAspect > 0f && !jpegMatchesAspect
+        val geometry = OeaCameraOptics.stillGeometry(
+            bufferAspect = deliveredBufferAspect,
+            orientationTag = deliveredTag,
+            mirrored = mirror,
+        )
+        // When the sensor never reported its shape (the fallback is a preview
+        // snapshot, which is already upright) the tag is the only evidence left.
+        val pixelRotation = if (deliveredBufferAspect > 0f) geometry.pixelRotation else rotation
+        val mirrorPixels = geometry.pixelMirror && jpeg != null
+        val needsTurn = pixelRotation != 0 || mirrorPixels
+        // Has the device already delivered the shape that was asked for? Compared in
+        // the buffer's own coordinates — a portrait 3:4 still is a 4:3 buffer turned
+        // 90° — so a still the camera already shaped costs no pixel work at all.
+        // The tolerance is relative to the wanted shape and no wider than the aspect
+        // function's own, so a genuinely wrong shape is never mistaken for a right one.
+        val jpegMatchesAspect = deliveredBufferAspect > 0f && uprightAspect > 0f &&
+            OeaCameraOptics.bufferMatchesRequest(
+                bufferAspect = deliveredBufferAspect,
+                uprightAspect = uprightAspect,
+                rotationDegrees = rotation,
+                tolerance = 0.01f
+            )
+        // The crop is always asked in the shape the user chose. That is only the
+        // right question for pixels that are already upright — and by the time this
+        // crop runs, they are: below, a still stored on its side is turned first.
+        // Getting this backwards is what cropped a wide slice out of a tall scene.
+        val needsCrop = uprightAspect > 0f && !jpegMatchesAspect
         // A rotation that lives only in the JPEG's own EXIF tag costs nothing: the
         // file is already right, every viewer turns it, and decoding it here to write
         // the same picture back at the decoder's working size is how a 12 MP still
@@ -1905,7 +2012,10 @@ object OeaCameraApp {
         // when a turn is needed; 2600 px is still far more than a screen.
         val decoded = jpeg?.let { decodeJpeg(it, if (needsTurn) 2600 else 3000) }
         val source = decoded ?: upright ?: return null
-        val turned = if (decoded != null && needsTurn) turnPixels(source, rotation, mirrorPixels) else source
+        val turned = if (decoded != null && needsTurn) turnPixels(source, pixelRotation, mirrorPixels) else source
+        // [turned] is upright whichever path produced it — the sensor pixels were
+        // just rotated, and the snapshot fallback came from the viewfinder — so the
+        // crop is taken in the shape the user chose.
         val result = saveProcessed(
             host = host,
             source = turned,
@@ -2671,6 +2781,8 @@ object OeaCameraApp {
         private var previewRequest: CaptureRequest.Builder? = null
         private var previewSurface: Surface? = null
         private var jpegReader: ImageReader? = null
+        /** The still buffer currently registered, so the EXIF tag describes it. */
+        private var stillSize: Size? = null
         private var previewSize: Size? = null
         private var sensorOrientation = 90
         private var cameraId: String? = null
@@ -2924,14 +3036,18 @@ object OeaCameraApp {
         }
 
         fun jpegOrientation(): Int {
-            val size = previewSize
+            // The still's own buffer decides, not the preview's: they are different
+            // sizes, and a landscape crop of a portrait scene can differ between
+            // them. Asking the preview was how a still got tagged for the shape of a
+            // different buffer and then read sideways in every other gallery.
+            val size = stillSize ?: previewSize
             val turn = if (size == null) {
                 OeaCameraOptics.rotationDegrees(sensorOrientation, deviceRotationDegrees(), front)
             } else {
                 OeaCameraOptics.previewRotation(
                     bufferAspect = OeaCameraOptics.aspectOf(size.width, size.height),
                     sensorRotation = OeaCameraOptics.rotationDegrees(sensorOrientation, deviceRotationDegrees(), front),
-                    portraitWindow = true
+                    portraitWindow = textureView.height >= textureView.width
                 )
             }
             return when (turn) {
@@ -3066,6 +3182,7 @@ object OeaCameraApp {
         private fun closeReader() {
             runCatching { jpegReader?.close() }
             jpegReader = null
+            stillSize = null
         }
 
         private fun characteristics(): CameraCharacteristics? {
@@ -3084,6 +3201,20 @@ object OeaCameraApp {
             return Size(picked.first, picked.second)
         }
 
+        /**
+         * The still buffer to register.
+         *
+         * The chip and Camera2 speak the same language here, and it is the sensor's:
+         * every size a camera lists is expressed in the sensor's own coordinates, and
+         * "4:3" is the shape of the frame whichever way the phone is held. So the
+         * chip's ratio is asked for as it stands. A phone held upright then saves
+         * that frame stood on end, and the EXIF tag on the delivered JPEG is what
+         * turns it — no transposition belongs at this point.
+         *
+         * (Transposing here would be the tempting mistake: every size a camera
+         * offers is wider than it is tall, so a 3:4 request matches nothing at all
+         * and the aspect helper falls back to whichever shape is nearest.)
+         */
         private fun chooseJpegSize(): Size {
             val sizes = runCatching { streamConfig()?.getOutputSizes(ImageFormat.JPEG)?.map { it.width to it.height } }
                 .getOrNull()
@@ -3175,6 +3306,7 @@ object OeaCameraApp {
             val jpegSize = chooseJpegSize()
             val reader = runCatching { ImageReader.newInstance(jpegSize.width, jpegSize.height, ImageFormat.JPEG, 2) }.getOrNull()
             jpegReader = reader
+            stillSize = if (reader != null) jpegSize else null
             if (reader != null) {
                 reader.setOnImageAvailableListener({ r -> onJpegAvailable(r) }, handler)
             }

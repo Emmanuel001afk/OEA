@@ -466,6 +466,75 @@ class OeaCameraOpticsTest {
         assertEquals(0, OeaCameraOptics.quarterTurn(-90))
     }
 
+    /**
+     * A still that has to be developed, and the turn its pixels need first.
+     *
+     * Reported from a phone: a viewfinder showing a tall scene, and a saved
+     * photograph of a different part of it. A sensor hands over its landscape frame
+     * and a portrait photograph is that frame plus an EXIF tag. While nothing is done
+     * to the still the tag is enough; as soon as the still is decoded — a filter, a
+     * portrait pass, an aspect crop — the pixels are sideways relative to the
+     * picture, and every later step has to know it.
+     */
+    @Test fun aLandscapeBufferOfAPortraitPictureNeedsTheTagsTurn() {
+        // The ordinary case: 4:3 pixels, tag 6, a 3:4 picture.
+        val landscape = OeaCameraOptics.stillGeometry(bufferAspect = 4f / 3f, orientationTag = 6)
+        assertFalse(landscape.storedSideways)
+        assertEquals(90, landscape.pixelRotation)
+        assertTrue(landscape.needsTurn)
+
+        // The other direction, from the other common tag.
+        assertEquals(270, OeaCameraOptics.stillGeometry(4f / 3f, 8).pixelRotation)
+
+        // A landscape still that is already upright (tag 1) is not turned at all.
+        assertEquals(0, OeaCameraOptics.stillGeometry(4f / 3f, 1).pixelRotation)
+    }
+
+    @Test fun aPortraitStoredBufferIsAlreadyUpright() {
+        // Applying the tag's turn to pixels that are already the right way up is what
+        // turned a correct photograph on its side.
+        val portrait = OeaCameraOptics.stillGeometry(bufferAspect = 3f / 4f, orientationTag = 6)
+        assertTrue(portrait.storedSideways)
+        assertEquals(0, portrait.pixelRotation)
+        assertFalse(portrait.needsTurn)
+    }
+
+    @Test fun aHalfTurnIsNotAQuarterTurn() {
+        // Tag 3 is 180°: it can never stand a landscape frame on end, so it is not
+        // treated as an upright-making turn.
+        assertEquals(0, OeaCameraOptics.stillGeometry(4f / 3f, 3).pixelRotation)
+    }
+
+    @Test fun anUnmeasuredBufferIsNotGuessedAt() {
+        // Nothing measured (the snapshot fallback): no turn is invented. The caller
+        // falls back to the tag it asked the camera for.
+        val unknown = OeaCameraOptics.stillGeometry(bufferAspect = 0f, orientationTag = 6)
+        assertFalse(unknown.storedSideways)
+        assertEquals(0, unknown.pixelRotation)
+        assertFalse(unknown.needsTurn)
+    }
+
+    @Test fun aMirroredSelfieIsPixelWorkEvenWithAnUprightTag() {
+        assertFalse(OeaCameraOptics.stillGeometry(4f / 3f, 6).pixelMirror)
+        // The mirror tag mirrors; a rotation tag cannot express a mirror, so the
+        // pixels must be touched.
+        assertTrue(OeaCameraOptics.stillGeometry(4f / 3f, 5).pixelMirror)
+        // OEA's own selfie mirror is pixel work whatever the tag says.
+        assertTrue(OeaCameraOptics.stillGeometry(4f / 3f, 6, mirrored = true).pixelMirror)
+        // A tag that already mirrors and a selfie asked to mirror cancel out; doing
+        // both would put the picture back the way it was.
+        assertFalse(OeaCameraOptics.stillGeometry(4f / 3f, 5, mirrored = true).pixelMirror)
+    }
+
+    @Test fun theTagWrittenDescribesThePixelsNotTheRequest() {
+        // The rule the pipeline now follows: a still is tagged with the orientation
+        // for its own buffer, so a sideways 4:3 buffer saved untouched reads as 3:4.
+        // A 4000x3000 buffer saved as-is with tag 6 displays as 3000x4000.
+        assertEquals(6, OeaCameraOptics.exifOrientation(90, 0, frontFacing = false))
+        // And a turned buffer is tagged 1, because its pixels are already upright.
+        assertEquals(1, OeaCameraOptics.exifOrientation(0, 90, frontFacing = false))
+    }
+
     @Test fun aspectHelpersSurviveRubbish() {
         assertTrue(OeaCameraOptics.matchesAspect(1280, 720, 0f))
         assertEquals(1f, OeaCameraOptics.aspectOf(0, 0), 0.0001f)
