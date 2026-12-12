@@ -41,13 +41,18 @@ class OeaApkClonerTest {
         val cls = layout.getOrCreateClass(TypeKey.parse("Lcom/whatsapp/Main;"))
         cls.addAccessFlag(AccessFlag.PUBLIC)
         cls.setSuperClass(TypeKey.create("Ljava/lang/Object;"))
-        val method = cls.getOrCreateStaticMethod(MethodKey.parse("Lcom/whatsapp/Main;->pkg()Ljava/lang/String;"))
-        method.addAccessFlag(AccessFlag.PUBLIC)
-        method.localRegistersCount = 1
-        method.parseInstruction("const-string v0, \"com.whatsapp\"")
-            .createNextFromSmali("return-object v0")
-        layout.getOrCreateSection<StringId>(SectionType.STRING_ID)
-            .getOrCreate(StringKey.create("com.whatsapp.fileprovider"))
+        fun stringMethod(name: String, literal: String) {
+            val method = cls.getOrCreateStaticMethod(
+                MethodKey.parse("Lcom/whatsapp/Main;->$name()Ljava/lang/String;")
+            )
+            method.addAccessFlag(AccessFlag.PUBLIC)
+            method.localRegistersCount = 1
+            method.parseInstruction("const-string v0, \"$literal\"")
+                .createNextFromSmali("return-object v0")
+        }
+        stringMethod("pkg", "com.whatsapp")
+        stringMethod("authority", "com.whatsapp.fileprovider")
+        stringMethod("itemUri", "content://com.whatsapp.fileprovider/items/1")
         dex.refreshFull()
         val bytes = ByteArrayOutputStream().also { dex.write(it) }.toByteArray()
         dex.close()

@@ -34,19 +34,21 @@ class OeaCloneBinaryRewriterTest {
         val dexClass = layout.getOrCreateClass(TypeKey.parse("Lcom/whatsapp/Main;"))
         dexClass.addAccessFlag(AccessFlag.PUBLIC)
         dexClass.setSuperClass(TypeKey.create("Ljava/lang/Object;"))
-        val method = dexClass.getOrCreateStaticMethod(
-            MethodKey.parse("Lcom/whatsapp/Main;->packageName()Ljava/lang/String;")
-        )
-        method.addAccessFlag(AccessFlag.PUBLIC)
-        method.localRegistersCount = 1
-        val constString = method.parseInstruction("const-string v0, \"com.whatsapp\"")
-        constString.createNextFromSmali("return-object v0")
-        val strings = layout.getOrCreateSection<StringId>(SectionType.STRING_ID)
-        strings.getOrCreate(StringKey.create("com.whatsapp.fileprovider"))
-        strings.getOrCreate(StringKey.create("content://com.whatsapp.fileprovider/items/1"))
+        fun stringMethod(name: String, literal: String) {
+            val method = dexClass.getOrCreateStaticMethod(
+                MethodKey.parse("Lcom/whatsapp/Main;->$name()Ljava/lang/String;")
+            )
+            method.addAccessFlag(AccessFlag.PUBLIC)
+            method.localRegistersCount = 1
+            method.parseInstruction("const-string v0, \"$literal\"")
+                .createNextFromSmali("return-object v0")
+        }
+        stringMethod("packageName", "com.whatsapp")
+        stringMethod("authority", "com.whatsapp.fileprovider")
+        stringMethod("itemUri", "content://com.whatsapp.fileprovider/items/1")
         // A reflection-style class-name literal must remain the real class even
         // though it shares the source package prefix.
-        strings.getOrCreate(StringKey.create("com.whatsapp.Main"))
+        stringMethod("mainClassName", "com.whatsapp.Main")
         source.refreshFull()
         val originalBytes = ByteArrayOutputStream().also { source.write(it) }.toByteArray()
         source.close()
@@ -72,8 +74,13 @@ class OeaCloneBinaryRewriterTest {
                 assertFalse("com.whatsapp.fileprovider" in allStrings)
 
                 val instructions = verify.first().dexInstructions.asSequence().toList()
-                val readConst = instructions.first { it.opcode == Opcode.CONST_STRING }
-                assertEquals(targetPackage, (readConst.key as StringKey).string)
+                val referenced = instructions.filter { it.opcode == Opcode.CONST_STRING }
+                    .map { (it.key as StringKey).string }.toSet()
+                assertEquals(
+                    setOf(targetPackage, "$targetPackage.fileprovider",
+                        "content://$targetPackage.fileprovider/items/1", "com.whatsapp.Main"),
+                    referenced
+                )
             } finally {
                 verify.close()
             }
