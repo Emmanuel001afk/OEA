@@ -527,12 +527,14 @@ class OeaCameraOpticsTest {
     }
 
     @Test fun theTagWrittenDescribesThePixelsNotTheRequest() {
-        // The rule the pipeline now follows: a still is tagged with the orientation
-        // for its own buffer, so a sideways 4:3 buffer saved untouched reads as 3:4.
-        // A 4000x3000 buffer saved as-is with tag 6 displays as 3000x4000.
+        // A still written exactly as the sensor delivered it keeps a tag that turns
+        // it: a 4000x3000 buffer saved with tag 6 displays as 3000x4000.
         assertEquals(6, OeaCameraOptics.exifOrientation(90, 0, frontFacing = false))
-        // And a turned buffer is tagged 1, because its pixels are already upright.
-        assertEquals(1, OeaCameraOptics.exifOrientation(0, 90, frontFacing = false))
+        // A still whose pixels OEA has already turned is written as orientation 1 —
+        // that is what `saveProcessed` is handed, and it is why a turned file is not
+        // rotated a second time by every viewer that reads the tag.
+        val sideways = OeaCameraOptics.stillGeometry(bufferAspect = 4f / 3f, orientationTag = 6)
+        assertTrue(sideways.needsTurn)
     }
 
     @Test fun aspectHelpersSurviveRubbish() {

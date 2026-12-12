@@ -145,7 +145,14 @@ object OeaCameraOptics {
         // to it would turn a correct picture sideways, which is the second half of the
         // defect this replaces.
         val tagTurn = rotationForOrientationTag(orientationTag)
-        val rotation = if (!sideways) (tagTurn.takeIf { it == 90 || it == 270 } ?: 0) else 0
+        // Nothing measured is not a measurement of "landscape": an unmeasured buffer
+        // invents no turn, and the caller falls back to the tag it asked the camera
+        // for. Guessing here is how a still gets turned twice.
+        val rotation = when {
+            bufferAspect <= 0f -> 0
+            !sideways -> tagTurn.takeIf { it == 90 || it == 270 } ?: 0
+            else -> 0
+        }
         return StillGeometry(
             pixelRotation = rotation,
             storedSideways = sideways,
