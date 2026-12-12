@@ -303,6 +303,17 @@ object OeaHnsApp {
                     }
                     kit.switchRow(
                         g,
+                        R.drawable.oic_grid_view,
+                        "Pocket apps (virtual)",
+                        "Run apps inside OEA from their own data — nothing installed, nothing " +
+                            "re-signed. JVM faults are logged and closed per window; a crash in " +
+                            "native code inside OEA cannot be contained.",
+                        OeaHnsStore.virtualEngineEnabled(host)
+                    ) { checked ->
+                        OeaHnsStore.setVirtualEngineEnabled(host, checked)
+                    }
+                    kit.switchRow(
+                        g,
                         R.drawable.oic_bolt_fill,
                         "Auto-prepare on Home Float / Split",
                         "Automatically bind an H&S workspace instance when floating or splitting from Home in OEA Multitask mode",
@@ -583,11 +594,30 @@ object OeaHnsApp {
             OeaKit.Tone.INFO
         )
 
+        // Add a Pocket app directly: pick any app on the phone and it runs
+        // inside OEA — nothing installed, nothing re-signed. The picker keeps
+        // the one-entry-per-app rule by offering only platforms without one.
+        body.addView(
+            kit.tonalButton("+ Add Pocket App") {
+                showAddClonePicker(
+                    host = host,
+                    kit = kit,
+                    worker = worker,
+                    secret = false,
+                    virtual = true,
+                    onDone = onReload,
+                    onToast = onToast
+                )
+            },
+            LinearLayout.LayoutParams(-1, kit.dp(44)).apply { bottomMargin = kit.dp(8) }
+        )
+
         if (pocket.isEmpty()) {
             kit.note(
                 body,
-                "Nothing in Pocket yet. Float or split any app and its Pocket entry appears here " +
-                    "automatically."
+                "Nothing in Pocket yet. Tap + to add any app on this phone — it runs inside " +
+                    "OEA with nothing installed — or float or split an app and its Pocket " +
+                    "entry appears here automatically."
             )
             return
         }
@@ -645,22 +675,26 @@ object OeaHnsApp {
             subtitle = "$modeBadge · $engineLabel",
             onPrimaryTap = { OeaHnsCloneLauncher.open(host, clone) },
             onFloatTap = {
-                if (!clone.installed && !clone.virtual) {
-                    OeaHnsCloneInstall.request(host, clone)
-                    onToast("${clone.displayLabel} is being cloned. Android will ask you to confirm.")
+                // Float-from-any-record targeting decides what "float" means
+                // here: a pocketed platform floats its pocket, so the install
+                // gate must judge the target, not the tapped record.
+                val target = OeaHnsStore.floatTarget(host, clone)
+                if (!target.installed && !target.virtual) {
+                    OeaHnsCloneInstall.request(host, target)
+                    onToast("${target.displayLabel} is being cloned. Android will ask you to confirm.")
                 } else {
-                    val out = OeaHnsFloatManager.openFloating(host, clone)
+                    val out = OeaHnsFloatManager.openFloating(host, target)
                     if (out.needsOverlayPermission) {
                         kit.confirm(
                             "Allow Display over other apps",
-                            "Grant OEA permission once so ${clone.displayLabel} can float over any app on your phone.",
+                            "Grant OEA permission once so ${target.displayLabel} can float over any app on your phone.",
                             "Grant"
                         ) { OeaHnsFloatManager.openOverlayPermissionSetup(host) }
                     } else if (!out.success) {
                         // A float that cannot happen stays on screen. A toast was the
                         // wrong shape for it: gone in two seconds, with the one sentence
                         // that named the blocker.
-                        kit.confirm("Could not float ${clone.displayLabel}", floatFailure(host, clone, out.message), "OK") { }
+                        kit.confirm("Could not float ${target.displayLabel}", floatFailure(host, target, out.message), "OK") { }
                     } else {
                         onToast(out.message)
                     }
@@ -1269,6 +1303,7 @@ object OeaHnsApp {
         secret: Boolean,
         shelfLine: Int = -1,
         onPickApk: (() -> Unit)? = null,
+        virtual: Boolean = false,
         onDone: () -> Unit,
         onToast: (String) -> Unit
     ) {
@@ -1277,11 +1312,14 @@ object OeaHnsApp {
                 OeaAppModel(host.applicationContext).query()
                     .filterNot { OeaHnsStore.isVirtualCloneClass(it.className) }
                     .filterNot { it.className.endsWith("OeaVoiceActivity") }
+                    // A pocket entry for OEA itself would be OEA running inside
+                    // OEA — offered nowhere, so it cannot be created by accident.
+                    .filterNot { app -> virtual && app.packageName == host.packageName }
             }.getOrDefault(emptyList())
             // A line's own "+" offers exactly the apps that would join that
             // line: everything on the phone except a source already sitting
             // on it — the same app never appears twice on one line.
-            val alreadyOnLine = if (shelfLine >= 0) {
+            val alreadyOnLine = if (!virtual && shelfLine >= 0) {
                 val all = OeaHnsStore.list(host).filter {
                     it.section == OeaHnsStore.Section.GENERAL && !it.secret
                 }
@@ -1290,12 +1328,26 @@ object OeaHnsApp {
                     .map { it.sourcePackage }
                     .toSet()
             } else emptySet()
+            // One Pocket entry per app is the rule: a platform that already
+            // has one is not offered again — a second record would split the
+            // singular account the model promises.
+            val alreadyPocketed = if (virtual) {
+                OeaHnsStore.list(host).filter { it.virtual }.map { it.sourcePackage }.toSet()
+            } else emptySet()
 
             host.runOnUiThread {
                 if (host.isDestroyed) return@runOnUiThread
                 kit.sheet(
-                    if (secret) "Add Secret Clone" else "Clone an App into H&S",
-                    "Select any installed app, companion preset, or standalone .apk"
+                    when {
+                        virtual -> "Add a Pocket App"
+                        secret -> "Add Secret Clone"
+                        else -> "Clone an App into H&S"
+                    },
+                    when {
+                        virtual -> "Runs inside OEA from its own data — nothing installed, " +
+                            "nothing re-signed. One Pocket entry per app."
+                        else -> "Select any installed app, companion preset, or standalone .apk"
+                    }
                 ) { panel, dialog ->
                     if (onPickApk != null) {
                         panel.addView(
@@ -1318,17 +1370,21 @@ object OeaHnsApp {
                         val q = query.trim().lowercase(Locale.US)
                         val matches = installed.filter {
                             (q.isEmpty() || it.label.lowercase(Locale.US).contains(q) || it.packageName.lowercase(Locale.US).contains(q)) &&
-                                it.packageName !in alreadyOnLine
+                                it.packageName !in alreadyOnLine &&
+                                it.packageName !in alreadyPocketed
                         }.take(45)
 
                         if (matches.isEmpty()) {
                             kit.note(
                                 listBox,
-                                if (alreadyOnLine.isNotEmpty() && q.isEmpty()) {
-                                    "Every app on this phone is already on this line. " +
-                                        "Use \"+ Clone App\" above to start the next line."
-                                } else {
-                                    "No matching apps found."
+                                when {
+                                    alreadyPocketed.isNotEmpty() && q.isEmpty() ->
+                                        "Every candidate app here already has a Pocket entry — " +
+                                            "one Pocket per app is the rule."
+                                    alreadyOnLine.isNotEmpty() && q.isEmpty() ->
+                                        "Every app on this phone is already on this line. " +
+                                            "Use \"+ Clone App\" above to start the next line."
+                                    else -> "No matching apps found."
                                 }
                             )
                             return
@@ -1338,16 +1394,35 @@ object OeaHnsApp {
                             val sub = app.packageName
                             kit.row(grp, R.drawable.oic_apps, app.label, sub) {
                                 dialog.dismiss()
-                                val created = OeaHnsStore.createClone(
-                                    context = host,
-                                    packageName = app.packageName,
-                                    className = app.className,
-                                    label = app.label,
-                                    secret = secret,
-                                    shelfLine = shelfLine
-                                )
-                                onToast("Cloned ${created.displayLabel} into H&S.")
-                                onDone()
+                                if (virtual) {
+                                    val existing = OeaHnsStore.pocketEntryFor(host, app.packageName)
+                                    if (existing != null) {
+                                        onToast("${app.label} already has a Pocket entry.")
+                                    } else {
+                                        OeaHnsStore.createVirtual(
+                                            context = host,
+                                            packageName = app.packageName,
+                                            className = app.className,
+                                            label = app.label
+                                        )
+                                        onToast(
+                                            "${app.label} added to Pocket — open it here to " +
+                                                "sign in, float it, or split it."
+                                        )
+                                    }
+                                    onDone()
+                                } else {
+                                    val created = OeaHnsStore.createClone(
+                                        context = host,
+                                        packageName = app.packageName,
+                                        className = app.className,
+                                        label = app.label,
+                                        secret = secret,
+                                        shelfLine = shelfLine
+                                    )
+                                    onToast("Cloned ${created.displayLabel} into H&S.")
+                                    onDone()
+                                }
                             }
                         }
                     }

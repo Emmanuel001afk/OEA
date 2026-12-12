@@ -150,34 +150,44 @@ object OeaFloatingWindows {
      * the one thing this must never do is draw a browser in its place.
      */
     private fun launchClone(context: Context, clone: OeaHnsStore.CloneRecord): OeaMultitaskLauncher.Result {
-        if (clone.virtual) {
-            // A pocket record has no package to put on a display and nothing
-            // to install — routing it to the cloner (the branch below) would
-            // send the user to install a package that must never exist.
-            return OeaMultitaskLauncher.Result(
-                true,
-                "${clone.displayLabel} runs inside OEA as a pocket app — there is " +
-                    "nothing to install. Open it from H&S."
-            )
+        // Float-from-any-record targeting: with the pocket switch on, floating
+        // the original or any clone opens THE pocket instance.
+        val target = OeaHnsStore.floatTarget(context, clone)
+        if (target.virtual) {
+            if (!OeaHnsStore.virtualEngineEnabled(context)) {
+                // A pocket record with the switch off has no package to put on
+                // a display and nothing to install — routing it to the cloner
+                // (the branch below) would send the user to install a package
+                // that must never exist.
+                return OeaMultitaskLauncher.Result(
+                    true,
+                    "${target.displayLabel} runs inside OEA as a pocket app — there is " +
+                        "nothing to install. Open it from H&S."
+                )
+            }
+            // The switch is on: float the pocket itself — openFloating mounts
+            // it in-process through the same session path as any pocket window.
+            val out = OeaHnsFloatManager.openFloating(context, target)
+            return OeaMultitaskLauncher.Result(out.success, out.message)
         }
-        if (!clone.installed) {
+        if (!target.installed) {
             // thenFloat: the user asked to float this app. Installing it is the
             // means, so the window opens itself the moment Android finishes.
-            OeaHnsCloneInstall.request(context, clone, thenFloat = true)
+            OeaHnsCloneInstall.request(context, target, thenFloat = true)
             return OeaMultitaskLauncher.Result(
                 true,
-                "${clone.displayLabel} is being cloned now. Android will ask you to confirm the install, " +
+                "${target.displayLabel} is being cloned now. Android will ask you to confirm the install, " +
                     "and the window opens as soon as it finishes."
             )
         }
         val service = OeaFloatingWindowService.instance()
             ?: return OeaMultitaskLauncher.Result(
                 false,
-                "Turn on OEA Floating Window so OEA can show ${clone.displayLabel} in a window. " +
+                "Turn on OEA Floating Window so OEA can show ${target.displayLabel} in a window. " +
                     "It is off right now — OEA needs it to reach into an app it does not own."
             )
-        val message = OeaLiveWindowManager.start(service, clone.installedPackage, clone.displayLabel)
-        val started = OeaLiveWindowManager.find(clone.installedPackage, null) != null
+        val message = OeaLiveWindowManager.start(service, target.installedPackage, target.displayLabel)
+        val started = OeaLiveWindowManager.find(target.installedPackage, null) != null
         return OeaMultitaskLauncher.Result(started, message)
     }
 

@@ -131,7 +131,12 @@ object OeaHnsFloatManager {
      * Opens [record] immediately in an OEA floating window above whatever is on screen.
      * If that clone is already floating, restores and brings it to front.
      */
-    fun openFloating(context: Context, record: OeaHnsStore.CloneRecord): FloatOutcome {
+    fun openFloating(context: Context, requested: OeaHnsStore.CloneRecord): FloatOutcome {
+        // Float-from-any-record targeting: with the pocket switch on, a float
+        // of the original or of any clone opens THE pocket instance — the
+        // account lives there. No swap (switch off, no pocket yet, or the
+        // record is the pocket) leaves `record` exactly as requested.
+        val record = OeaHnsStore.floatTarget(context, requested)
         // An installed clone is a real app in its own process. OEA cannot mount its
         // views, so it is shown on a private display instead — the same way any other
         // real app is floated. The in-process window below is only for clones that

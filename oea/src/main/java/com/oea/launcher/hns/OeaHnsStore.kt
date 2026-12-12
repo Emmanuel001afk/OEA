@@ -223,6 +223,96 @@ object OeaHnsStore {
         prefs(context).edit().putBoolean(KEY_VIRTUAL_ENGINE, enabled).apply()
     }
 
+    // ------------------------------------------------- Pocket (virtual) entries
+
+    /** The pocket entry for [sourcePackage], if there is one — one per platform. */
+    internal fun findVirtual(records: List<CloneRecord>, sourcePackage: String): CloneRecord? =
+        records.firstOrNull { it.virtual && it.sourcePackage == sourcePackage }
+
+    /**
+     * Float-from-any-record targeting, the pure rule: with the pocket switch
+     * on and a pocket entry for the platform, the float door shows THE pocket
+     * instance — from the original, from any clone of it, from anywhere.
+     *
+     * Null means no swap: the switch is off (every record floats exactly as
+     * it always did), the platform has no pocket yet, or the record *is* the
+     * pocket (floating it opens it — no indirection through itself).
+     */
+    internal fun pocketFloatTarget(
+        records: List<CloneRecord>,
+        of: CloneRecord,
+        flagOn: Boolean
+    ): CloneRecord? {
+        if (!flagOn || of.virtual) return null
+        return findVirtual(records, of.sourcePackage)
+    }
+
+    /** The swap every float entry point applies, over the live record list. */
+    fun floatTarget(context: Context, of: CloneRecord): CloneRecord =
+        pocketFloatTarget(list(context), of, virtualEngineEnabled(context)) ?: of
+
+    /**
+     * The record shape for a pocket entry: virtual engine, the Pocket area,
+     * and never launcher-visible — a pocket lives in H&S only, so it is
+     * absent from Home, search and the drawer by construction, not by
+     * remembering to hide it later. No `#N` suffix either: numbering belongs
+     * to the Clones shelf, and there is only ever one pocket per platform.
+     */
+    internal fun virtualRecord(
+        id: String,
+        packageName: String,
+        className: String,
+        label: String,
+        now: Long
+    ): CloneRecord = CloneRecord(
+        id = id,
+        sourcePackage = packageName,
+        sourceClass = className,
+        label = label.ifBlank { packageName },
+        customLabel = "",
+        showInLauncher = false,
+        secret = false,
+        section = Section.POCKET,
+        shelfLine = -1,
+        ownApp = false,
+        createdAt = now,
+        lastOpenedAt = 0L,
+        engine = Engine.VIRTUAL
+    )
+
+    /** The platform's pocket entry as it stands on this phone. */
+    fun pocketEntryFor(context: Context, sourcePackage: String): CloneRecord? =
+        findVirtual(list(context), sourcePackage)
+
+    /**
+     * Creates the pocket entry for [packageName], or returns the one that
+     * already exists — one pocket per platform is the rule, and a second
+     * record for the same app would split the account the model promises is
+     * singular. Callers that want to *tell* the user it already exists check
+     * [pocketEntryFor] first; this never makes a duplicate either way.
+     */
+    fun createVirtual(
+        context: Context,
+        packageName: String,
+        className: String,
+        label: String
+    ): CloneRecord {
+        findVirtual(list(context), packageName)?.let { return it }
+        val record = virtualRecord(
+            id = "v" + System.currentTimeMillis().toString(36) + "_" + (100..999).random(),
+            packageName = packageName,
+            className = className,
+            label = label,
+            now = System.currentTimeMillis()
+        )
+        cloneDataRoot(context, record.id)
+        val current = list(context).toMutableList()
+        current.add(0, record)
+        saveAll(context, current)
+        // Never visibleOnLauncher: no catalogue notification, by construction.
+        return record
+    }
+
     fun isVirtualCloneClass(className: String?): Boolean =
         className != null && className.startsWith(VIRTUAL_CLASS_PREFIX)
 
