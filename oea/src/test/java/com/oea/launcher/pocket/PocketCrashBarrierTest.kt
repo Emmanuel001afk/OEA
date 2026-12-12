@@ -34,7 +34,7 @@ class PocketCrashBarrierTest {
 
     @Test
     fun aThrowBecomesAReportNamingRecordStageAndComponent() {
-        val sunk = ArrayList<Pair<CrashReport, Throwable>>
+        val sunk = ArrayList<Pair<CrashReport, Throwable>>()
         val report = PocketCrashBarrier.contain("r42", Stage.ATTACH, { r, e -> sunk.add(r to e) }) {
             boom()
         }
