@@ -203,6 +203,12 @@ internal class OeaFilesBrowse(
         val note = buildString {
             append("Counted from this phone's media index and the folders you granted.")
             append(age)
+            // Downloads is the one tile that is about a place rather than a kind of
+            // file, so a picture in Download is listed under Images *and* here. Said
+            // out loud, because a tile that overlaps another one without explaining
+            // itself looks like a counting bug.
+            append(" Downloads counts what is in this phone's Download folders, whatever each file is;")
+            append(" a picture there also appears under Images.")
             if (index.truncated) append(" The count stopped at ${OeaFileIndex.MAX_ENTRIES} files and is incomplete.")
             if (index.unreadable > 0) append(" ${index.unreadable} granted folder(s) could not be read.")
         }

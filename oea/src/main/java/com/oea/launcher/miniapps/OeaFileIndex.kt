@@ -57,6 +57,16 @@ internal object OeaFileIndex {
         val category: OeaFileCategory,
         /** The folder it was found in, for the subtitle and for opening its parent. */
         val folder: String,
+        /**
+         * Where the file really lives, as far as the provider describes it
+         * (`primary:Download/Books`), or "" when that is not known.
+         *
+         * [folder] is a display name and cannot answer "was this downloaded": a file
+         * in `Download/Books` has the folder name "Books". This field is what makes
+         * the Downloads tile describe the folder rather than one level of it, and it
+         * is optional so an index written by an older build still loads.
+         */
+        val path: String = "",
     )
 
     /**
@@ -73,11 +83,45 @@ internal object OeaFileIndex {
         val rootsWalked: Int,
     ) {
         fun totalBytes(category: OeaFileCategory): Long =
-            items.sumOf { if (it.category == category) it.size.coerceAtLeast(0) else 0L }
+            inCategory(category).sumOf { it.size.coerceAtLeast(0) }
 
-        fun count(category: OeaFileCategory): Int = items.count { it.category == category }
+        fun count(category: OeaFileCategory): Int = inCategory(category).size
 
-        fun of(category: OeaFileCategory): List<Item> = items.filter { it.category == category }
+        fun of(category: OeaFileCategory): List<Item> = inCategory(category)
+
+        /**
+         * The rows one tile stands for.
+         *
+         * ## Why Downloads is not a filter on `category`
+         *
+         * Every row carries exactly one category, decided by what the file *is*:
+         * a JPEG is an image wherever it sits. That is right for Images, Videos,
+         * Audio, Documents, Zips and Installers, and it is wrong for Downloads —
+         * which is not a kind of file but a place files arrive. A phone whose
+         * Download folder holds screenshots, videos and zips has downloads, and
+         * every one of them was counted under its type, so the Downloads tile said
+         * "Empty" above a full folder. The filename cannot say "this was
+         * downloaded"; the folder it landed in can, and [OeaFileCategory.
+         * looksLikeDownloadFolder] is the test for it.
+         *
+         * The other tiles keep their single-category answer, so nothing is counted
+         * twice in the grid: a download is listed under its type *and* under
+         * Downloads, which is what a folder of downloads means.
+         */
+        fun inCategory(category: OeaFileCategory): List<Item> =
+            if (category == OeaFileCategory.DOWNLOAD) {
+                val byPlace = items.filter { folderSaysDownloaded(it) }
+                // An unknown-type file the index already placed in Downloads is still a
+                // download; the union keeps both ways of knowing.
+                (byPlace + items.filter { it.category == OeaFileCategory.DOWNLOAD })
+                    .distinctBy { it.uri }
+            } else {
+                items.filter { it.category == category }
+            }
+
+        private fun folderSaysDownloaded(item: Item): Boolean =
+            OeaFileCategory.looksLikeDownloadFolder(item.path) ||
+                OeaFileCategory.looksLikeDownloadFolder(item.folder)
 
         fun matches(query: String): List<Item> {
             val q = query.trim()
@@ -201,7 +245,8 @@ internal object OeaFileIndex {
                         size = child.size,
                         modified = child.lastModified,
                         category = OeaFileCategory.of(child.name, child.mime, folderPath),
-                        folder = folderName
+                        folder = folderName,
+                        path = folderPath
                     )
                 )
                 if (into.size % 200 == 0) progress()
@@ -281,6 +326,7 @@ internal object OeaFileIndex {
                     category = runCatching { OeaFileCategory.valueOf(i.optString("category")) }
                         .getOrDefault(OeaFileCategory.OTHER),
                     folder = i.optString("folder"),
+                    path = i.optString("path"),
                 )
             }
             Snapshot(
@@ -315,6 +361,7 @@ internal object OeaFileIndex {
                     .put("modified", item.modified)
                     .put("category", item.category.name)
                     .put("folder", item.folder)
+                    .put("path", item.path)
             )
         }
         val json = JSONObject()

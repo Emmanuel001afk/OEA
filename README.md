@@ -58,6 +58,10 @@ OEA ships its own game engine and games. **Send Off, Chess and Endless Days live
 - Cold starts show Home immediately from the last app catalogue and persisted icons, then refresh in the background; Home entries are only removed for apps that are really uninstalled.
 - The full-screen launcher error page appears only when Home genuinely fails to start; later recoverable errors are logged and the running Home is kept.
 
+### Camera framing and Console's file list
+
+Two reports from the phone are repaired in [Camera framing and Console's file list](docs/camera-and-console-angle-review-2026-12-12.md): the camera cropped a still in the sensor's coordinates while the viewfinder showed the viewer's (so a framed scene came back as a different part of it, and a JPEG that carried no orientation tag was written as "upright", which is why a portrait photo read sideways in other galleries), and Console's Downloads tile counted a *kind* of file rather than a *place* while Console advertised "Open from" intents it never read.
+
 ## Stability and permissions
 
 - A fault in any OEA part — a game, a widget provider, a socket or audio thread, an accessibility or notification callback — is contained: the failing subsystem stops, Home keeps running, and the problem is recorded. Only a `VirtualMachineError` on the UI thread, or Home failing repeatedly *in safe mode*, is handed back to Android.

@@ -440,6 +440,21 @@ jobs:
           # A rear lens is chosen on its optics, not on the order the HAL lists ids.
           grep -Fq 'fun mainLensRank(' "$OPTICS"
           grep -Fq 'OeaCameraOptics.mainLensRank(' "$CAMERA"
+          # A still is turned from what was measured, not from what was asked. Asking
+          # for "4:3" does not make the camera's frame upright, and silence in an EXIF
+          # tag is not a statement that the pixels are. Both were written as a
+          # photograph of a different part of the scene from the one framed.
+          grep -Fq 'fun stillGeometry(' "$OPTICS"
+          grep -Fq 'storedSideways' "$OPTICS"
+          grep -Fq 'OeaCameraOptics.stillGeometry(' "$CAMERA"
+          ! grep -Fq 'transposedAspect' "$CAMERA"
+          grep -Fq 'ExifInterface.TAG_ORIENTATION)?.trim()?.toIntOrNull()' "$CAMERA"
+          # The crop guide is drawn on the preview panel, not across the window: on
+          # the window it compared the still with a shape the lens never produced.
+          grep -Fq 'val guideParams = gridOverlay.layoutParams as FrameLayout.LayoutParams' "$CAMERA"
+          grep -Fq 'OeaCameraOptics.stillAspect(aspect.ratio, true)' "$CAMERA"
+          # The screen says what shape the shutter will save.
+          grep -Fq 'refreshShapePreview' "$CAMERA"
           # The camera's own EXIF tag outranks OEA's request when they disagree.
           grep -Fq 'val deliveredAgrees' "$CAMERA"
           # The aspect chip decides a clip's shape; the preset no longer overrides it.
@@ -1663,9 +1678,22 @@ jobs:
           grep -Fq 'OeaStorage.list(' "$CFI"
           grep -Fq 'OeaFileKinds.intentFor(' "$CFI"
           grep -Fq 'fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean' "$CFI"
-          # Console answers the intents a file manager is expected to answer.
+          # Console answers the intents a file manager is expected to answer, and
+          # answering them includes reading them. Declaring VIEW / OPEN_DOCUMENT_TREE
+          # and then ignoring the intent is what put Console in another app's "Open
+          # from" list and opened the System tab: the app looked like it did nothing.
           grep -Fq 'android:name="android.intent.action.OPEN_DOCUMENT_TREE"' "$MAN"
           grep -Fq 'vnd.android.document/directory' "$MAN"
+          CONSOLE_APP=oea/src/main/java/com/oea/launcher/miniapps/OeaConsoleApp.kt
+          grep -Fq 'private fun incomingDocument(host: Activity): Uri?' "$CONSOLE_APP"
+          grep -Fq 'Intent.ACTION_SEND' "$CONSOLE_APP"
+          grep -Fq 'fun openIncoming(uri: Uri)' "$CFI"
+          grep -Fq 'OeaStorage.adoptUri(' "$CFI"
+          grep -Fq 'runCatching { host.contentResolver.getType(uri) }' "$CFI"
+          # Console's Downloads tile is about a place, not a kind: a screenshot in
+          # Download is an image and used to leave the tile reading "Empty".
+          grep -Fq 'fun inCategory(category: OeaFileCategory)' oea/src/main/java/com/oea/launcher/miniapps/OeaFileIndex.kt
+          grep -Fq 'OeaFileCategory.looksLikeDownloadFolder(item.path)' oea/src/main/java/com/oea/launcher/miniapps/OeaFileIndex.kt
           # The routing is pinned by tests, including the names that lie.
           grep -Fq 'fun aHeaderBeatsANameThatLies()' "$FKT"
           grep -Fq 'fun picturesGoToEmageAndMediaGoesToVip()' "$FKT"
