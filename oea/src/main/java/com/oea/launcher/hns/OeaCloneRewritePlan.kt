@@ -54,9 +54,9 @@ internal data class OeaCloneRewritePlan(
         return rewritten.takeIf { changed }
     }
 
-    private const val PACKAGE_CONTEXT_BOUNDARIES = "/?&#;:"
-
     companion object {
+        private const val PACKAGE_CONTEXT_BOUNDARIES = "/?&#;:"
+
         fun from(results: Collection<OeaAxmlPatcher.Result>): OeaCloneRewritePlan {
             require(results.isNotEmpty()) { "No patched manifests" }
             val first = results.first()

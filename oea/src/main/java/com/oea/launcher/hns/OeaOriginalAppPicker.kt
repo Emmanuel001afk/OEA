@@ -17,7 +17,7 @@ import com.oea.launcher.icons.OeaIconController
 import com.oea.launcher.model.OeaAppInfo
 import com.oea.launcher.model.OeaAppModel
 import com.oea.launcher.pocket.PocketStore
-import com.oea.launcher.ui.OeaAppKit
+import com.oea.launcher.ui.OeaKit
 import com.oea.launcher.ui.OeaType
 import java.util.Locale
 import java.util.concurrent.ExecutorService
@@ -53,7 +53,7 @@ object OeaOriginalAppCatalogue {
             filtered.distinctBy { it.packageName }
         }
         return distinct.sortedWith(
-            compareBy<OeaAppInfo>(String.CASE_INSENSITIVE_ORDER) { it.label }
+            compareBy(String.CASE_INSENSITIVE_ORDER) { app: OeaAppInfo -> app.label }
                 .thenBy { it.packageName }.thenBy { it.className }
         )
     }
@@ -79,7 +79,7 @@ object OeaOriginalAppPicker {
 
     fun show(
         host: Activity,
-        kit: OeaAppKit,
+        kit: OeaKit,
         worker: ExecutorService,
         purpose: OeaAppPickPurpose,
         onPickApk: (() -> Unit)? = null,

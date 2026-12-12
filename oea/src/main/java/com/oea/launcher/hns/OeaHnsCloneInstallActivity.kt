@@ -114,7 +114,7 @@ class OeaHnsCloneInstallActivity : Activity() {
         val scroll = ScrollView(this).apply {
             isFillViewport = true
             setBackgroundColor(palette.background)
-            addView(content, ScrollView.LayoutParams(-1, -2))
+            addView(content, android.widget.FrameLayout.LayoutParams(-1, -2))
         }
         setContentView(scroll)
     }
