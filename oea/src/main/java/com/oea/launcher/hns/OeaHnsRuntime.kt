@@ -2,6 +2,8 @@ package com.oea.launcher.hns
 
 import android.app.Activity
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.View
@@ -10,6 +12,7 @@ import android.widget.LinearLayout
 import com.oea.launcher.R
 import com.oea.launcher.multitask.projection.OeaLiveWindowManager
 import com.oea.launcher.miniapps.OeaMiniApps
+import com.oea.launcher.pocket.PocketMounted
 import com.oea.launcher.pocket.PocketSession
 import com.oea.launcher.ui.OeaKit
 import com.oea.launcher.ui.OeaPalette
@@ -181,19 +184,7 @@ object OeaHnsRuntime {
             if (!OeaHnsStore.virtualEngineEnabled(appCtx)) {
                 return buildVirtualNotice(themedCtx, appCtx, record, palette)
             }
-            return when (val outcome = PocketSession.open(themedCtx, appCtx, record, hostActivity)) {
-                is PocketSession.Outcome.Ready -> {
-                    val mounted = outcome.mounted
-                    object : InnerMount {
-                        override val view: View get() = mounted.view
-                        override fun goBack(): Boolean = mounted.goBack()
-                        override fun destroy() {
-                            mounted.destroy()
-                        }
-                    }
-                }
-                is PocketSession.Outcome.Failed -> buildVirtualClosedNotice(themedCtx, record, palette)
-            }
+            return mountPocketAsync(themedCtx, appCtx, record, palette, hostActivity)
         }
         if (howToShow(record) == Hosted.NOT_INSTALLED) {
             return buildNotInstalledNotice(themedCtx, record, palette, onInstallRequested, hostActivity)
@@ -251,11 +242,87 @@ object OeaHnsRuntime {
     }
 
     /**
+     * Opens a pocket session OFF the main thread and fills [container] when
+     * it is ready.
+     *
+     * The mount contract every door relies on is synchronous — float, split
+     * and the H&S host all expect a view back now — so this returns a
+     * container with an honest "starting" line immediately, then swaps in
+     * the app's real view (or the contained-failure notice) when
+     * [PocketSession.open] finishes on [PocketSession.openExecutor]. Opening
+     * parses dex and resource tables; doing that on the tap thread is how a
+     * float becomes an ANR, and the launcher's main thread is exactly what
+     * containment must protect.
+     *
+     * Closing before the open finishes is handled: the session is destroyed
+     * the moment it arrives, never attached to a dead window.
+     */
+    private fun mountPocketAsync(
+        themedCtx: Context,
+        appCtx: Context,
+        record: OeaHnsStore.CloneRecord,
+        palette: OeaPalette,
+        hostActivity: Activity?
+    ): InnerMount {
+        val kit = OeaKit(themedCtx, palette)
+        val container = FrameLayout(themedCtx).apply {
+            setBackgroundColor(palette.background)
+            clipChildren = true
+        }
+        container.addView(
+            kit.text("Starting ${record.displayLabel} inside OEA…", 13f, palette.textSecondary).apply {
+                gravity = Gravity.CENTER
+                setPadding(kit.dp(20), kit.dp(20), kit.dp(20), kit.dp(20))
+            },
+            FrameLayout.LayoutParams(-1, -1)
+        )
+
+        var mounted: PocketMounted? = null
+        var closed = false
+        val main = Handler(Looper.getMainLooper())
+        PocketSession.openExecutor.execute {
+            val outcome = PocketSession.open(themedCtx, appCtx, record, hostActivity)
+            main.post {
+                if (closed) {
+                    (outcome as? PocketSession.Outcome.Ready)?.mounted?.destroy()
+                    return@post
+                }
+                when (outcome) {
+                    is PocketSession.Outcome.Ready -> {
+                        mounted = outcome.mounted
+                        container.removeAllViews()
+                        container.addView(
+                            outcome.mounted.view,
+                            FrameLayout.LayoutParams(-1, -1)
+                        )
+                    }
+                    is PocketSession.Outcome.Failed -> {
+                        container.removeAllViews()
+                        container.addView(
+                            buildVirtualClosedNotice(themedCtx, record, palette).view,
+                            FrameLayout.LayoutParams(-1, -1)
+                        )
+                    }
+                }
+            }
+        }
+
+        return object : InnerMount {
+            override val view: View get() = container
+            override fun goBack(): Boolean = mounted?.goBack() ?: false
+            override fun destroy() {
+                closed = true
+                mounted?.destroy()
+            }
+        }
+    }
+
+    /**
      * What a pocket window shows when the session could not open: it failed
      * contained — logged with record, stage and component, closed by the
      * barrier, and the launcher running this screen is proof the blast radius
      * held. No install button (there is nothing to install), no retry loop
-     * (the same input would fail the same way); the Stability screen is where
+     * (the same input would fail the same way); the stability screen is where
      * the details live.
      */
     private fun buildVirtualClosedNotice(

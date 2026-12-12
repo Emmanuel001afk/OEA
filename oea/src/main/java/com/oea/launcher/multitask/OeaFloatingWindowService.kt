@@ -520,6 +520,17 @@ class OeaFloatingWindowService : AccessibilityService() {
             row.addView(labels, LinearLayout.LayoutParams(0, -2, 1f))
             row.setOnClickListener {
                 val label = info.loadLabel(packageManager).toString()
+                // Float-from-any-record targeting applies to this door too:
+                // a pocketed platform opens THE pocket (in-process), never a
+                // projection this phone would refuse anyway.
+                val pocket = com.oea.launcher.hns.OeaHnsStore.pocketForFloat(
+                    this, info.activityInfo.packageName
+                )
+                if (pocket != null) {
+                    val out = com.oea.launcher.hns.OeaHnsFloatManager.openFloating(this, pocket)
+                    android.widget.Toast.makeText(this, out.message, android.widget.Toast.LENGTH_LONG).show()
+                    return@setOnClickListener
+                }
                 if (OeaLiveWindows.enabled(this)) {
                     // Pass the component this row is showing. Package alone
                     // collapsed every OEA tool into "OEA Home".
@@ -982,6 +993,12 @@ class OeaFloatingWindowService : AccessibilityService() {
      * different method the user did not choose.
      */
     fun openApp(app: OeaAppInfo): String? {
+        // Float-from-any-record targeting: a pocketed platform opens THE
+        // pocket regardless of which door asked.
+        val pocket = com.oea.launcher.hns.OeaHnsStore.pocketForFloat(this, app.packageName)
+        if (pocket != null) {
+            return com.oea.launcher.hns.OeaHnsFloatManager.openFloating(this, pocket).message
+        }
         if (!OeaLiveWindows.enabled(this)) return null
         if (!OeaLiveWindowManager.canStart() && OeaLiveWindowManager.find(app.packageName, app.className) == null) return null
         return OeaLiveWindowManager.start(this, app.packageName, app.label, app.className)

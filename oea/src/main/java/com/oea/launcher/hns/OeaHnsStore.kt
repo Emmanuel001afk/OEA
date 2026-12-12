@@ -252,6 +252,23 @@ object OeaHnsStore {
         pocketFloatTarget(list(context), of, virtualEngineEnabled(context)) ?: of
 
     /**
+     * The pocket a float of [sourcePackage] must open, for doors that hold
+     * an app rather than a record (the OEA FLOAT workspace panel, the ball):
+     * the switch decides whether the feature is on at all, and only a real
+     * pocket entry — never a clone, never the original — answers. Null means
+     * "float it the way it always floated".
+     */
+    internal fun pocketForFloat(
+        records: List<CloneRecord>,
+        sourcePackage: String,
+        flagOn: Boolean
+    ): CloneRecord? = if (flagOn) findVirtual(records, sourcePackage) else null
+
+    /** Context-side lookup used by the workspace panel and the ball. */
+    fun pocketForFloat(context: Context, sourcePackage: String): CloneRecord? =
+        pocketForFloat(list(context), sourcePackage, virtualEngineEnabled(context))
+
+    /**
      * The record shape for a pocket entry: virtual engine, the Pocket area,
      * and never launcher-visible — a pocket lives in H&S only, so it is
      * absent from Home, search and the drawer by construction, not by

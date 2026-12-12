@@ -157,6 +157,19 @@ internal object PocketSession {
     /** How long opening may take before the watchdog calls it hung. */
     private const val WATCHDOG_MS = 15_000L
 
+    /**
+     * Where opens run: one at a time, off every UI thread. Opening parses
+     * the app's dex and resource tables and constructs its Activity — seconds
+     * for an app the size of WhatsApp — and doing that on the thread that
+     * serves taps is how "float the pocket" becomes "OEA Launcher isn't
+     * responding". The mount path hands back a container immediately and
+     * fills it from here.
+     */
+    val openExecutor: java.util.concurrent.ExecutorService =
+        java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+            Thread(r, "pocket-open").apply { isDaemon = true }
+        }
+
     /** What [open] produced. */
     sealed class Outcome {
         class Ready(val mounted: PocketMounted) : Outcome()
