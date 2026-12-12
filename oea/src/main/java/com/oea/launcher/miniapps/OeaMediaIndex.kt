@@ -70,7 +70,11 @@ internal object OeaMediaIndex {
             size = item.size,
             modified = item.takenAt,
             category = category,
-            folder = folder
+            folder = folder,
+            // The media database reports the full relative path (`Download/Books/`),
+            // which is what says a file was downloaded even when its own folder is
+            // called something else.
+            path = item.relativePath.trimEnd('/')
         )
     }
 }

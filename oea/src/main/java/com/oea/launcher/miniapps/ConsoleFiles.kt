@@ -450,6 +450,59 @@ internal class ConsoleFiles(
         }
     }
 
+    /**
+     * Opens a document another app handed to Console.
+     *
+     * The URI is not inside a granted tree and there is no folder to list: it is one
+     * file, with a read grant that belongs to this task. So this does not point the
+     * browser at a folder — it identifies the file from its name, its provider type
+     * and its first bytes, and takes the same route a tap in the list would.
+     *
+     * A folder is the exception. `OPEN_DOCUMENT_TREE` and a directory `VIEW` are
+     * requests to *browse*, so the tree is adopted when Android will let OEA keep it,
+     * and when it will not the message says so. Silently showing the categories page
+     * is what made this look like Console did nothing at all.
+     */
+    fun openIncoming(uri: Uri) {
+        val label = OeaStorage.documentName(host, uri)
+            ?: uri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':').orEmpty().ifBlank { "File" }
+        val declared = runCatching { host.contentResolver.getType(uri) }.getOrNull()
+        if (declared == android.provider.DocumentsContract.Document.MIME_TYPE_DIR) {
+            val adopted = OeaStorage.adoptUri(host, uri)
+            if (adopted != null) {
+                OeaConsoleStorageStore.add(host, adopted)
+                root = adopted
+                folder = OeaStorage.treeRoot(adopted.toUri() ?: return)
+                query = ""
+                attach()
+            } else {
+                toast("Android did not let OEA keep \"$label\". Pick the folder from inside Console instead.")
+                attach()
+            }
+            return
+        }
+        val token = ++generation
+        worker.execute {
+            val head = OeaStorage.head(host, uri)
+            val verdict = OeaFileKinds.decide(label, declared, head)
+            host.runOnUiThread {
+                if (token != generation) return@runOnUiThread
+                dispatch(
+                    OeaStorage.Entry(
+                        uri = uri,
+                        name = label,
+                        mime = verdict.mime,
+                        size = -1L,
+                        lastModified = 0L,
+                        isDirectory = false,
+                        documentId = OeaStorage.documentIdOf(uri) ?: ""
+                    ),
+                    verdict
+                )
+            }
+        }
+    }
+
     /** Opens one file found by the index or a category. */
     private fun openIndexed(item: OeaFileIndex.Item) {
         val uri = runCatching { android.net.Uri.parse(item.uri) }.getOrNull() ?: return

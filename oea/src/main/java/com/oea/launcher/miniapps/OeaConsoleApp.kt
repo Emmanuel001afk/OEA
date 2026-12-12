@@ -107,9 +107,24 @@ object OeaConsoleApp {
         val content = LinearLayout(host).apply { orientation = LinearLayout.VERTICAL }
         shell.body.addView(content)
 
+        /**
+         * Open on Files when something sent Console a file to open.
+         *
+         * Console declares VIEW, OPEN_DOCUMENT_TREE, GET_CONTENT and SEND for
+         * folders, archives, PDFs, text and installers, which is what puts it in
+         * another app's "Open from" list. Declaring an intent filter and ignoring the
+         * intent is worse than not declaring it: the app appears in that list, the
+         * user picks it, and the Console they get is the System tab with no sign the
+         * file exists. So the entry point depends on the intent, and the file itself
+         * is opened by the browser, which is the only screen that knows how.
+         */
+        val incomingFile = incomingDocument(host)
+        if (incomingFile != null) currentTab = "files"
+
         // The folder picker is a separate activity, so its result comes back here
         // and is handed to the browser. Files is the only tab that needs it.
         val files = ConsoleFiles(host, kit, content)
+        if (incomingFile != null) files.openIncoming(incomingFile)
         val resultHook: (Int, Int, Intent?) -> Boolean = { requestCode, resultCode, data ->
             files.onActivityResult(requestCode, resultCode, data)
         }
@@ -118,6 +133,13 @@ object OeaConsoleApp {
         // Back climbs out of a browsed folder before it leaves the Console.
         val backHook: () -> Boolean = { currentTab == "files" && files.handleBack() }
         host.miniBackHook = backHook
+
+        // A file another app asked Console to open is announced in the bar, because
+        // the screen under it is whatever the router chose and a user who arrived
+        // from another app's "Open from" list deserves to know the tap registered.
+        if (incomingFile != null) {
+            shell.bar.setSubtitle("Opening a file sent by another app")
+        }
 
         shell.bar.addAction(R.drawable.oic_developer_mode, "Command terminal") {
             showCommandSystem(host, kit)
@@ -471,6 +493,41 @@ object OeaConsoleApp {
         }
         renderTab()
         return shell.root
+    }
+
+    // ------------------------------------------------------------- incoming files
+
+    /**
+     * The document another app asked Console to open, or null.
+     *
+     * Only the actions Console actually answers are read: a plain launch carries
+     * nothing, and a folder request is about the tree rather than one file. The URI
+     * arrives with a read grant from the caller, which lasts as long as this task —
+     * long enough to identify the file and show it, which is all Console promises.
+     */
+    private fun incomingDocument(host: Activity): Uri? {
+        val intent = host.intent ?: return null
+        val action = intent.action ?: return null
+        if (action !in setOf(
+                Intent.ACTION_VIEW,
+                Intent.ACTION_EDIT,
+                Intent.ACTION_GET_CONTENT,
+                Intent.ACTION_SEND
+            )
+        ) return null
+        return dataUri(intent)
+    }
+
+    /**
+     * The URI a delivered intent carries.
+     *
+     * `ACTION_SEND` puts it in `EXTRA_STREAM` rather than `data`, and a folder or an
+     * archive is as likely to arrive that way as through `data`, so both are read.
+     */
+    private fun dataUri(intent: Intent): Uri? {
+        @Suppress("DEPRECATION")
+        val stream = intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+        return intent.data ?: stream
     }
 
     // ------------------------------------------------------------------ diagnostics

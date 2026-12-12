@@ -87,6 +87,83 @@ object OeaCameraOptics {
     fun orientationTagMirrors(tag: Int): Boolean = tag == 2 || tag == 4 || tag == 5 || tag == 7
 
     /**
+     * One still, described by where its pixels really are: which way up they are
+     * stored, and what has to be done to them before anything else may touch them.
+     *
+     * ## The defect this exists to end
+     *
+     * A sensor's shape is not the window's shape, so the bytes a camera hands over are
+     * routinely a picture lying on its side: 4:3 pixels that only read as 3:4 once a
+     * viewer applies the EXIF tag. While nothing is done to a still that is harmless —
+     * the tag travels with the file. But a still that is *developed* (a filter, a
+     * portrait pass, an aspect crop, a mirrored selfie) is decoded, and at that moment
+     * the pixels and the picture are turned relative to each other. Cropping in the
+     * sensor's coordinates then keeps a wide slice of a scene the viewfinder showed as
+     * a tall one, which is a photograph of a different part of the scene.
+     *
+     * The other half of the same defect: a HAL that writes *no* EXIF tag at all used
+     * to be read as "already upright", so its sideways pixels were saved with an
+     * orientation of 1 and every gallery showed them on their side. Absence is not a
+     * statement of uprightness — [orientationTag] (OEA's own request) is what the
+     * pixels are assumed to be, and the measured buffer then decides the rest.
+     *
+     * ## How the answer is reached
+     *
+     * [bufferAspect] — the delivered JPEG's own width over height — is the one fact
+     * that cannot be assumed. A buffer stored taller than it is wide is stored upright
+     * and needs no turn. A buffer stored wider than it is tall is stored on its side:
+     * it must be turned a quarter turn before any pixel work, and the crop is then
+     * taken in the shape the user actually chose. [orientationTag] decides *which*
+     * quarter, because a HAL that tagged the frame 8 wants the other direction from
+     * one that tagged it 6.
+     *
+     * [mirrored] is separate from the tag on purpose: OEA's selfie mirror is applied
+     * to the pixels by OEA, so it is pixel work even when the tag says nothing about
+     * mirroring.
+     */
+    data class StillGeometry(
+        /** Degrees to turn the delivered pixels so they read upright (0/90/180/270). */
+        val pixelRotation: Int,
+        /** True when the delivered bytes are stored on their side. */
+        val storedSideways: Boolean,
+        /** True when any pixel work is needed before the still is upright. */
+        val pixelMirror: Boolean,
+    ) {
+        val needsTurn: Boolean get() = pixelRotation != 0 || pixelMirror
+    }
+
+    fun stillGeometry(
+        bufferAspect: Float,
+        orientationTag: Int,
+        mirrored: Boolean = false,
+    ): StillGeometry {
+        val sideways = bufferAspect > 0f && bufferAspect < 1f
+        // A *landscape* buffer of a portrait picture is the ordinary case: the pixels
+        // are the sensor's frame and the tag is what stands the picture on end, so any
+        // pixel work needs that same quarter turn or the crop runs along the wrong
+        // axis. A portrait-stored buffer is already upright — applying the tag's turn
+        // to it would turn a correct picture sideways, which is the second half of the
+        // defect this replaces.
+        val tagTurn = rotationForOrientationTag(orientationTag)
+        // Nothing measured is not a measurement of "landscape": an unmeasured buffer
+        // invents no turn, and the caller falls back to the tag it asked the camera
+        // for. Guessing here is how a still gets turned twice.
+        val rotation = when {
+            bufferAspect <= 0f -> 0
+            !sideways -> tagTurn.takeIf { it == 90 || it == 270 } ?: 0
+            else -> 0
+        }
+        return StillGeometry(
+            pixelRotation = rotation,
+            storedSideways = sideways,
+            // Exclusive, not either: a tag that already mirrors and a selfie the user
+            // asked to mirror cancel out, and mirroring twice is the same as not
+            // mirroring at all only if it is done exactly once.
+            pixelMirror = mirrored xor orientationTagMirrors(orientationTag),
+        )
+    }
+
+    /**
      * The aspect a rotated frame needs so the finished picture reads as [aspect].
      *
      * The chips speak the sensor's language: "4:3" means the frame the lens sees,

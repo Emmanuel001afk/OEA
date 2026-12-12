@@ -95,6 +95,61 @@ class OeaFileIndexTest {
         assertTrue(snapshot.matches("   ").isEmpty())
     }
 
+    /**
+     * The Downloads tile, which read "Empty" over a full Download folder.
+     *
+     * Downloads is the one tile that is about a place rather than a kind of file, so
+     * it cannot be a filter on `category`: a screenshot in `Download` is an image and
+     * was counted only under Images. The folder it landed in is the evidence, and
+     * this pins that the tile now shows it.
+     */
+    @Test
+    fun downloadsCountsWhatIsInTheDownloadFolderWhateverItIs() {
+        val downloaded = OeaFileIndex.Snapshot(
+            at = 1L,
+            items = listOf(
+                OeaFileIndex.Item("shot.png", "content://d/1", 100, 1L, OeaFileCategory.IMAGE, "Download"),
+                OeaFileIndex.Item("clip.mp4", "content://d/2", 200, 1L, OeaFileCategory.VIDEO, "Download"),
+                OeaFileIndex.Item("book.zip", "content://d/3", 300, 1L, OeaFileCategory.ARCHIVE, "Download"),
+                // Nested one level deeper: the folder name alone says "Books".
+                OeaFileIndex.Item("far.pdf", "content://d/4", 400, 1L, OeaFileCategory.DOCUMENT, "Books", "Download/Books"),
+                // Somewhere else entirely.
+                OeaFileIndex.Item("dcim.jpg", "content://d/5", 999, 1L, OeaFileCategory.IMAGE, "Camera"),
+            ),
+            truncated = false, unreadable = 0, rootsWalked = 1
+        )
+        assertEquals(4, downloaded.count(OeaFileCategory.DOWNLOAD))
+        assertEquals(1000L, downloaded.totalBytes(OeaFileCategory.DOWNLOAD))
+        // And the types are still counted where they belong: the grid must not lose
+        // a picture from Images just because it was downloaded.
+        assertEquals(2, downloaded.count(OeaFileCategory.IMAGE))
+        assertEquals(1, downloaded.count(OeaFileCategory.VIDEO))
+        assertTrue(downloaded.of(OeaFileCategory.DOWNLOAD).any { it.name == "far.pdf" })
+    }
+
+    @Test
+    fun aFileOutsideAHandsetDownloadFolderIsNotADownload() {
+        // "MyDownloads" is a folder a person made and named.
+        val named = OeaFileIndex.Snapshot(
+            at = 1L,
+            items = listOf(
+                OeaFileIndex.Item("x.jpg", "content://x/1", 10, 1L, OeaFileCategory.IMAGE, "MyDownloads", "primary:MyDownloads")
+            ),
+            truncated = false, unreadable = 0, rootsWalked = 1
+        )
+        assertEquals(0, named.count(OeaFileCategory.DOWNLOAD))
+    }
+
+    @Test
+    fun anIndexWrittenBeforePathsExistedStillLoads() {
+        // `path` is optional so an index saved by an older build keeps working, and
+        // the folder name is still enough on its own.
+        val legacy = OeaFileIndex.Item("old.apk", "content://l/1", 5, 1L, OeaFileCategory.APK, "Download")
+        assertEquals("", legacy.path)
+        val snapshot = OeaFileIndex.Snapshot(1L, listOf(legacy), false, 0, 1)
+        assertEquals(1, snapshot.count(OeaFileCategory.DOWNLOAD))
+    }
+
     @Test
     fun aSnapshotWithNoIndexIsEmptyAndSaysSo() {
         val empty = OeaFileIndex.Snapshot.EMPTY

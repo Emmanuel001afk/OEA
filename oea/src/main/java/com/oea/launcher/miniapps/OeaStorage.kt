@@ -105,9 +105,29 @@ internal object OeaStorage {
      */
     fun adopt(context: Context, data: Intent?): Root? {
         val uri = data?.data ?: return null
-        val flags = data.flags and
-            (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-        val take = flags or Intent.FLAG_GRANT_READ_URI_PERMISSION
+        return adoptUri(
+            context,
+            uri,
+            writable = data.flags and Intent.FLAG_GRANT_WRITE_URI_PERMISSION != 0
+        )
+    }
+
+    /**
+     * Adopts a tree URI that arrived some other way than the picker — another app's
+     * `OPEN_DOCUMENT_TREE` or a directory `VIEW`.
+     *
+     * The grant in that case belongs to the sending activity, and
+     * `takePersistableUriPermission` only succeeds when the sender asked for it to be
+     * persistable. So this can legitimately fail, and failing is reported rather than
+     * swallowed: a folder that silently is not kept is a folder the user believes
+     * they added.
+     */
+    fun adoptUri(context: Context, uri: Uri, writable: Boolean = true): Root? {
+        val take = (if (writable) {
+            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        } else {
+            Intent.FLAG_GRANT_READ_URI_PERMISSION
+        })
         val taken = runCatching {
             context.contentResolver.takePersistableUriPermission(uri, take)
             true
