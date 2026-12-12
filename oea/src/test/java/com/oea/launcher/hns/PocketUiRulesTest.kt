@@ -71,6 +71,21 @@ class PocketUiRulesTest {
         assertNull(OeaHnsStore.pocketFloatTarget(records, thePocket, flagOn = false))
     }
 
+    @Test
+    fun theWorkspacePanelFloatDoorHonoursThePocketSwitch() {
+        val original = real("c1", "com.whatsapp", installed = "com.whatsapp")
+        val thePocket = pocket("v1", "com.whatsapp")
+        val records = listOf(original, thePocket)
+        // Switch on: a panel float of WhatsApp opens THE pocket — this door
+        // takes a package, not a record, so it looks the pocket up directly.
+        assertSame(thePocket, OeaHnsStore.pocketForFloat(records, "com.whatsapp", flagOn = true))
+        // Switch off: the panel floats exactly as it always did.
+        assertNull(OeaHnsStore.pocketForFloat(records, "com.whatsapp", flagOn = false))
+        // A platform with no pocket, or a package nobody recorded: no swap.
+        assertNull(OeaHnsStore.pocketForFloat(records, "com.telegram", flagOn = true))
+        assertNull(OeaHnsStore.pocketForFloat(emptyList(), "com.whatsapp", flagOn = true))
+    }
+
     // ----------------------------------------------------- never off-H&S
 
     @Test

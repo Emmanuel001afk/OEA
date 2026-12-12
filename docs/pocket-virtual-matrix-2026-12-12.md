@@ -21,7 +21,7 @@ its own data, it does not replace the original.
 | 5 | Tap the pocket entry (full-screen in H&S) | WhatsApp's own UI opens **in-process** — no install prompt, no browser stand-in. |
 | 6 | Sign up / sign in inside the pocket | Full UI stack works; TLS succeeds (OEA's INTERNET permission); after force-stopping OEA and relaunching, still signed in (instance data dir holds the session). |
 | 7 | Float from the **pocket entry** | Opens in an OEA floating window showing the pocket's account. |
-| 8 | Float from the **original** record (Home / all-apps) with switch on | Shows **the pocket's account** (float-from-any-record targeting), not the original's login. |
+| 8 | Float from the **original** record — Home / all-apps long-press, or a row in the OEA FLOAT workspace panel — with switch on | Shows **the pocket's account** (float-from-any-record targeting), not the original's login. The workspace panel is a float door too: a pocketed platform there opens the pocket, never a projection. |
 | 9 | Float from a **clone** record of the same app with switch on | Same: the pocket's account — one instance, any door. |
 | 10 | Ball: minimise and restore the floating pocket window | Session survives; no re-login; window restores with the app's state. |
 | 11 | Split a pair including a pocketed app | The pocket's half opens in-process (or an honest pocket result — never an install offer). |
