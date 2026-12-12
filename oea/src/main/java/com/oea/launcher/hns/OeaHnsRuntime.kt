@@ -10,6 +10,7 @@ import android.widget.LinearLayout
 import com.oea.launcher.R
 import com.oea.launcher.multitask.projection.OeaLiveWindowManager
 import com.oea.launcher.miniapps.OeaMiniApps
+import com.oea.launcher.pocket.PocketSession
 import com.oea.launcher.ui.OeaKit
 import com.oea.launcher.ui.OeaPalette
 import com.oea.launcher.ui.OeaTheme
@@ -172,7 +173,27 @@ object OeaHnsRuntime {
         // notice (with its button) and the live-window opener below are both
         // wrong doors. This branch comes first so neither is reachable.
         if (howToShow(record) == Hosted.VIRTUAL) {
-            return buildVirtualNotice(themedCtx, appCtx, record, palette)
+            // Switch off: the honest notice says so. Switch on: the session
+            // opens the app's own Activity in-process; a contained failure
+            // reports (record, stage, component) and closes that window only,
+            // and the notice below says exactly that — never an install that
+            // cannot exist.
+            if (!OeaHnsStore.virtualEngineEnabled(appCtx)) {
+                return buildVirtualNotice(themedCtx, appCtx, record, palette)
+            }
+            return when (val outcome = PocketSession.open(themedCtx, appCtx, record, hostActivity)) {
+                is PocketSession.Outcome.Ready -> {
+                    val mounted = outcome.mounted
+                    object : InnerMount {
+                        override val view: View get() = mounted.view
+                        override fun goBack(): Boolean = mounted.goBack()
+                        override fun destroy() {
+                            mounted.destroy()
+                        }
+                    }
+                }
+                is PocketSession.Outcome.Failed -> buildVirtualClosedNotice(themedCtx, record, palette)
+            }
         }
         if (howToShow(record) == Hosted.NOT_INSTALLED) {
             return buildNotInstalledNotice(themedCtx, record, palette, onInstallRequested, hostActivity)
@@ -190,9 +211,9 @@ object OeaHnsRuntime {
      * plainly rather than hidden — a record the user cannot open should say
      * why in one sentence.
      *
-     * Slice 4 replaces this notice with the real session; until then it is a
-     * door that tells the truth, which is the same standard the not-installed
-     * notice is held to.
+     * With the pocket switch on, [PocketSession] replaces this with the real
+     * session; with it off — the default — this is the door that tells the
+     * truth, which is the same standard the not-installed notice is held to.
      */
     private fun buildVirtualNotice(
         themedCtx: Context,
@@ -223,6 +244,42 @@ object OeaHnsRuntime {
             kit.text(body, 13f, palette.textSecondary).apply {
                 setPadding(0, kit.dp(8), 0, kit.dp(16))
             }
+        )
+        return object : InnerMount {
+            override val view: View = box
+        }
+    }
+
+    /**
+     * What a pocket window shows when the session could not open: it failed
+     * contained — logged with record, stage and component, closed by the
+     * barrier, and the launcher running this screen is proof the blast radius
+     * held. No install button (there is nothing to install), no retry loop
+     * (the same input would fail the same way); the Stability screen is where
+     * the details live.
+     */
+    private fun buildVirtualClosedNotice(
+        themedCtx: Context,
+        record: OeaHnsStore.CloneRecord,
+        palette: OeaPalette
+    ): InnerMount {
+        val kit = OeaKit(themedCtx, palette)
+        val box = LinearLayout(themedCtx).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            val p = kit.dp(20)
+            setPadding(p, p, p, p)
+            setBackgroundColor(palette.background)
+        }
+        box.addView(kit.text(record.displayLabel, 18f, palette.text, OeaType.medium))
+        box.addView(
+            kit.text(
+                "${record.displayLabel} hit a problem and was closed. The fault was " +
+                    "logged with the part that failed — Stability has the details — " +
+                    "and OEA itself is running normally.",
+                13f,
+                palette.textSecondary
+            ).apply { setPadding(0, kit.dp(8), 0, kit.dp(16)) }
         )
         return object : InnerMount {
             override val view: View = box
