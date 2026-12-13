@@ -304,7 +304,17 @@ internal object OeaHnsCloneInstall {
         return installedByOea(context, packageName)
     }
 
-    /** Exact current-key check, required before an in-place update can preserve data. */
+    /**
+     * True when [packageName] is signed with the key OEA holds now.
+     *
+     * The key is read, never created. `loadOrCreate` looks harmless in a check and
+     * is not: it generates a fresh RSA-2048 key when the stored one cannot be read
+     * (a broken file, a cleared data directory, a `filesDir` the caller cannot
+     * reach), and from that moment every installed clone — including the one this
+     * function is called about, seconds after Android installed and verified it —
+     * answers "signed by a different certificate". A check that can silently
+     * rotate the signing identity is the one thing it must never do.
+     */
     fun hasCurrentSignature(context: Context, packageName: String): Boolean {
         if (!packageName.startsWith(OeaAxmlPatcher.CLONE_PACKAGE_ROOT)) return false
         val info = runCatching {
@@ -319,7 +329,9 @@ internal object OeaHnsCloneInstall {
         } else {
             @Suppress("DEPRECATION") info.signatures
         } ?: return false
-        val identity = OeaHnsSigningIdentity.loadOrCreate(File(context.applicationContext.filesDir, "hns_signing"))
+        val identity = OeaHnsSigningIdentity.existing(
+            File(context.applicationContext.filesDir, "hns_signing")
+        ) ?: return false
         val ours = OeaApkV2Signer.sha1(identity.certificate.encoded)
         return signatures.any { OeaApkV2Signer.sha1(it.toByteArray()) == ours }
     }
@@ -575,6 +587,21 @@ internal object OeaHnsCloneInstall {
         else -> message?.takeIf { it.isNotBlank() }?.let { "Android said: $it" }
             ?: "Android refused the install (status $status)."
     }
+
+    /**
+     * Android's "Install unknown apps" gate for OEA, when this version has one.
+     *
+     * Declaring `REQUEST_INSTALL_PACKAGES` in the manifest is not the same as the
+     * switch being on. If it is off, every install comes back
+     * `STATUS_FAILURE_BLOCKED` — and it did so after the whole APK had been
+     * patched, signed and handed to a session, which is the slowest possible way
+     * to learn a one-tap setting is off. A clone screen reads this before it
+     * starts building.
+     */
+    fun installSourceBlocked(context: Context): Boolean =
+        Build.VERSION.SDK_INT >= 26 &&
+            !runCatching { context.applicationContext.packageManager.canRequestPackageInstalls() }
+                .getOrDefault(true)
 
     /** Used by the manifest so the install-result activity is a real component. */
     fun title(): String = "Install H&S clone"

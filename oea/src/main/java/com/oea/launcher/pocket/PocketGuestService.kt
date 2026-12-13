@@ -517,6 +517,15 @@ abstract class PocketGuestService : Service() {
         if (hasClient || exitScheduled?.isDone == false) return
         exitScheduled = exitExecutor.schedule({
             if (!hasClient) {
+                // Home still has the lease until it hears this slot died. A
+                // bound-but-dead Service keeps its connection entry, so without
+                // this report the next open in the same slot would wait out a
+                // 40 s startup deadline instead of starting a fresh process.
+                PocketGuestProcessRegistry.guestProcessEnded(
+                    sessionId = sessions.values.lastOrNull()?.id.orEmpty(),
+                    pid = Process.myPid(),
+                    nowMs = android.os.SystemClock.elapsedRealtime()
+                )
                 Process.killProcess(Process.myPid())
                 exitProcess(0)
             }

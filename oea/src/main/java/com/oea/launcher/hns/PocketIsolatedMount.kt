@@ -113,6 +113,21 @@ internal class PocketIsolatedMount(
         val heartbeat = PocketGuestHeartbeat()
         val backs = PocketBackRequests<BackRequest>()
 
+        /** Fires only when a connected binder never reported a guest PID. */
+        val livenessCheck = Runnable {
+            if (!active(this@Attempt) || remotePid > 0) return@Runnable
+            fail(
+                this@Attempt,
+                localFailure(
+                    Stage.PROCESS,
+                    "Android returned the Pocket process without running it (the previous window in " +
+                        "this slot ended, or Android stopped it to reclaim memory). Try again starts a " +
+                        "fresh process.",
+                    null
+                )
+            )
+        }
+
         val death = IBinder.DeathRecipient {
             main.post { processEnded(this@Attempt, "Binder connection to the guest process ended") }
         }
@@ -143,6 +158,8 @@ internal class PocketIsolatedMount(
                     )
                     sendHostState(this@Attempt)
                     sendRelayout(this@Attempt)
+                    main.removeCallbacks(livenessCheck)
+                    main.postDelayed(livenessCheck, LIVENESS_CHECK_MS)
                 } catch (error: Throwable) {
                     fail(
                         this@Attempt,
@@ -171,6 +188,8 @@ internal class PocketIsolatedMount(
     private inner class GuestCallback(private val owner: Attempt) : IPocketGuestCallback.Stub() {
         override fun onAccepted(pid: Int) {
             // Runs on Home's Binder thread before guest Application code starts.
+            // Recorded first: the liveness check reads it.
+            PocketGuestProcessRegistry.noteGuestPid(owner.sessionId, pid)
             if (pid > 0) owner.remotePid = pid
         }
 
@@ -498,6 +517,7 @@ internal class PocketIsolatedMount(
         stopHeartbeat(owner)
         owner.startupTimeout?.let(main::removeCallbacks)
         owner.frameTimeout?.let(main::removeCallbacks)
+        main.removeCallbacks(owner.livenessCheck)
         completeBacks(owner, PocketBackOutcome.RECOVERED)
         val safe = failure.sanitised(record.id)
         val guestProcess = safe.processName.ifBlank {
@@ -791,6 +811,7 @@ internal class PocketIsolatedMount(
         stopHeartbeat(owner)
         owner.startupTimeout?.let(main::removeCallbacks)
         owner.frameTimeout?.let(main::removeCallbacks)
+        main.removeCallbacks(owner.livenessCheck)
         completeBacks(owner)
         if (sendClose) runCatching { owner.service?.close(owner.sessionId) }
         PocketResultRouter.cancelOwner(this)
@@ -846,5 +867,7 @@ internal class PocketIsolatedMount(
         const val HEARTBEAT_INTERVAL_MS = 4_000L
         const val BACK_REPLY_TIMEOUT_MS = 1_000L
         const val GRACEFUL_CLOSE_MS = 650L
+        /** How long a connected guest binder has to report its PID before it is dead. */
+        const val LIVENESS_CHECK_MS = 1_500L
     }
 }

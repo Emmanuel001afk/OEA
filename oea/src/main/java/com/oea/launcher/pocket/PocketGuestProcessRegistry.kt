@@ -59,4 +59,11 @@ internal object PocketGuestProcessRegistry {
     fun quarantineSlot(slot: Int, nowMs: Long) = allocator.quarantine(slot, nowMs)
 
     fun activeCount(): Int = allocator.snapshot().size
+
+    /** The PID a session's guest reported, so a dead slot can be told from a slow one. */
+    fun noteGuestPid(sessionId: String, pid: Int) = allocator.noteGuestPid(sessionId, pid)
+
+    /** True when that PID really was this session's guest and its slot is now retired. */
+    fun guestProcessEnded(sessionId: String, pid: Int, nowMs: Long): Boolean =
+        allocator.onGuestProcessEnded(sessionId, pid, nowMs)
 }

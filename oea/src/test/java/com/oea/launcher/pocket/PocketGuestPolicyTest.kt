@@ -303,4 +303,43 @@ class PocketGuestPolicyTest {
         assertEquals("Main.kt", exported.stackTrace[0].fileName)
         assertEquals(42, exported.stackTrace[0].lineNumber)
     }
+
+    @Test
+    fun appStartupProcessHistoryQueryIsAnsweredWithoutReachingTheSystem() {
+        // WorkManager/AndroidX Startup ask this in Application.onCreate with the
+        // emulated app's package. Delegating it is what produced
+        // "Permission Denial: getHistoricalProcessExitReasons ... requires DUMP".
+        assertTrue(isTokenlessProcessHistoryQuery("getHistoricalProcessExitReasons"))
+        listOf(
+            "finishActivity", "startActivity", "getTasks", "getActivityTokenBelow",
+            "getCallingPackage", "isTopOfTask"
+        ).forEach { assertFalse(it, isTokenlessProcessHistoryQuery(it)) }
+    }
+
+    @Test
+    fun onlyTheGuestThatActuallyDiedRetiresTheSlot() {
+        val allocator = PocketGuestSlotAllocator(slotCount = 2, quarantineMs = 1_500)
+        allocator.acquire("s1", "whatsapp", 100)!!
+        // No PID reported yet: nothing to compare against, nothing retired.
+        assertFalse(allocator.onGuestProcessEnded("s1", 4242, 110))
+        allocator.noteGuestPid("s1", 4242)
+        // A late report from a different (older) process must not end this slot.
+        assertFalse(allocator.onGuestProcessEnded("s1", 1111, 120))
+        assertTrue(allocator.snapshot().any { it.sessionId == "s1" })
+        // The guest that really died retires it, and the slot is quarantined.
+        assertTrue(allocator.onGuestProcessEnded("s1", 4242, 130))
+        assertTrue(allocator.snapshot().isEmpty())
+        assertNull(allocator.acquire("s2", "gallery", 131)) // quarantined until 130 + 1_500
+        assertEquals(1, allocator.acquire("s2", "gallery", 1_700)!!.slot)
+    }
+
+    @Test
+    fun releasingASessionForgetsItsPidSoARecycledSlotCannotBeEndedByIt() {
+        val allocator = PocketGuestSlotAllocator(slotCount = 2, quarantineMs = 0)
+        allocator.acquire("s1", "whatsapp", 0)
+        allocator.noteGuestPid("s1", 777)
+        allocator.release("s1", 10)
+        allocator.acquire("s2", "gallery", 20)
+        assertFalse(allocator.onGuestProcessEnded("s1", 777, 30))
+    }
 }

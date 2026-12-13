@@ -475,25 +475,51 @@ internal object OeaHnsSigningIdentity {
     const val SUBJECT_CN = "OEA H&S Clone"
     const val SUBJECT_O = "OEA"
 
-    /** Loads the identity from [dir], creating it on first use. */
-    fun loadOrCreate(dir: java.io.File): OeaApkV2Signer.Identity {
+    /**
+     * The identity already on disk, or null — never generates one.
+     *
+     * Verification paths use this. [loadOrCreate] is right for signing, but a
+     * failed read during a check would mint a new key and then report every
+     * correctly signed clone as foreign.
+     */
+    fun existing(dir: java.io.File): OeaApkV2Signer.Identity? {
         val keyFile = java.io.File(dir, KEY_FILE)
         val certFile = java.io.File(dir, CERT_FILE)
-        if (keyFile.isFile && certFile.isFile) {
-            runCatching {
-                val key = KeyFactory.getInstance("RSA")
-                    .generatePrivate(PKCS8EncodedKeySpec(keyFile.readBytes()))
-                val cert = CertificateFactory.getInstance("X.509")
-                    .generateCertificate(certFile.inputStream()) as X509Certificate
-                // A key that does not belong to the certificate would sign APKs
-                // nothing can verify; that is worse than starting over.
-                if (cert.publicKey.encoded.contentEquals(key.encoded)) {
-                    return OeaApkV2Signer.Identity(key, cert)
-                }
-            }
-        }
+        if (!keyFile.isFile || !certFile.isFile) return null
+        return runCatching {
+            val key = KeyFactory.getInstance("RSA")
+                .generatePrivate(PKCS8EncodedKeySpec(keyFile.readBytes()))
+            val cert = CertificateFactory.getInstance("X.509")
+                .generateCertificate(certFile.inputStream()) as X509Certificate
+            // Compare the PUBLIC halves. `cert.publicKey.encoded` is a
+            // SubjectPublicKeyInfo and `key.encoded` is a PKCS#8 PrivateKeyInfo;
+            // those two encodings are never byte-equal, even for a perfect pair.
+            // The old comparison therefore rejected every stored key and minted a
+            // new signing identity on every call — which is what made a clone that
+            // Android had just installed report "signed by a different
+            // certificate", and why uninstalling never helped.
+            val matches = runCatching { publicMaterialsMatch(key as java.security.interfaces.RSAPrivateKey, cert.publicKey) }
+                .getOrDefault(false)
+            if (matches) OeaApkV2Signer.Identity(key, cert) else null
+        }.getOrNull()
+    }
+
+    /** True when [certificate] carries the public half of [privateKey]. */
+    internal fun publicMaterialsMatch(
+        privateKey: java.security.interfaces.RSAPrivateKey,
+        publicKey: java.security.PublicKey
+    ): Boolean {
+        val rsa = publicKey as? java.security.interfaces.RSAPublicKey ?: return false
+        return rsa.modulus == privateKey.modulus
+    }
+
+    /** Loads the identity from [dir], creating it on first use. Signing only. */
+    fun loadOrCreate(dir: java.io.File): OeaApkV2Signer.Identity {
+        existing(dir)?.let { return it }
         val created = create()
         dir.mkdirs()
+        val keyFile = java.io.File(dir, KEY_FILE)
+        val certFile = java.io.File(dir, CERT_FILE)
         keyFile.writeBytes(created.privateKey.encoded)
         certFile.writeBytes(created.certificate.encoded)
         keyFile.setReadable(false, false)
