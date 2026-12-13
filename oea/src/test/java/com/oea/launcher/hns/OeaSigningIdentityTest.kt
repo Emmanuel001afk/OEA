@@ -32,7 +32,7 @@ class OeaSigningIdentityTest {
         // (PKCS#8) and therefore never matched, whatever the key pair was.
         assertFalse(certificate.publicKey.encoded.contentEquals(pair.private.encoded))
         assertTrue(
-            OeaApkV2Signer.publicMaterialsMatch(
+            OeaHnsSigningIdentity.publicMaterialsMatch(
                 pair.private as RSAPrivateKey,
                 certificate.publicKey as RSAPublicKey
             )
