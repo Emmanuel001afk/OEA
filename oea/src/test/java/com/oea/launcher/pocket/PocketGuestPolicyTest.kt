@@ -319,18 +319,23 @@ class PocketGuestPolicyTest {
     @Test
     fun onlyTheGuestThatActuallyDiedRetiresTheSlot() {
         val allocator = PocketGuestSlotAllocator(slotCount = 2, quarantineMs = 1_500)
-        allocator.acquire("s1", "whatsapp", 100)!!
+        assertEquals(0, allocator.acquire("s1", "whatsapp", 100)!!.slot)
+        // The other slot is leased too, so "nothing available" below can only mean
+        // the retired slot is quarantined -- not that the table happened to be full.
+        assertEquals(1, allocator.acquire("s2", "gallery", 100)!!.slot)
         // No PID reported yet: nothing to compare against, nothing retired.
         assertFalse(allocator.onGuestProcessEnded("s1", 4242, 110))
         allocator.noteGuestPid("s1", 4242)
         // A late report from a different (older) process must not end this slot.
         assertFalse(allocator.onGuestProcessEnded("s1", 1111, 120))
         assertTrue(allocator.snapshot().any { it.sessionId == "s1" })
-        // The guest that really died retires it, and the slot is quarantined.
+        // The guest that really died retires it...
         assertTrue(allocator.onGuestProcessEnded("s1", 4242, 130))
-        assertTrue(allocator.snapshot().isEmpty())
-        assertNull(allocator.acquire("s2", "gallery", 131)) // quarantined until 130 + 1_500
-        assertEquals(1, allocator.acquire("s2", "gallery", 1_700)!!.slot)
+        assertTrue(allocator.snapshot().none { it.sessionId == "s1" })
+        // ...and its slot stays out of service until the quarantine expires, so a
+        // Retry cannot land on the ClassLoader or native library that just died.
+        assertNull(allocator.acquire("s1", "whatsapp", 131))
+        assertEquals(0, allocator.acquire("s1", "whatsapp", 1_700)!!.slot)
     }
 
     @Test
