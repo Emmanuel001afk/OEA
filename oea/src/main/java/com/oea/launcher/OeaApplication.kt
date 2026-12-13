@@ -24,9 +24,10 @@ class OeaApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         val process = currentProcessName()
-        // The isolated builder neither reads/writes Home preferences nor starts
-        // Home's watchdog, engines or receivers. Service errors return over IPC.
-        if (isCloneBuildProcess(process)) {
+        // Clone builders and Pocket UI guests share OEA's UID/storage, but never
+        // initialise Home preferences, its stall watchdog, engines or receivers.
+        // Build errors and guest surface/fault events return over explicit IPC.
+        if (isCloneBuildProcess(process) || isPocketGuestProcess(process)) {
             OeaFaultLog.persistence = false
             OeaFaultShield.installIsolatedWorker()
             return
@@ -72,5 +73,8 @@ class OeaApplication : Application() {
     companion object {
         internal fun isCloneBuildProcess(processName: String?): Boolean =
             processName?.substringAfter(':', missingDelimiterValue = "") == "clone"
+
+        internal fun isPocketGuestProcess(processName: String?): Boolean =
+            com.oea.launcher.pocket.PocketGuestSlots.isGuestProcess(processName)
     }
 }

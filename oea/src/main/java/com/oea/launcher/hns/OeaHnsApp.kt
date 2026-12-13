@@ -26,6 +26,7 @@ import com.oea.launcher.model.OeaAppInfo
 import com.oea.launcher.multitask.OeaFloatingWindows
 import com.oea.launcher.multitask.OeaMultitaskTarget
 import com.oea.launcher.pocket.PocketStore
+import com.oea.launcher.pocket.supportsIsolatedPocketSurface
 import com.oea.launcher.runtime.OeaRuntime
 import com.oea.launcher.split.OeaSplitLauncher
 import com.oea.launcher.ui.OeaAppKit
@@ -79,7 +80,10 @@ object OeaHnsApp {
             body.removeAllViews()
             when (activeShell.nav?.selected ?: "clones") {
                 "pocket" -> {
-                    activeShell.bar.setSubtitle("In-process apps for Float & Split")
+                    activeShell.bar.setSubtitle(
+                        if (supportsIsolatedPocketSurface()) "Isolated Pocket apps for Float & Split"
+                        else "Compatibility Pocket apps · Android 8–12L"
+                    )
                     if (OeaHnsStore.lockClonesTab(host) && OeaAppLockStore.hasPin(host) && !clonesGateUnlocked) {
                         renderPinPromptCard(host, kit, body, "Pocket Locked", "Enter your H&S PIN to open Pocket.",
                             onSuccess = { typed -> clonesGateUnlocked = true; unlockedPin = typed; renderActive() },
@@ -346,9 +350,15 @@ object OeaHnsApp {
         onToast: (String) -> Unit, onReload: () -> Unit
     ) {
         val all = PocketStore.list(host).sortedByDescending { it.lastOpenedAt }
+        val rendererNote = if (supportsIsolatedPocketSurface()) {
+            " On this Android version, each Pocket UI runs in its own disposable process."
+        } else {
+            " Compatibility mode on Android 8–12L shares OEA's UI process: account data is separate, " +
+                "but native crashes are not process-isolated."
+        }
         kit.banner(body, R.drawable.oic_grid_view, "Pocket · Virtual Apps Inside OEA",
             "Pocket runs original signed APKs inside OEA with isolated account data. Nothing here is a patched " +
-                "clone or an Android-installed copy. One Pocket per original app.",
+                "clone or an Android-installed copy. One Pocket per original app." + rendererNote,
             OeaKit.Tone.INFO)
         body.addView(kit.primaryButton("+ Add Original App to Pocket", R.drawable.oic_add) {
             OeaOriginalAppPicker.show(host, kit, worker, OeaAppPickPurpose.POCKET) { app ->
@@ -413,7 +423,8 @@ object OeaHnsApp {
         card.addView(kit.text(record.displayLabel, 14f, kit.palette.text, OeaType.medium).apply {
             gravity = Gravity.CENTER; maxLines = 1; ellipsize = TextUtils.TruncateAt.END
         })
-        card.addView(kit.text("In-process Pocket", 11f, kit.palette.textSecondary).apply {
+        val engineBadge = if (supportsIsolatedPocketSurface()) "Isolated UI Pocket" else "Compatibility Pocket"
+        card.addView(kit.text(engineBadge, 11f, kit.palette.textSecondary).apply {
             gravity = Gravity.CENTER; setPadding(0, kit.dp(2), 0, kit.dp(8))
         })
         card.addView(kit.primaryButton("Open Pocket") { OeaHnsHostActivity.open(host, target.id) },
@@ -455,13 +466,15 @@ object OeaHnsApp {
             kit.row(group, R.drawable.oic_refresh, "Reset Pocket data & sign out", "Clears this Pocket account only; original and real clones stay untouched") {
                 dialog.dismiss()
                 kit.confirm("Reset ${record.displayLabel}?", "Erase this Pocket's isolated account, preferences and files?", "Reset Pocket", destructive = true) {
-                    PocketStore.resetData(host, record.id); onToast("Pocket data cleared."); onReload()
+                    onToast("Closing ${record.displayLabel} and clearing its Pocket data…")
+                    PocketStore.resetData(host, record.id) { _, message -> onToast(message); onReload() }
                 }
             }
             kit.row(group, R.drawable.oic_delete, "Remove from Pocket", "Deletes this Pocket account; never uninstalls an app") {
                 dialog.dismiss()
                 kit.confirm("Remove ${record.displayLabel}?", "Remove this Pocket entry and its isolated data?", "Remove", destructive = true) {
-                    PocketStore.delete(host, record.id); onReload()
+                    onToast("Closing and removing ${record.displayLabel}…")
+                    PocketStore.delete(host, record.id) { _, message -> onToast(message); onReload() }
                 }
             }
         }
@@ -553,7 +566,7 @@ object OeaHnsApp {
             OeaSystemToolsActivity.openSection(host, OeaSystemToolsActivity.SECTION_MULTITASKING); return
         }
         if (tab == "pocket") {
-            kit.sheet("Pocket Settings", "Applies only to Pocket's in-process apps") { panel, dialog ->
+            kit.sheet("Pocket Settings", "Applies only to Pocket's embedded apps") { panel, dialog ->
                 val group = kit.group(panel)
                 kit.row(group, R.drawable.oic_select_window, "Close all floating windows", "Pocket accounts and data remain saved") {
                     OeaHnsFloatManager.closeAll(host); dialog.dismiss(); onReload()
@@ -567,7 +580,8 @@ object OeaHnsApp {
                 kit.row(group, R.drawable.oic_refresh, "Reset every Pocket account", "Signs out and clears all Pocket data; originals and real clones stay untouched") {
                     dialog.dismiss()
                     kit.confirm("Reset all Pocket apps?", "This cannot be undone. Every Pocket account will be signed out.", "Reset all", destructive = true) {
-                        PocketStore.list(host).forEach { PocketStore.resetData(host, it.id) }; onReload()
+                        onToast("Closing Pocket apps and clearing every account…")
+                        PocketStore.resetAll(host) { _, message -> onToast(message); onReload() }
                     }
                 }
             }

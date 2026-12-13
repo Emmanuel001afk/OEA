@@ -4,8 +4,9 @@
 > This document describes the former VirtualDisplay / live-window pipeline and
 > classes that have since been removed (`OeaLiveWindowManager`,
 > `OeaLiveWindowSession`, `OeaMultitaskLauncher`, `OeaCloneSplitActivity`).
-> Normal phone Float and Split now use mandatory in-process Pocket routing;
-> only the explicit Stage-B diagnostics experiment retains projection code.
+> Normal phone Float and Split now use mandatory Pocket routing (a disposable
+> per-Pocket UI process + SurfacePackage on API 33+, compatibility renderer on
+> API 26–32); only the explicit Stage-B diagnostics experiment retains projection code.
 > Keep the device findings below as historical evidence, not current control flow.
 
 Investigation only. Per the working agreement for this session, no fixes were

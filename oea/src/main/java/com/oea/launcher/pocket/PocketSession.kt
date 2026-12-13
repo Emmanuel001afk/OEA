@@ -125,8 +125,9 @@ internal class PocketMounted(
 }
 
 /**
- * Opens an installed source APK as an in-process Pocket without VirtualDisplay,
- * MediaProjection, task reparenting or Android split-screen permission.
+ * Opens an installed source APK in its owner Pocket process without
+ * VirtualDisplay, MediaProjection, task reparenting or Android split-screen
+ * permission. API 33+ owners are disposable `:pocketN` UI processes.
  *
  * APK/class/resource preparation runs on [openExecutor]. Application, provider,
  * Activity and View callbacks must run on Android's main thread. The startup
@@ -181,6 +182,10 @@ internal object PocketSession {
         hostActivityProvider: (() -> Activity?)? = null,
         onAppClosed: () -> Unit = {},
         onAppBackground: () -> Unit = onAppClosed,
+        initialConfiguration: android.content.res.Configuration? = null,
+        externalTransport: PocketExternalTransport? = null,
+        onViewCreated: ((View) -> Unit)? = null,
+        onFirstFrame: ((String) -> Unit)? = null,
         onResult: (Outcome) -> Unit
     ): OpenHandle {
         val state = PocketSessionState()
@@ -312,6 +317,22 @@ internal object PocketSession {
                     if (handle.isCancelled || !state.isActive) return@post
                     val outcome: Outcome? = try {
                         stage.set(Stage.APPLICATION)
+                        initialConfiguration?.let(environment::updateConfiguration)
+                        val created = PocketActivityStack(
+                            record = record,
+                            environment = environment,
+                            baseContext = baseContext,
+                            hostActivity = hostActivity,
+                            hostActivityProvider = hostActivityProvider,
+                            onFault = ::runtimeFailure,
+                            onEmpty = onAppClosed,
+                            onBackground = onAppBackground,
+                            externalTransport = externalTransport
+                        )
+                        stack.set(created)
+                        // Routing exists before Application.onCreate. Startup
+                        // self-intents queue until openInitial below.
+                        created.installRouting()
                         environment.requireApplication()
                         // A daemon watchdog may have failed this session while
                         // main was inside guest onCreate; do not start Activities
@@ -323,18 +344,9 @@ internal object PocketSession {
                         val launch = Intent(Intent.ACTION_MAIN)
                             .addCategory(Intent.CATEGORY_LAUNCHER)
                             .setComponent(component)
-                        val created = PocketActivityStack(
-                            record = record,
-                            environment = environment,
-                            baseContext = baseContext,
-                            hostActivity = hostActivity,
-                            hostActivityProvider = hostActivityProvider,
-                            onFault = ::runtimeFailure,
-                            onEmpty = onAppClosed,
-                            onBackground = onAppBackground
-                        )
-                        stack.set(created)
                         val raw = created.openInitial(launch)
+                        stage.set(Stage.MOUNT)
+                        if (onViewCreated != null) onViewCreated(raw.view)
                         val earlierFailure = firstFailure.get()
                         if (earlierFailure != null || !state.ready()) {
                             created.close()
@@ -367,6 +379,7 @@ internal object PocketSession {
                                         PocketMountDiagnostics.note(
                                             record.id, record.displayLabel, "first-frame", detail
                                         )
+                                        if (onFirstFrame != null) onFirstFrame(detail)
                                         return true
                                     }
                                 })

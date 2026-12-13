@@ -41,6 +41,10 @@ jobs:
         # entry Game Boost does not recognise. Runs before the build so the
         # failure is readable.
         run: python3 tools/check-kotlin.py
+      - name: Pocket process and surface isolation architecture
+        # One-way IPC, per-record process slots, SurfacePackage ownership,
+        # first-frame/hang deadlines and identical Float/Split/full-screen routing.
+        run: python3 tools/check-pocket-isolation.py
       - name: Platform vitals (main-thread work, battery ticks, widget updates)
         # Catches what a compile cannot: work on the frame that does not belong
         # there, a receiver that restarts services on every battery tick, a
@@ -1964,6 +1968,7 @@ jobs:
             --tests 'com.oea.launcher.hns.PocketSplitPolicyTest' \
             --tests 'com.oea.launcher.hns.OeaMultitaskTargetTest' \
             --tests 'com.oea.launcher.hns.OeaHnsCloneReconcileTest' \
+            --tests 'com.oea.launcher.OeaApplicationProcessTest' \
             --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle-pocket.log"; then
             { grep -E '^e: |FAILED|AssertionError|Exception:|What went wrong' "$RUNNER_TEMP/gradle-pocket.log" || true; } | head -60 | while IFS= read -r line; do
               printf '::error::%s\\n' "${line//%/%25}"

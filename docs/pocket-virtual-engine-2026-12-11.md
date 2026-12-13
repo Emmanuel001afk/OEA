@@ -1,6 +1,6 @@
 # Pocket Virtual Engine — design
 
-Date: 2026-12-11, updated 2026-12-12 · Status: **mandatory Pocket routing integrated; device verification pending**. Slices 1–5 landed in #270–#274; subsequent lifecycle, isolation, result-routing and API 26–36 bridge work superseded the opt-in switch and native projection fallback. See `pocket-virtual-matrix-2026-12-12.md` for the current release gate.
+Date: 2026-12-11, updated 2026-12-13 · Status: **mandatory Pocket routing integrated; API 33+ disposable process/surface bridge added, device verification pending**. See `pocket-process-surface-isolation-2026-12-13.md` for the current fault/rendering boundary. Slices 1–5 landed in #270–#274; subsequent lifecycle, isolation, result-routing and API 26–36 bridge work superseded the opt-in switch and native projection fallback. See `pocket-virtual-matrix-2026-12-12.md` for the current release gate.
 Decision owner: the user (two-section model: Clones stay real, Pocket goes virtual).
 
 ## Why this exists
@@ -18,9 +18,10 @@ Decision owner: the user (two-section model: Clones stay real, Pocket goes virtu
    level (known issue 4). Nothing installed means nothing re-signed, and a
    proxied `PackageManager` can return the *original* signature.
 
-Pocket's job: give third-party apps the rendering path OEA's own apps already
-have — in-process, no display, no install — for **floating and split screen
-only**.
+Pocket's job: give third-party apps an embedded, no-VirtualDisplay, no-install
+path for **Float, Split and Pocket full-screen**. On API 33+ their View hierarchy
+renders in a disposable per-Pocket UI process and crosses to OEA as a
+`SurfacePackage`; API 26–32 retain the local compatibility renderer.
 
 ## The model (user's rules)
 
@@ -34,10 +35,11 @@ only**.
 - **Sign-in and sign-up must work** inside a pocket instance (standing
   requirement): the app's full UI stack, TLS through OEA's `INTERNET`
   permission, and the instance's own data directory for session tokens all
-  run in-process. Documented v1 limit: WebView-based logins share the
-  process's single WebView data directory; native login UI is unaffected.
-- **Containment**: a pocket crash must be a contained bomb — logged, closed,
-  never taken down with the launcher (JVM-level; see Limits).
+  run in the Pocket runtime. API 33+ assigns each per-Pocket process its own
+  WebView data-directory suffix; API 26–32 still share Home's WebView directory.
+- **Containment**: a pocket crash or guest UI hang must be logged and closed
+  without taking down Home (process + surface boundary on API 33+; JVM-only
+  compatibility containment on API 26–32).
 - **Self-`ApplicationInfo` limit**: `Context.applicationInfo` and
   `Context.dataDir` use Pocket paths, while a direct self
   `packageManager.getApplicationInfo(...).dataDir` retains the installed
@@ -63,9 +65,12 @@ PocketActivityStack + LifecyclePolicy / ClientBridge / FrameworkAccess
                  and host/config dispatch, per-stack synthetic task IDs, and
                  token-filtered client-service proxies across API 26–36.
 PocketSession + ResultRouter
-                 Async mount with crash containment, lifecycle forwarding,
-                 in-process Float/Split views, and external Activity results
-                 returned through the real host Activity.
+                 Async mount with crash containment, lifecycle forwarding and
+                 external Activity results returned through the real host.
+PocketIsolatedMount + PocketGuestService0..5 (API 33+)
+                 Per-record disposable UI processes; SurfaceControlViewHost /
+                 SurfacePackage bridge, one-way commands, first-frame/heartbeat
+                 deadlines, fresh-process Retry and Home-owned recovery UI.
 ```
 
 Integration points (existing code, unchanged shape):
@@ -93,9 +98,11 @@ Integration points (existing code, unchanged shape):
    fault shield, then close only that window.
 3. A watchdog marks the session FAILED (same badge pattern as projection
    windows) instead of leaving a dead view.
-4. **Honest limit**: JVM exceptions are containable; a crash in native code
-   inside the shared process is not — that risk is the price of in-process
-   execution and is stated in the UI copy for enabling virtual mode.
+4. **API 33+ process boundary**: guest JVM/native failures and guest Looper
+   hangs end only that Pocket PID; Home owns first-frame/heartbeat deadlines
+   and Retry/Close controls. **API 26–32 honest limit**: native code still
+   shares Home's process in the compatibility renderer and is not containable
+   by `runCatching`.
 
 ## What breaks (accepted up front)
 

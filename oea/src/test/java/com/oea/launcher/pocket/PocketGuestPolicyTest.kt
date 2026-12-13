@@ -1,0 +1,306 @@
+package com.oea.launcher.pocket
+
+import android.content.res.Configuration
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class PocketGuestPolicyTest {
+    @Test
+    fun publicEmbeddedSurfaceApiIsRequired() {
+        assertFalse(supportsIsolatedPocketSurface(26))
+        assertFalse(supportsIsolatedPocketSurface(29))
+        assertFalse(supportsIsolatedPocketSurface(30))
+        assertFalse(supportsIsolatedPocketSurface(31))
+        assertFalse(supportsIsolatedPocketSurface(32))
+        assertTrue(supportsIsolatedPocketSurface(33))
+        assertTrue(supportsIsolatedPocketSurface(36))
+    }
+
+    @Test
+    fun guestSlotNamesAreExactAndBounded() {
+        repeat(PocketGuestSlots.COUNT) { slot ->
+            assertEquals("com.oea.launcher.pocket.PocketGuestService$slot", PocketGuestSlots.componentClass(slot))
+            assertEquals("pocket$slot", PocketGuestSlots.processSuffix(slot))
+            assertEquals("com.oea.launcher:pocket$slot", PocketGuestSlots.processName("com.oea.launcher", slot))
+            assertEquals(slot, PocketGuestSlots.slotForProcess("com.oea.launcher:pocket$slot"))
+        }
+        assertNull(PocketGuestSlots.slotForProcess("com.oea.launcher"))
+        assertNull(PocketGuestSlots.slotForProcess("com.oea.launcher:clone"))
+        assertNull(PocketGuestSlots.slotForProcess("com.oea.launcher:pocket01"))
+        assertNull(PocketGuestSlots.slotForProcess("com.oea.launcher:pocket6"))
+        assertNull(PocketGuestSlots.slotForProcess("com.oea.launcher:pocket0_helper"))
+        assertNull(PocketGuestSlots.slotForProcess(null))
+    }
+
+    @Test
+    fun differentAppsNeverShareAProcessButLiveHandoffOfOneAppCan() {
+        val allocator = PocketGuestSlotAllocator(slotCount = 3)
+        val whatsappFloat = allocator.acquire("s1", "whatsapp", 0)!!
+        val galleryFloat = allocator.acquire("s2", "gallery", 0)!!
+        val whatsappFull = allocator.acquire("s3", "whatsapp", 0)!!
+        assertEquals(0, whatsappFloat.slot)
+        assertEquals(1, galleryFloat.slot)
+        assertEquals(0, whatsappFull.slot)
+        assertEquals(whatsappFloat, allocator.acquire("s1", "whatsapp", 10))
+        assertTrue(allocator.acquire("s4", "third", 10)!!.slot != whatsappFloat.slot)
+    }
+
+    @Test
+    fun releasedSlotIsQuarantinedUntilOldNativeLoaderCanBeGone() {
+        val allocator = PocketGuestSlotAllocator(slotCount = 2, quarantineMs = 1_500)
+        val old = allocator.acquire("old", "whatsapp", 100)!!
+        assertEquals(0, old.slot)
+        assertEquals(old, allocator.release("old", 200))
+        val retry = allocator.acquire("retry", "whatsapp", 300)!!
+        assertEquals(1, retry.slot)
+        assertNull(allocator.acquire("at-capacity", "gallery", 301))
+        allocator.release("retry", 350)
+        assertNull(allocator.acquire("too-early", "gallery", 1_699))
+        val fresh = allocator.acquire("fresh", "whatsapp", 1_701)
+        assertEquals(0, fresh?.slot)
+    }
+
+    @Test
+    fun closingOneOfTwoHostsDoesNotKillTheirSharedLiveAppProcess() {
+        val allocator = PocketGuestSlotAllocator(slotCount = 3)
+        allocator.acquire("float", "whatsapp", 0)!!
+        allocator.acquire("full", "whatsapp", 0)!!
+        allocator.release("float", 10)
+        val gallery = allocator.acquire("gallery", "gallery", 11)
+        // Slot 0 was still live for `full`, so Gallery takes slot 1 immediately;
+        // slot 0 was NOT quarantined/killed under the surviving full-screen host.
+        assertEquals(1, gallery?.slot)
+        assertEquals(listOf("full"), allocator.leasesForRecord("whatsapp").map { it.sessionId })
+        assertFalse(shouldRetirePocketSlot(forceEvenIfShared = false, slotStillLeased = true))
+        assertTrue(shouldRetirePocketSlot(forceEvenIfShared = false, slotStillLeased = false))
+        assertTrue(shouldRetirePocketSlot(forceEvenIfShared = true, slotStillLeased = true))
+        allocator.quarantine(0, 20)
+        val afterForcedFailure = allocator.acquire("replacement", "whatsapp", 30)!!
+        assertEquals(2, afterForcedFailure.slot)
+    }
+
+    @Test
+    fun capacityFailsClosedAndSessionCannotChangeRecords() {
+        val allocator = PocketGuestSlotAllocator(slotCount = 1)
+        allocator.acquire("one", "a", 0)!!
+        assertNull(allocator.acquire("two", "b", 0))
+        assertTrue(runCatching { allocator.acquire("one", "b", 0) }.isFailure)
+    }
+
+    @Test
+    fun forceKillRequiresLiveBinderAndMatchingNonRecycledProcess() {
+        val expected = "com.oea.launcher:pocket2"
+        assertTrue(shouldForceKillPocketProcess(42, true, expected, expected + "\u0000"))
+        assertTrue(shouldForceKillPocketProcess(42, true, expected, null))
+        assertFalse(shouldForceKillPocketProcess(42, true, expected, ""))
+        assertFalse(shouldForceKillPocketProcess(42, true, expected, "<defunct>"))
+        assertFalse(shouldForceKillPocketProcess(42, true, expected, "com.oea.launcher"))
+        assertFalse(shouldForceKillPocketProcess(42, true, expected, "com.oea.launcher:pocket3"))
+        assertFalse(shouldForceKillPocketProcess(42, false, expected, expected))
+        assertFalse(shouldForceKillPocketProcess(0, true, expected, expected))
+    }
+
+    @Test
+    fun resetWaitsForConfirmedReapingNotMerelyAKillRequest() {
+        val process = "com.oea.launcher:pocket0"
+        assertTrue(isPocketGuestReaped(0, false, process, null))
+        assertFalse(isPocketGuestReaped(44, true, process, ""))
+        assertFalse(isPocketGuestReaped(44, false, process, process + "\u0000"))
+        assertFalse(isPocketGuestReaped(44, false, process, null))
+        assertTrue(isPocketGuestReaped(44, false, process, ""))
+        assertTrue(isPocketGuestReaped(44, false, process, "com.oea.launcher:pocket1\u0000"))
+    }
+
+    @Test
+    fun webViewStorageSuffixIsDeterministicAndDirectorySafe() {
+        val normal = pocketWebViewSuffix("pmxl6tnxe_690")
+        assertEquals("oea_pocket_pmxl6tnxe_690", normal)
+        val hostile = pocketWebViewSuffix("../../..")
+        assertTrue(Regex("oea_pocket_[A-Za-z0-9_]+").matches(hostile))
+        assertFalse(hostile.contains('/'))
+        assertEquals(hostile, pocketWebViewSuffix("../../.."))
+        assertNotEquals(normal, hostile)
+    }
+
+    @Test
+    fun navigationAlwaysOffersSelfIntentsAndConsumesThemAfterClose() {
+        assertEquals(
+            PocketNavigationDisposition.ROUTE_INTERNAL,
+            pocketNavigationDisposition(closed = false, internal = true)
+        )
+        assertEquals(
+            PocketNavigationDisposition.CONSUME_CLOSED,
+            pocketNavigationDisposition(closed = true, internal = true)
+        )
+        assertEquals(
+            PocketNavigationDisposition.FORWARD_EXTERNAL,
+            pocketNavigationDisposition(closed = false, internal = false)
+        )
+        assertFalse(mayForwardExternalTarget("com.whatsapp", "com.whatsapp", null))
+        assertFalse(mayForwardExternalTarget("com.whatsapp", null, "com.whatsapp"))
+        assertTrue(mayForwardExternalTarget("com.whatsapp", "com.android.chrome", null))
+        assertTrue(mayForwardExternalTarget("com.whatsapp", null, null))
+    }
+
+    @Test
+    fun closingNewestWindowRestoresSurvivingApplicationRouter() {
+        val routers = PocketLatestRouter<String>()
+        routers.install("float")
+        routers.install("full")
+        routers.install("full") // duplicate install only brings it forward
+        assertEquals(2, routers.size())
+        assertEquals("full", routers.current())
+        routers.uninstall("full")
+        assertEquals("float", routers.current())
+        routers.install("split")
+        routers.uninstall("float") // removing a background host leaves latest intact
+        assertEquals("split", routers.current())
+        routers.uninstall("split")
+        assertNull(routers.current())
+    }
+
+    @Test
+    fun paneSizingProducesRealResourceQualifiersAndBoundedRelayouts() {
+        assertTrue(PocketGuestSizePolicy.valid(1, 1))
+        assertTrue(PocketGuestSizePolicy.valid(8_192, 4_096))
+        assertFalse(PocketGuestSizePolicy.valid(0, 100))
+        assertFalse(PocketGuestSizePolicy.valid(9_000, 100))
+        assertEquals(360, PocketGuestSizePolicy.dp(1_080, 480))
+        assertEquals(Configuration.ORIENTATION_LANDSCAPE, PocketGuestSizePolicy.orientation(900, 500))
+        assertEquals(Configuration.ORIENTATION_PORTRAIT, PocketGuestSizePolicy.orientation(500, 900))
+        assertFalse(PocketGuestSizePolicy.configurationChanged(360, 600, 1, 360, 600, 1))
+        assertTrue(PocketGuestSizePolicy.configurationChanged(360, 600, 1, 600, 360, 2))
+        val expected = PocketPaneConfiguration.of(1_080, 1_920, 480)
+        assertEquals(PocketPaneConfiguration(360, 640, 360, Configuration.ORIENTATION_PORTRAIT, 480), expected)
+        assertTrue(expected.matches(360, 640, 360, Configuration.ORIENTATION_PORTRAIT, 480))
+        assertFalse(expected.matches(361, 640, 360, Configuration.ORIENTATION_PORTRAIT, 480))
+        assertFalse(expected.matches(360, 640, 360, Configuration.ORIENTATION_LANDSCAPE, 480))
+        assertFalse(expected.matches(360, 640, 360, Configuration.ORIENTATION_PORTRAIT, 320))
+    }
+
+    @Test
+    fun heartbeatSendsOneProbeWaitsAndExpiresOnlyAStuckLooper() {
+        val heartbeat = PocketGuestHeartbeat(timeoutMs = 20_000)
+        assertEquals(PocketHeartbeatDecision.SEND_PING, heartbeat.onTick(1_000))
+        assertEquals(PocketHeartbeatDecision.WAIT, heartbeat.onTick(5_000))
+        heartbeat.onPong()
+        assertEquals(PocketHeartbeatDecision.SEND_PING, heartbeat.onTick(9_000))
+        assertEquals(PocketHeartbeatDecision.WAIT, heartbeat.onTick(28_999))
+        assertTrue(heartbeat.expired(29_000))
+        assertEquals(PocketHeartbeatDecision.EXPIRED, heartbeat.onTick(29_000))
+        heartbeat.reset()
+        assertFalse(heartbeat.expired(100_000))
+        assertEquals(PocketHeartbeatDecision.SEND_PING, heartbeat.onTick(100_000))
+    }
+
+    @Test
+    fun asynchronousBackHasExactlyOneWinnerAcrossThreads() {
+        val completion = PocketBackCompletion()
+        assertFalse(completion.isComplete())
+        val pool = Executors.newFixedThreadPool(8)
+        val ready = CountDownLatch(1)
+        val done = CountDownLatch(16)
+        val winners = AtomicInteger()
+        repeat(16) {
+            pool.execute {
+                ready.await()
+                if (completion.complete()) winners.incrementAndGet()
+                done.countDown()
+            }
+        }
+        ready.countDown()
+        assertTrue(done.await(5, TimeUnit.SECONDS))
+        pool.shutdownNow()
+        assertEquals(1, winners.get())
+        assertTrue(completion.isComplete())
+        assertFalse(completion.complete())
+    }
+
+    @Test
+    fun recoveredBackIsTerminalWithoutPretendingGuestNavigated() {
+        val requests = PocketBackRequests<(PocketBackOutcome) -> Unit>()
+        val outcomes = mutableListOf<PocketBackOutcome>()
+        requests.start(11L) { outcomes += it }
+        val drained = requests.drain()
+        assertEquals(1, drained.size)
+        assertTrue(drained.single().completion.complete())
+        drained.single().value(PocketBackOutcome.RECOVERED)
+        assertEquals(listOf(PocketBackOutcome.RECOVERED), outcomes)
+        assertEquals(0, requests.size())
+        assertNotEquals(PocketBackOutcome.UNHANDLED, outcomes.single())
+    }
+
+    @Test
+    fun ignoredBackExpiresOnceAndLateReplyCannotWinOrLeak() {
+        val requests = PocketBackRequests<String>()
+        requests.start(7L, "first")
+        requests.start(8L, "second")
+        val expired = requests.take(7L)!!
+        assertTrue(expired.completion.complete())
+        assertEquals("first", expired.value)
+        assertNull(requests.take(7L))
+        assertFalse(expired.completion.complete())
+        assertEquals(1, requests.size())
+        val drained = requests.drain()
+        assertEquals(listOf("second"), drained.map { it.value })
+        assertEquals(0, requests.size())
+        assertNull(requests.take(8L))
+    }
+
+    @Test
+    fun guestFailureIsBoundedAndCannotMisattributeAnotherRecord() {
+        val report = CrashReport(
+            recordId = "other",
+            stage = Stage.APPLICATION,
+            component = "c".repeat(900),
+            errorClass = "e".repeat(500),
+            message = "m".repeat(3_000),
+            frames = List(40) { "f$it".repeat(200) }
+        )
+        val safe = PocketGuestFailure(report, "p".repeat(300), -4).sanitised("expected")
+        assertEquals("expected", safe.report.recordId)
+        assertEquals(600, safe.report.component.length)
+        assertEquals(300, safe.report.errorClass.length)
+        assertEquals(1_500, safe.report.message.length)
+        assertEquals(24, safe.report.frames.size)
+        assertTrue(safe.report.frames.all { it.length == 400 })
+        assertEquals(160, safe.processName.length)
+        assertEquals(0, safe.pid)
+    }
+
+    @Test
+    fun remoteExceptionKeepsGuestFramesAndProcessIdentityInHomeExport() {
+        val failure = PocketGuestFailure(
+            CrashReport(
+                recordId = "w",
+                stage = Stage.NAVIGATE,
+                component = "navigate",
+                errorClass = "java.lang.SecurityException",
+                message = "Permission Denial",
+                frames = listOf(
+                    "com.whatsapp.Main.openCorruptScreen(Main.kt:42)",
+                    "Caused by: android.os.RemoteException",
+                    "com.whatsapp.Shell.go(Shell.kt:Unknown Source)"
+                )
+            ),
+            processName = "com.oea.launcher:pocket1",
+            pid = 12501
+        )
+        val exported = PocketRemoteException(failure)
+        assertTrue(exported.message!!.contains("com.oea.launcher:pocket1"))
+        assertTrue(exported.message!!.contains("12501"))
+        assertEquals(2, exported.stackTrace.size)
+        assertEquals("com.whatsapp.Main", exported.stackTrace[0].className)
+        assertEquals("openCorruptScreen", exported.stackTrace[0].methodName)
+        assertEquals("Main.kt", exported.stackTrace[0].fileName)
+        assertEquals(42, exported.stackTrace[0].lineNumber)
+    }
+}

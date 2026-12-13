@@ -177,9 +177,9 @@ object OeaFaultShield {
     }
 
     /**
-     * Minimal handler for `:clone`: no SharedPreferences, stall monitor or Home
-     * recovery in that process. Expected build failures are returned over IPC;
-     * anything escaping the service is logged and delegated to Android.
+     * Minimal handler for `:clone` and `:pocketN`: no SharedPreferences, stall
+     * monitor or Home recovery in a worker process. Expected failures are
+     * returned over IPC; anything escaping is logged and delegated to Android.
      */
     fun installIsolatedWorker() {
         if (installed) return

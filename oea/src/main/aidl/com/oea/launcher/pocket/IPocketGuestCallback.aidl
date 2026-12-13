@@ -1,0 +1,21 @@
+package com.oea.launcher.pocket;
+
+import android.content.Intent;
+import android.os.Bundle;
+import android.view.SurfaceControlViewHost.SurfacePackage;
+
+/**
+ * Guest -> Home notifications. Implementations only update atomic state or
+ * post to Home's main Handler; they never call back into the guest synchronously.
+ */
+interface IPocketGuestCallback {
+    void onAccepted(int pid);
+    void onReady(in SurfacePackage surfacePackage);
+    void onFirstFrame(String diagnostics);
+    void onBackResult(long requestId, boolean handled);
+    void onHeartbeat(long nonce);
+    void onExternalIntent(int navigationId, in Intent intent, in Bundle options, boolean forResult);
+    void onRequestClose();
+    void onRequestBackground();
+    void onFailed(in Bundle failure);
+}

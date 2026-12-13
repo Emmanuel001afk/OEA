@@ -24,6 +24,7 @@ import com.oea.launcher.multitask.OeaMultitaskTarget
 import com.oea.launcher.pocket.PocketStore
 import com.oea.launcher.split.OeaSplitLauncher
 import com.oea.launcher.pocket.PocketResultRouter
+import com.oea.launcher.pocket.supportsIsolatedPocketSurface
 import com.oea.launcher.ui.OeaInsets
 import com.oea.launcher.ui.OeaKit
 import com.oea.launcher.ui.OeaPalette
@@ -36,23 +37,39 @@ class OeaHnsHostActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val handoffId = if (savedInstanceState == null) {
+            intent.getLongExtra(EXTRA_HANDOFF_ID, NO_HANDOFF)
+        } else NO_HANDOFF
         val ok = OeaFaultShield.guard("hns:pocket-host:create") {
             targetId = savedInstanceState?.getString(STATE_TARGET)
                 ?: intent.getStringExtra(EXTRA_TARGET_ID).orEmpty()
             val target = OeaMultitaskTarget.resolve(this, targetId)
-            if (target == null) { finish(); return@guard }
+            if (target == null) {
+                completeHandoff(handoffId, false, "This Pocket entry no longer exists.")
+                finish()
+                return@guard
+            }
             val palette = OeaTheme.resolve(this)
             OeaInsets.edgeToEdge(window, lightBars = !palette.dark)
             if (android.os.Build.VERSION.SDK_INT >= 33) {
                 runCatching {
                     onBackInvokedDispatcher.registerOnBackInvokedCallback(
                         android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT
-                    ) { if (controller?.goBack() != true) finish() }
+                    ) { handleBack() }
                 }
             }
             setContentView(buildUi(target, palette))
+            if (handoffId != NO_HANDOFF && !completeHandoff(handoffId, true, null)) {
+                // A launch that Android delivered after the hand-off deadline must
+                // not create an unexpected duplicate beside the retained Float.
+                finish()
+                return@guard
+            }
         }
-        if (!ok) finish()
+        if (!ok) {
+            completeHandoff(handoffId, false, "OEA could not create the full-screen Pocket host.")
+            finish()
+        }
     }
 
     private fun buildUi(target: OeaMultitaskTarget, palette: OeaPalette): View {
@@ -83,7 +100,7 @@ class OeaHnsHostActivity : Activity() {
         controller = mounted
         bar.addView(
             kit.circleIconButton(R.drawable.oic_arrow_back, "Back", palette.cardHigh, palette.text) {
-                if (!mounted.goBack()) finish()
+                OeaHnsRuntime.navigateBack(mounted, onUnhandled = { if (!isFinishing) finish() })
             }, LinearLayout.LayoutParams(kit.dp(36), kit.dp(36)).apply { marginEnd = kit.dp(8) }
         )
         val iconView = ImageView(this).apply {
@@ -109,25 +126,39 @@ class OeaHnsHostActivity : Activity() {
         )
         bar.addView(
             kit.circleIconButton(R.drawable.oic_select_window, "Float over other apps", palette.cardHigh, palette.text) {
-                val result = OeaHnsFloatManager.openFloating(this, target)
-                if (result.needsOverlayPermission) {
-                    kit.confirm("Display over other apps", "Allow OEA to draw this Pocket window above other apps.", "Allow") {
-                        OeaHnsFloatManager.openOverlayPermissionSetup(this)
+                OeaHnsFloatManager.openFloatingForHandoff(this, target) { result ->
+                    if (result.success) {
+                        if (!isFinishing && !isDestroyed) finish()
+                    } else if (!isFinishing && !isDestroyed) {
+                        if (result.needsOverlayPermission) {
+                            kit.confirm("Display over other apps", "Allow OEA to draw this Pocket window above other apps.", "Allow") {
+                                OeaHnsFloatManager.openOverlayPermissionSetup(this)
+                            }
+                        } else {
+                            android.widget.Toast.makeText(this, result.message, android.widget.Toast.LENGTH_LONG).show()
+                        }
                     }
-                } else if (result.success) finish()
-                else android.widget.Toast.makeText(this, result.message, android.widget.Toast.LENGTH_LONG).show()
+                }
             }, LinearLayout.LayoutParams(kit.dp(36), kit.dp(36)).apply { marginEnd = kit.dp(6) }
         )
         if (target.pocket) {
             bar.addView(
                 kit.circleIconButton(R.drawable.oic_more_vert, "Pocket options", palette.cardHigh, palette.text) {
                     val pocketId = target.id.removePrefix("pocket:")
-                    kit.sheet(target.displayLabel, "Pocket · in-process app") { panel, dialog ->
+                    val engineLabel = if (supportsIsolatedPocketSurface()) {
+                        "Pocket · isolated UI process"
+                    } else {
+                        "Pocket · Android 8–12L compatibility renderer"
+                    }
+                    kit.sheet(target.displayLabel, engineLabel) { panel, dialog ->
                         val group = kit.group(panel)
                         kit.row(group, R.drawable.oic_refresh, "Reset Pocket data & sign out", "Closes this session and clears only this Pocket account") {
                             dialog.dismiss()
                             kit.confirm("Reset ${target.displayLabel}?", "This Pocket's account and isolated files will be erased. The original app and real clones are untouched.", "Reset Pocket", destructive = true) {
-                                PocketStore.resetData(this@OeaHnsHostActivity, pocketId)
+                                val app = applicationContext
+                                PocketStore.resetData(this@OeaHnsHostActivity, pocketId) { _, message ->
+                                    android.widget.Toast.makeText(app, message, android.widget.Toast.LENGTH_LONG).show()
+                                }
                                 finish()
                             }
                         }
@@ -159,10 +190,13 @@ class OeaHnsHostActivity : Activity() {
         if (PocketResultRouter.dispatch(this, requestCode, resultCode, data)) return
         @Suppress("DEPRECATION") super.onActivityResult(requestCode, resultCode, data)
     }
+    private fun handleBack() {
+        OeaHnsRuntime.navigateBack(controller, onUnhandled = { if (!isFinishing) finish() })
+    }
+
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (controller?.goBack() == true) return
-        @Suppress("DEPRECATION") super.onBackPressed()
+        handleBack()
     }
     override fun onStart() { super.onStart(); controller?.onHostStart() }
     override fun onResume() { super.onResume(); controller?.onHostResume() }
@@ -172,13 +206,65 @@ class OeaHnsHostActivity : Activity() {
 
     companion object {
         const val EXTRA_TARGET_ID = "pocket_target_id"
+        private const val EXTRA_HANDOFF_ID = "pocket_handoff_id"
+        private const val NO_HANDOFF = -1L
+        private const val HANDOFF_TIMEOUT_MS = 5_000L
         private const val STATE_TARGET = "state_pocket_target"
+        private val handoffMain = android.os.Handler(android.os.Looper.getMainLooper())
+        private val handoffs = mutableMapOf<Long, Pair<(Boolean, String?) -> Unit, Runnable>>()
+        private var nextHandoffId = 1L
+
         fun intent(context: Context, targetId: String): Intent =
             Intent(context, OeaHnsHostActivity::class.java)
                 .putExtra(EXTRA_TARGET_ID, targetId)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        fun open(context: Context, targetId: String) {
-            runCatching { context.startActivity(intent(context, targetId)) }
+
+        private fun start(context: Context, launch: Intent): Boolean =
+            runCatching {
+                context.startActivity(launch)
+                true
+            }.onFailure {
+                OeaFaultShield.note("hns.host-open", it)
+            }.getOrDefault(false)
+
+        /** Returns false without hiding the error so a foreground hand-off can keep its source alive. */
+        fun open(context: Context, targetId: String): Boolean = start(context, intent(context, targetId))
+
+        /**
+         * Overlay hand-off needs an acknowledgement, not merely a non-throwing
+         * startActivity(): Android may silently deny a background activity start.
+         */
+        fun openForHandoff(
+            context: Context,
+            targetId: String,
+            onOutcome: (Boolean, String?) -> Unit
+        ) {
+            if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+                handoffMain.post { openForHandoff(context, targetId, onOutcome) }
+                return
+            }
+            val id = nextHandoffId++
+            val timeout = Runnable {
+                val waiting = handoffs.remove(id) ?: return@Runnable
+                runCatching {
+                    waiting.first(false, "Android did not open the full-screen Pocket within 5 seconds.")
+                }.onFailure { OeaFaultShield.note("hns.host-handoff", it) }
+            }
+            handoffs[id] = onOutcome to timeout
+            handoffMain.postDelayed(timeout, HANDOFF_TIMEOUT_MS)
+            val launch = intent(context, targetId).putExtra(EXTRA_HANDOFF_ID, id)
+            if (!start(context, launch)) {
+                completeHandoff(id, false, "Android refused to open the full-screen Pocket host.")
+            }
+        }
+
+        private fun completeHandoff(id: Long, success: Boolean, message: String?): Boolean {
+            if (id == NO_HANDOFF) return true
+            val waiting = handoffs.remove(id) ?: return false
+            handoffMain.removeCallbacks(waiting.second)
+            runCatching { waiting.first(success, message) }
+                .onFailure { OeaFaultShield.note("hns.host-handoff", it) }
+            return true
         }
     }
 }
@@ -198,6 +284,9 @@ class OeaHnsSplitActivity : Activity() {
     private var splitRatio: Float = 0.50f
     private var topId: String = ""
     private var bottomId: String = ""
+    private var backTargetsTop: Boolean = false
+    private var paneHandoffPending: Boolean = false
+    private var splitEpoch: Long = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -212,7 +301,7 @@ class OeaHnsSplitActivity : Activity() {
                     onBackInvokedDispatcher.registerOnBackInvokedCallback(
                         android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT
                     ) {
-                        if (bottomController?.goBack() != true && topController?.goBack() != true) finish()
+                        handleBack()
                     }
                 }
             }
@@ -223,6 +312,8 @@ class OeaHnsSplitActivity : Activity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        splitEpoch++
+        paneHandoffPending = false
         setIntent(intent)
         topId = intent.getStringExtra(EXTRA_TOP_TARGET_ID).orEmpty()
         bottomId = intent.getStringExtra(EXTRA_BOTTOM_TARGET_ID).orEmpty()
@@ -277,18 +368,6 @@ class OeaHnsSplitActivity : Activity() {
             insets
         }
 
-        fun closeTopPane() {
-            if (isFinishing || isDestroyed) return
-            val keep = bottomId
-            finish()
-            OeaHnsHostActivity.open(this, keep)
-        }
-        fun closeBottomPane() {
-            if (isFinishing || isDestroyed) return
-            val keep = topId
-            finish()
-            OeaHnsHostActivity.open(this, keep)
-        }
         val c1 = topController ?: OeaHnsRuntime.mount(
             baseContext = this,
             target = topRec,
@@ -306,8 +385,16 @@ class OeaHnsSplitActivity : Activity() {
         topController = c1
         bottomController = c2
 
-        val paneA = buildPane(kit, palette, topRec, c1, onClosePane = ::closeTopPane)
-        val paneB = buildPane(kit, palette, botRec, c2, onClosePane = ::closeBottomPane)
+        val paneA = buildPane(
+            kit, palette, topRec, c1,
+            onClosePane = ::closeTopPane,
+            onActive = { backTargetsTop = true }
+        )
+        val paneB = buildPane(
+            kit, palette, botRec, c2,
+            onClosePane = ::closeBottomPane,
+            onActive = { backTargetsTop = false }
+        )
 
         // Draggable divider with Swap pill
         val divider = FrameLayout(this).apply {
@@ -382,14 +469,52 @@ class OeaHnsSplitActivity : Activity() {
         setContentView(root)
     }
 
+    private fun closeTopPane() = closePaneAndKeep(bottomId)
+
+    private fun closeBottomPane() = closePaneAndKeep(topId)
+
+    private fun closePaneAndKeep(keepId: String) {
+        if (isFinishing || isDestroyed || paneHandoffPending) return
+        paneHandoffPending = true
+        val epoch = splitEpoch
+        OeaHnsHostActivity.openForHandoff(this, keepId) { opened, error ->
+            if (epoch != splitEpoch) return@openForHandoff
+            paneHandoffPending = false
+            if (opened) {
+                if (!isFinishing && !isDestroyed) finish()
+            } else if (!isFinishing && !isDestroyed) {
+                android.widget.Toast.makeText(
+                    this,
+                    (error ?: "Android could not open the remaining Pocket full screen.") +
+                        " Split view is still open.",
+                    android.widget.Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
+    private fun showBackTimeout(label: String) {
+        android.widget.Toast.makeText(
+            this,
+            "$label did not answer Back. Its other Split pane was kept open.",
+            android.widget.Toast.LENGTH_LONG
+        ).show()
+    }
+
     private fun buildPane(
         kit: OeaKit,
         palette: OeaPalette,
         record: OeaMultitaskTarget,
         ctrl: OeaHnsRuntime.SessionController,
-        onClosePane: () -> Unit
+        onClosePane: () -> Unit,
+        onActive: () -> Unit
     ): LinearLayout {
-        val box = LinearLayout(this).apply {
+        val box = object : LinearLayout(this) {
+            override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+                if (ev.actionMasked == MotionEvent.ACTION_DOWN) onActive()
+                return super.dispatchTouchEvent(ev)
+            }
+        }.apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(palette.background)
         }
@@ -424,17 +549,28 @@ class OeaHnsSplitActivity : Activity() {
         )
         strip.addView(
             kit.circleIconButton(R.drawable.oic_arrow_back, "Back in ${record.displayLabel}", palette.cardHigh, palette.text) {
-                ctrl.goBack()
+                onActive()
+                OeaHnsRuntime.navigateBack(
+                    ctrl,
+                    onUnhandled = onClosePane,
+                    onTimeout = { if (!isFinishing && !isDestroyed) showBackTimeout(record.displayLabel) }
+                )
             },
             LinearLayout.LayoutParams(kit.dp(28), kit.dp(28)).apply { marginEnd = kit.dp(4) }
         )
         strip.addView(
             kit.circleIconButton(R.drawable.oic_select_window, "Pop ${record.displayLabel} into floating window", palette.cardHigh, palette.text) {
-                val out = OeaHnsFloatManager.openFloating(this, record)
-                if (out.needsOverlayPermission) {
-                    OeaHnsFloatManager.openOverlayPermissionSetup(this)
-                } else if (out.success) {
-                    onClosePane()
+                if (paneHandoffPending) return@circleIconButton
+                OeaHnsFloatManager.openFloatingForHandoff(this, record) { out ->
+                    if (out.success) {
+                        onClosePane()
+                    } else if (!isFinishing && !isDestroyed) {
+                        if (out.needsOverlayPermission) {
+                            OeaHnsFloatManager.openOverlayPermissionSetup(this)
+                        } else {
+                            android.widget.Toast.makeText(this, out.message, android.widget.Toast.LENGTH_LONG).show()
+                        }
+                    }
                 }
             },
             LinearLayout.LayoutParams(kit.dp(28), kit.dp(28)).apply { marginEnd = kit.dp(4) }
@@ -480,12 +616,25 @@ class OeaHnsSplitActivity : Activity() {
         super.onSaveInstanceState(outState)
     }
 
+    private fun handleBack() {
+        if (isFinishing || isDestroyed || paneHandoffPending) return
+        val controller = if (backTargetsTop) topController else bottomController
+        val fallbackLabel = if (backTargetsTop) "Top Pocket" else "Bottom Pocket"
+        val atRoot = if (backTargetsTop) ::closeTopPane else ::closeBottomPane
+        OeaHnsRuntime.navigateBack(
+            controller,
+            onUnhandled = atRoot,
+            onTimeout = {
+                if (!isFinishing && !isDestroyed) {
+                    showBackTimeout(controller?.title ?: fallbackLabel)
+                }
+            }
+        )
+    }
+
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (bottomController?.goBack() == true) return
-        if (topController?.goBack() == true) return
-        @Suppress("DEPRECATION")
-        super.onBackPressed()
+        handleBack()
     }
 
     override fun onStart() {
