@@ -62,6 +62,7 @@ abstract class PocketGuestService : Service() {
             ?: resources.displayMetrics.densityDpi
         @Volatile var hostConfig = Configuration(initialHostConfig)
         @Volatile var configurationDirty = true
+        @Volatile var hostState = POCKET_HOST_RESUMED
 
         // Main-thread owned Android UI objects.
         var surfaceHost: SurfaceControlViewHost? = null
@@ -170,15 +171,8 @@ abstract class PocketGuestService : Service() {
 
         override fun setHostState(sessionId: String?, hostState: Int) {
             val session = sessionId?.let(sessions::get) ?: return
-            main.post {
-                if (session.closed) return@post
-                when (hostState) {
-                    POCKET_HOST_STARTED -> session.mounted?.onHostStart()
-                    POCKET_HOST_RESUMED -> session.mounted?.onHostResume()
-                    POCKET_HOST_PAUSED -> session.mounted?.onHostPause()
-                    POCKET_HOST_STOPPED -> session.mounted?.onHostStop()
-                }
-            }
+            session.hostState = hostState
+            main.post { applyHostState(session, hostState) }
         }
 
         override fun requestBack(sessionId: String?, requestId: Long) {
@@ -272,10 +266,22 @@ abstract class PocketGuestService : Service() {
                     display, WindowManager.LayoutParams.TYPE_APPLICATION, null
                 )
                 windowOwner = owner
+                // AOSP logs and returns normally when DisplayArea attachment
+                // fails. Verify STATUS_ATTACHED (1) instead of mistaking a live
+                // Java object for a live WindowManager configuration binding.
+                check(windowContextAttached(owner)) {
+                    "Android returned a WindowContext without an attached DisplayArea"
+                }
                 // Keep the WindowContext strongly reachable: its token owns the
                 // configuration callback used by SurfaceControlViewHost.
-                owner.createConfigurationContext(sized)
+                owner.createConfigurationContext(sized).also { derived ->
+                    check(pocketConfigurationApplied(sized, derived.resources.configuration)) {
+                        "Sized WindowContext did not apply the Pocket dimensions/density"
+                    }
+                }
             } catch (error: Throwable) {
+                windowOwner?.let(::releaseWindowContext)
+                windowOwner = null
                 Log.w(tag, "OEM refused WindowContext; forwarding surface configuration explicitly", error)
                 displayContext.createConfigurationContext(sized)
             }
@@ -328,12 +334,23 @@ abstract class PocketGuestService : Service() {
                     is PocketSession.Outcome.Ready -> {
                         session.mounted = outcome.mounted
                         relayoutSession(session)
+                        applyHostState(session, session.hostState)
                     }
                     is PocketSession.Outcome.Failed -> reportFailure(session, outcome.report)
                 }
             }
         } catch (error: Throwable) {
             reportFailure(session, Stage.MOUNT, error)
+        }
+    }
+
+    private fun applyHostState(session: GuestSession, hostState: Int) {
+        if (session.closed) return
+        when (hostState) {
+            POCKET_HOST_STARTED -> session.mounted?.onHostStart()
+            POCKET_HOST_RESUMED -> session.mounted?.onHostResume()
+            POCKET_HOST_PAUSED -> session.mounted?.onHostPause()
+            POCKET_HOST_STOPPED -> session.mounted?.onHostStop()
         }
     }
 
@@ -368,6 +385,26 @@ abstract class PocketGuestService : Service() {
     private fun sizedConfiguration(session: GuestSession): Configuration =
         pocketGuestConfiguration(session.hostConfig, session.width, session.height, session.densityDpi)
 
+    private fun windowContextAttached(owner: Context): Boolean {
+        val controllerField = PocketFrameworkAccess.declaredField(owner.javaClass, "mController")
+            .apply { isAccessible = true }
+        val controller = controllerField.get(owner)
+            ?: throw IllegalStateException("WindowContext has no attachment controller")
+        val status = PocketFrameworkAccess.declaredField(controller.javaClass, "mAttachedToDisplayArea")
+            .apply { isAccessible = true }
+            .getInt(controller)
+        return status == 1 // WindowContextController.AttachStatus.STATUS_ATTACHED
+    }
+
+    private fun releaseWindowContext(owner: Context) {
+        runCatching {
+            val release = PocketFrameworkAccess.declaredMethods(owner.javaClass)
+                .first { it.name == "release" && it.parameterTypes.isEmpty() }
+            release.isAccessible = true
+            release.invoke(owner)
+        }.onFailure { Log.w(tag, "Could not release Pocket WindowContext", it) }
+    }
+
     private fun closeSession(session: GuestSession) {
         if (session.closed) return
         session.closed = true
@@ -384,14 +421,7 @@ abstract class PocketGuestService : Service() {
         session.controlPackage = null
         runCatching { session.surfaceHost?.release() }
         session.surfaceHost = null
-        session.windowContextOwner?.let { owner ->
-            runCatching {
-                val release = PocketFrameworkAccess.declaredMethods(owner.javaClass)
-                    .first { it.name == "release" && it.parameterTypes.isEmpty() }
-                release.isAccessible = true
-                release.invoke(owner)
-            }
-        }
+        session.windowContextOwner?.let(::releaseWindowContext)
         session.windowContextOwner = null
         if (!hasClient) scheduleRetirement()
     }

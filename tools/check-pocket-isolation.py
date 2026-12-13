@@ -89,6 +89,7 @@ for needle, message in (
     ("PocketHeartbeatDecision.EXPIRED", "runtime Looper hang detection missing"),
     ("shouldForceKillPocketProcess", "PID identity/binder kill gate missing"),
     ("shouldRetirePocketSlot", "live hand-off process lifetime gate missing"),
+    ("BACK_REPLY_TIMEOUT_MS", "mount must expire ignored Back requests itself"),
     ("mayForwardExternalIntent", "host self-package navigation guard missing"),
     ("PocketResultRouter.launch", "external Activity results must route through a real OEA Activity"),
 ):
@@ -97,6 +98,8 @@ for needle, message in (
 service = text(POCKET / "PocketGuestService.kt")
 for needle, message in (
     ("SurfaceControlViewHost(viewContext, display, hostToken)", "guest must construct SCVH with host token"),
+    ("windowContextAttached(owner)", "non-throwing WindowContext attachment failure must be detected"),
+    ("pocketConfigurationApplied(sized, derived.resources.configuration)", "derived WindowContext must apply pane configuration"),
     ("surface.setView(view, session.width, session.height)", "guest View must mount into SCVH"),
     ("SurfaceControlViewHost.SurfacePackage(session.controlPackage!!)", "outbound package needs independent ownership"),
     ("outbound.release()", "guest must release its outbound package copy"),
@@ -121,6 +124,9 @@ require(
 )
 require("environment.externalIntentHandler" in context and "environment.navigationFaultHandler" in context,
         "Context navigation must use contained external/fault handlers")
+store = text(POCKET / "PocketStore.kt")
+require("awaitReaped(witnesses," in store and "Pocket data was NOT erased" in store,
+        "Pocket reset/delete must await confirmed guest reaping and fail closed")
 
 floating = text(HNS / "OeaHnsFloatManager.kt")
 require("stack.addView(footer" in floating, "Float resize grip needs its Home-owned footer outside Z-on-top surface")

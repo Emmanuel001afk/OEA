@@ -125,6 +125,11 @@ object OeaHnsRuntime {
                 val record = PocketStore.byId(appCtx, target.id.removePrefix("pocket:"))
                 if (record == null) {
                     simpleNotice(themedCtx, palette, "This Pocket entry no longer exists.")
+                } else if (PocketStore.isMutationPending(record.id)) {
+                    simpleNotice(
+                        themedCtx, palette,
+                        "${record.displayLabel} is closing and clearing its data. Wait for confirmation before reopening it."
+                    )
                 } else {
                     PocketStore.touchOpened(appCtx, record.id)
                     if (supportsIsolatedPocketSurface()) {
@@ -407,7 +412,7 @@ internal fun buildPocketFailure(
     root.addView(
         ScrollView(themedCtx).apply {
             isFillViewport = true
-            addView(content, ScrollView.LayoutParams(-1, -2))
+            addView(content, FrameLayout.LayoutParams(-1, -2))
         },
         LinearLayout.LayoutParams(-1, 0, 1f)
     )

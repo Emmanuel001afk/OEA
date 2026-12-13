@@ -29,6 +29,7 @@ internal object PocketFrameworkAccess {
         "Landroid/app/IActivityManager;",
         "Landroid/util/Singleton;",
         "Landroid/window/WindowContext;",
+        "Landroid/window/WindowContextController;",
         "Landroid/content/pm/ApplicationInfo;",
         "Landroid/content/res/AssetManager;"
     )

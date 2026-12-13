@@ -68,7 +68,7 @@ class PocketGuestPolicyTest {
 
     @Test
     fun closingOneOfTwoHostsDoesNotKillTheirSharedLiveAppProcess() {
-        val allocator = PocketGuestSlotAllocator(slotCount = 2)
+        val allocator = PocketGuestSlotAllocator(slotCount = 3)
         allocator.acquire("float", "whatsapp", 0)!!
         allocator.acquire("full", "whatsapp", 0)!!
         allocator.release("float", 10)
@@ -80,6 +80,9 @@ class PocketGuestPolicyTest {
         assertFalse(shouldRetirePocketSlot(forceEvenIfShared = false, slotStillLeased = true))
         assertTrue(shouldRetirePocketSlot(forceEvenIfShared = false, slotStillLeased = false))
         assertTrue(shouldRetirePocketSlot(forceEvenIfShared = true, slotStillLeased = true))
+        allocator.quarantine(0, 20)
+        val afterForcedFailure = allocator.acquire("replacement", "whatsapp", 30)!!
+        assertEquals(2, afterForcedFailure.slot)
     }
 
     @Test
@@ -95,10 +98,23 @@ class PocketGuestPolicyTest {
         val expected = "com.oea.launcher:pocket2"
         assertTrue(shouldForceKillPocketProcess(42, true, expected, expected + "\u0000"))
         assertTrue(shouldForceKillPocketProcess(42, true, expected, null))
+        assertFalse(shouldForceKillPocketProcess(42, true, expected, ""))
+        assertFalse(shouldForceKillPocketProcess(42, true, expected, "<defunct>"))
         assertFalse(shouldForceKillPocketProcess(42, true, expected, "com.oea.launcher"))
         assertFalse(shouldForceKillPocketProcess(42, true, expected, "com.oea.launcher:pocket3"))
         assertFalse(shouldForceKillPocketProcess(42, false, expected, expected))
         assertFalse(shouldForceKillPocketProcess(0, true, expected, expected))
+    }
+
+    @Test
+    fun resetWaitsForConfirmedReapingNotMerelyAKillRequest() {
+        val process = "com.oea.launcher:pocket0"
+        assertTrue(isPocketGuestReaped(0, false, process, null))
+        assertFalse(isPocketGuestReaped(44, true, process, ""))
+        assertFalse(isPocketGuestReaped(44, false, process, process + "\u0000"))
+        assertFalse(isPocketGuestReaped(44, false, process, null))
+        assertTrue(isPocketGuestReaped(44, false, process, ""))
+        assertTrue(isPocketGuestReaped(44, false, process, "com.oea.launcher:pocket1\u0000"))
     }
 
     @Test
@@ -143,6 +159,12 @@ class PocketGuestPolicyTest {
         assertEquals(Configuration.ORIENTATION_PORTRAIT, PocketGuestSizePolicy.orientation(500, 900))
         assertFalse(PocketGuestSizePolicy.configurationChanged(360, 600, 1, 360, 600, 1))
         assertTrue(PocketGuestSizePolicy.configurationChanged(360, 600, 1, 600, 360, 2))
+        val expected = PocketPaneConfiguration.of(1_080, 1_920, 480)
+        assertEquals(PocketPaneConfiguration(360, 640, 360, Configuration.ORIENTATION_PORTRAIT, 480), expected)
+        assertTrue(expected.matches(360, 640, 360, Configuration.ORIENTATION_PORTRAIT, 480))
+        assertFalse(expected.matches(361, 640, 360, Configuration.ORIENTATION_PORTRAIT, 480))
+        assertFalse(expected.matches(360, 640, 360, Configuration.ORIENTATION_LANDSCAPE, 480))
+        assertFalse(expected.matches(360, 640, 360, Configuration.ORIENTATION_PORTRAIT, 320))
     }
 
     @Test
@@ -179,6 +201,23 @@ class PocketGuestPolicyTest {
         pool.shutdownNow()
         assertEquals(1, winners.get())
         assertFalse(completion.complete())
+    }
+
+    @Test
+    fun ignoredBackExpiresOnceAndLateReplyCannotWinOrLeak() {
+        val requests = PocketBackRequests<String>()
+        requests.start(7L, "first")
+        requests.start(8L, "second")
+        val expired = requests.take(7L)!!
+        assertTrue(expired.completion.complete())
+        assertEquals("first", expired.value)
+        assertNull(requests.take(7L))
+        assertFalse(expired.completion.complete())
+        assertEquals(1, requests.size())
+        val drained = requests.drain()
+        assertEquals(listOf("second"), drained.map { it.value })
+        assertEquals(0, requests.size())
+        assertNull(requests.take(8L))
     }
 
     @Test

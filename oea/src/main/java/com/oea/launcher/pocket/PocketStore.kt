@@ -2,7 +2,14 @@ package com.oea.launcher.pocket
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import com.oea.launcher.hns.OeaAxmlPatcher
+import java.io.File
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -28,6 +35,13 @@ object PocketStore {
 
     private const val PREFS = "oea_pocket_store"
     private const val KEY_POCKETS = "pockets_v1"
+    private const val REAP_TIMEOUT_MS = 2_500L
+    private val main = Handler(Looper.getMainLooper())
+    private val mutationLock = Any()
+    private val mutating = HashSet<String>()
+    private val wipeExecutor = Executors.newSingleThreadScheduledExecutor { runnable ->
+        Thread(runnable, "pocket-storage-reaper").apply { isDaemon = true }
+    }
 
     private fun prefs(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -140,24 +154,151 @@ object PocketStore {
         save(context, list(context).map { if (it.id == id) it.copy(lastOpenedAt = now) else it })
     }
 
-    @Synchronized
-    fun resetData(context: Context, id: String) {
-        PocketGuestProcessRegistry.closeRecordForReset(id)
-        PocketSession.reset(id)
-        val app = context.applicationContext
-        PocketIdentities.clear(app.filesDir, id)
-        PocketIdentities.clearDeviceProtectedPreferences(app, id)
-        PocketIdentities.ensureDirs(app.filesDir, id)
+    fun isMutationPending(id: String): Boolean = synchronized(mutationLock) { id in mutating }
+
+    /**
+     * Closes local/remote UI first, confirms every remote PID has reaped off
+     * main, and only then erases files. Failure preserves the record and data.
+     */
+    fun resetData(
+        context: Context,
+        id: String,
+        onComplete: (success: Boolean, message: String) -> Unit = { _, _ -> }
+    ) = mutateData(context, id, delete = false, onComplete)
+
+    fun delete(
+        context: Context,
+        id: String,
+        onComplete: (success: Boolean, message: String) -> Unit = { _, _ -> }
+    ) = mutateData(context, id, delete = true, onComplete)
+
+    fun resetAll(
+        context: Context,
+        onComplete: (success: Boolean, message: String) -> Unit = { _, _ -> }
+    ) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            main.post { resetAll(context, onComplete) }
+            return
+        }
+        val ids = list(context).map { it.id }
+        if (ids.isEmpty()) {
+            onComplete(true, "There are no Pocket accounts to reset.")
+            return
+        }
+        val remaining = AtomicInteger(ids.size)
+        val failures = java.util.Collections.synchronizedList(ArrayList<String>())
+        ids.forEach { id ->
+            resetData(context, id) { success, message ->
+                if (!success) failures += message
+                if (remaining.decrementAndGet() == 0) {
+                    val error = synchronized(failures) { failures.firstOrNull() }
+                    onComplete(error == null, error ?: "Every Pocket account was reset.")
+                }
+            }
+        }
     }
 
-    @Synchronized
-    fun delete(context: Context, id: String) {
-        PocketGuestProcessRegistry.closeRecordForReset(id)
-        PocketSession.reset(id)
-        save(context, list(context).filterNot { it.id == id })
+    private fun mutateData(
+        context: Context,
+        id: String,
+        delete: Boolean,
+        onComplete: (Boolean, String) -> Unit
+    ) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            main.post { mutateData(context, id, delete, onComplete) }
+            return
+        }
         val app = context.applicationContext
-        PocketIdentities.clear(app.filesDir, id)
-        PocketIdentities.clearDeviceProtectedPreferences(app, id)
+        if (!synchronized(mutationLock) { mutating.add(id) }) {
+            onComplete(false, "This Pocket is already closing and clearing its data.")
+            return
+        }
+        val witnesses = try {
+            PocketGuestProcessRegistry.closeRecordForReset(id).also {
+                // API 26–29 owns its environment in Home. Dispose it while
+                // still on main; the disk phase below remains off-main.
+                PocketSession.reset(id)
+            }
+        } catch (error: Throwable) {
+            finishMutation(id, false, error.message ?: "The live Pocket could not be closed.", onComplete)
+            return
+        }
+        wipeExecutor.execute {
+            awaitReaped(witnesses, SystemClock.elapsedRealtime() + REAP_TIMEOUT_MS) { unreaped ->
+                if (unreaped != null) {
+                    finishMutation(
+                        id,
+                        false,
+                        "Android did not finish stopping ${unreaped.processName} (${unreaped.pid}). " +
+                            "Pocket data was NOT erased; try again after closing the app.",
+                        onComplete
+                    )
+                    return@awaitReaped
+                }
+                val result = runCatching {
+                    PocketIdentities.clear(app.filesDir, id)
+                    PocketIdentities.clearDeviceProtectedPreferences(app, id)
+                    if (delete) {
+                        synchronized(this@PocketStore) { save(app, list(app).filterNot { it.id == id }) }
+                    } else {
+                        PocketIdentities.ensureDirs(app.filesDir, id)
+                    }
+                }
+                finishMutation(
+                    id,
+                    result.isSuccess,
+                    result.exceptionOrNull()?.message?.let { "Pocket storage could not be cleared: $it" }
+                        ?: if (delete) "Pocket removed and its guest process stopped." else "Pocket data cleared.",
+                    onComplete
+                )
+            }
+        }
+    }
+
+    /** Runs only on [wipeExecutor]; schedules the next probe without blocking any thread. */
+    private fun awaitReaped(
+        witnesses: List<PocketGuestDeathWitness>,
+        deadline: Long,
+        onDone: (PocketGuestDeathWitness?) -> Unit
+    ) {
+        val alive = witnesses.firstOrNull { witness ->
+            !isPocketGuestReaped(
+                witness.pid,
+                witness.binder.isBinderAlive,
+                witness.processName,
+                readProcessCmdline(witness.pid)
+            )
+        }
+        when {
+            alive == null -> onDone(null)
+            SystemClock.elapsedRealtime() >= deadline -> onDone(alive)
+            else -> wipeExecutor.schedule(
+                { awaitReaped(witnesses, deadline, onDone) }, 25L, TimeUnit.MILLISECONDS
+            )
+        }
+    }
+
+    /** Empty means gone/zombie; null means the kernel denied the read. */
+    private fun readProcessCmdline(pid: Int): String? {
+        val source = File("/proc/$pid/cmdline")
+        if (!source.exists()) return ""
+        return runCatching {
+            source.inputStream().use { input ->
+                val bytes = ByteArray(256)
+                val count = input.read(bytes)
+                if (count <= 0) "" else String(bytes, 0, count, Charsets.UTF_8)
+            }
+        }.getOrNull()
+    }
+
+    private fun finishMutation(
+        id: String,
+        success: Boolean,
+        message: String,
+        onComplete: (Boolean, String) -> Unit
+    ) {
+        synchronized(mutationLock) { mutating -= id }
+        main.post { onComplete(success, message) }
     }
 
     private fun validSourcePackage(packageName: String): Boolean =

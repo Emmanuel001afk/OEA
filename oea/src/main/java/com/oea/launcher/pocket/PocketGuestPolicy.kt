@@ -78,6 +78,12 @@ internal class PocketGuestSlotAllocator(
     }
 
     @Synchronized
+    fun quarantine(slot: Int, nowMs: Long) {
+        require(slot in 0 until slotCount)
+        quarantinedUntil[slot] = maxOf(quarantinedUntil[slot] ?: Long.MIN_VALUE, nowMs + quarantineMs)
+    }
+
+    @Synchronized
     fun leasesForRecord(recordId: String): List<Lease> =
         leases.values.filter { it.recordId == recordId }
 
@@ -96,10 +102,26 @@ internal fun shouldForceKillPocketProcess(
     procCmdline: String?
 ): Boolean {
     if (pid <= 0 || !binderAlive) return false
-    val actual = procCmdline?.substringBefore('\u0000')?.trim().orEmpty()
-    // If the kernel permits reading /proc, identity is a hard requirement. If
-    // hidepid denies it, the live non-exported same-UID Binder is the witness.
-    return actual.isEmpty() || actual == expectedProcess
+    // hidepid/EACCES (null) falls back to the live same-UID Binder. A readable
+    // but empty/different cmdline (including a zombie/recycled PID) never does.
+    if (procCmdline == null) return true
+    val actual = procCmdline.substringBefore('\u0000').trim()
+    return actual == expectedProcess
+}
+
+/** True only when the original guest can no longer hold files open. */
+internal fun isPocketGuestReaped(
+    pid: Int,
+    binderAlive: Boolean,
+    expectedProcess: String,
+    procCmdline: String?
+): Boolean {
+    if (pid <= 0) return true
+    if (binderAlive || procCmdline == null) return false
+    // A missing /proc entry is passed as empty by the worker. A zombie also
+    // has an empty cmdline and has already closed its file descriptors. Any
+    // different name means the numeric PID was recycled after the guest died.
+    return procCmdline.substringBefore('\u0000').trim() != expectedProcess
 }
 
 internal fun shouldRetirePocketSlot(forceEvenIfShared: Boolean, slotStillLeased: Boolean): Boolean =
@@ -154,20 +176,59 @@ internal object PocketGuestSizePolicy {
     ): Boolean = oldWidthDp != newWidthDp || oldHeightDp != newHeightDp || oldOrientation != newOrientation
 }
 
+internal data class PocketPaneConfiguration(
+    val widthDp: Int,
+    val heightDp: Int,
+    val smallestWidthDp: Int,
+    val orientation: Int,
+    val densityDpi: Int
+) {
+    fun matches(
+        widthDp: Int,
+        heightDp: Int,
+        smallestWidthDp: Int,
+        orientation: Int,
+        densityDpi: Int
+    ): Boolean = this.widthDp == widthDp && this.heightDp == heightDp &&
+        this.smallestWidthDp == smallestWidthDp && this.orientation == orientation &&
+        this.densityDpi == densityDpi
+
+    companion object {
+        fun of(width: Int, height: Int, densityDpi: Int): PocketPaneConfiguration {
+            val widthDp = PocketGuestSizePolicy.dp(width, densityDpi)
+            val heightDp = PocketGuestSizePolicy.dp(height, densityDpi)
+            return PocketPaneConfiguration(
+                widthDp, heightDp, minOf(widthDp, heightDp),
+                PocketGuestSizePolicy.orientation(width, height), densityDpi
+            )
+        }
+    }
+}
+
 internal fun pocketGuestConfiguration(
     host: Configuration,
     width: Int,
     height: Int,
     densityDpi: Int
-): Configuration = Configuration(host).apply {
-    val widthDp = PocketGuestSizePolicy.dp(width, densityDpi)
-    val heightDp = PocketGuestSizePolicy.dp(height, densityDpi)
-    screenWidthDp = widthDp
-    screenHeightDp = heightDp
-    smallestScreenWidthDp = minOf(widthDp, heightDp)
-    orientation = PocketGuestSizePolicy.orientation(width, height)
-    this.densityDpi = densityDpi
+): Configuration {
+    val pane = PocketPaneConfiguration.of(width, height, densityDpi)
+    return Configuration(host).apply {
+        screenWidthDp = pane.widthDp
+        screenHeightDp = pane.heightDp
+        smallestScreenWidthDp = pane.smallestWidthDp
+        orientation = pane.orientation
+        this.densityDpi = pane.densityDpi
+    }
 }
+
+internal fun pocketConfigurationApplied(expected: Configuration, actual: Configuration): Boolean =
+    PocketPaneConfiguration(
+        expected.screenWidthDp, expected.screenHeightDp, expected.smallestScreenWidthDp,
+        expected.orientation, expected.densityDpi
+    ).matches(
+        actual.screenWidthDp, actual.screenHeightDp, actual.smallestScreenWidthDp,
+        actual.orientation, actual.densityDpi
+    )
 
 internal enum class PocketHeartbeatDecision { SEND_PING, WAIT, EXPIRED }
 
@@ -194,4 +255,21 @@ internal class PocketGuestHeartbeat(private val timeoutMs: Long = 20_000L) {
 internal class PocketBackCompletion {
     private var finished = false
     @Synchronized fun complete(): Boolean = if (finished) false else { finished = true; true }
+}
+
+/** Request table whose expiry removes the ID, making every late reply a no-op. */
+internal class PocketBackRequests<T> {
+    data class Entry<T>(val value: T, val completion: PocketBackCompletion = PocketBackCompletion())
+    private val entries = LinkedHashMap<Long, Entry<T>>()
+
+    @Synchronized
+    fun start(id: Long, value: T): Entry<T> {
+        require(!entries.containsKey(id)) { "Duplicate Pocket Back request $id" }
+        return Entry(value).also { entries[id] = it }
+    }
+
+    /** Used by both a guest reply and the local deadline. */
+    @Synchronized fun take(id: Long): Entry<T>? = entries.remove(id)
+    @Synchronized fun drain(): List<Entry<T>> = entries.values.toList().also { entries.clear() }
+    @Synchronized fun size(): Int = entries.size
 }

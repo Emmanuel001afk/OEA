@@ -455,13 +455,15 @@ object OeaHnsApp {
             kit.row(group, R.drawable.oic_refresh, "Reset Pocket data & sign out", "Clears this Pocket account only; original and real clones stay untouched") {
                 dialog.dismiss()
                 kit.confirm("Reset ${record.displayLabel}?", "Erase this Pocket's isolated account, preferences and files?", "Reset Pocket", destructive = true) {
-                    PocketStore.resetData(host, record.id); onToast("Pocket data cleared."); onReload()
+                    onToast("Closing ${record.displayLabel} and clearing its Pocket data…")
+                    PocketStore.resetData(host, record.id) { _, message -> onToast(message); onReload() }
                 }
             }
             kit.row(group, R.drawable.oic_delete, "Remove from Pocket", "Deletes this Pocket account; never uninstalls an app") {
                 dialog.dismiss()
                 kit.confirm("Remove ${record.displayLabel}?", "Remove this Pocket entry and its isolated data?", "Remove", destructive = true) {
-                    PocketStore.delete(host, record.id); onReload()
+                    onToast("Closing and removing ${record.displayLabel}…")
+                    PocketStore.delete(host, record.id) { _, message -> onToast(message); onReload() }
                 }
             }
         }
@@ -567,7 +569,8 @@ object OeaHnsApp {
                 kit.row(group, R.drawable.oic_refresh, "Reset every Pocket account", "Signs out and clears all Pocket data; originals and real clones stay untouched") {
                     dialog.dismiss()
                     kit.confirm("Reset all Pocket apps?", "This cannot be undone. Every Pocket account will be signed out.", "Reset all", destructive = true) {
-                        PocketStore.list(host).forEach { PocketStore.resetData(host, it.id) }; onReload()
+                        onToast("Closing Pocket apps and clearing every account…")
+                        PocketStore.resetAll(host) { _, message -> onToast(message); onReload() }
                     }
                 }
             }

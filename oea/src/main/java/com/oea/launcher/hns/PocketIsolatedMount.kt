@@ -27,7 +27,8 @@ import com.oea.launcher.pocket.POCKET_HOST_PAUSED
 import com.oea.launcher.pocket.POCKET_HOST_RESUMED
 import com.oea.launcher.pocket.POCKET_HOST_STARTED
 import com.oea.launcher.pocket.POCKET_HOST_STOPPED
-import com.oea.launcher.pocket.PocketBackCompletion
+import com.oea.launcher.pocket.PocketBackRequests
+import com.oea.launcher.pocket.PocketGuestDeathWitness
 import com.oea.launcher.pocket.PocketCrashBarrier
 import com.oea.launcher.pocket.PocketGuestFailure
 import com.oea.launcher.pocket.PocketGuestFailureCodec
@@ -85,8 +86,8 @@ internal class PocketIsolatedMount(
     private var lastDiagnostics = "host surface waiting for attachment"
 
     private inner class BackRequest(
-        val completion: PocketBackCompletion,
-        val callback: (Boolean) -> Unit
+        val callback: (Boolean) -> Unit,
+        var timeout: Runnable? = null
     )
 
     private inner class Attempt(
@@ -107,7 +108,7 @@ internal class PocketIsolatedMount(
         var startupTimeout: Runnable? = null
         var frameTimeout: Runnable? = null
         val heartbeat = PocketGuestHeartbeat()
-        val backs = HashMap<Long, BackRequest>()
+        val backs = PocketBackRequests<BackRequest>()
 
         val death = IBinder.DeathRecipient {
             main.post { processEnded(this@Attempt, "Binder connection to the guest process ended") }
@@ -227,8 +228,9 @@ internal class PocketIsolatedMount(
         override fun onBackResult(requestId: Long, handled: Boolean) {
             main.post {
                 if (!active(owner)) return@post
-                val request = owner.backs.remove(requestId) ?: return@post
-                if (request.completion.complete()) request.callback(handled)
+                val entry = owner.backs.take(requestId) ?: return@post
+                entry.value.timeout?.let(main::removeCallbacks)
+                if (entry.completion.complete()) entry.value.callback(handled)
             }
         }
 
@@ -477,11 +479,29 @@ internal class PocketIsolatedMount(
             return
         }
         val id = nextBackId++
-        current.backs[id] = BackRequest(PocketBackCompletion(), callback)
+        val request = BackRequest(callback)
+        current.backs.start(id, request)
+        request.timeout = Runnable {
+            // Expiry removes the ID before failing the attempt, so a wedged
+            // guest's eventual reply cannot complete a second winner or leak.
+            val expired = if (active(current)) current.backs.take(id) else null
+            if (expired != null) {
+                if (expired.completion.complete()) runCatching { expired.value.callback(false) }
+                fail(
+                    current,
+                    localFailure(
+                        Stage.WATCHDOG,
+                        "${record.displayLabel} did not answer Back within 1 second. The guest was stopped; Home remained responsive.",
+                        null
+                    )
+                )
+            }
+        }
+        main.postDelayed(request.timeout!!, BACK_REPLY_TIMEOUT_MS)
         try {
             remote.requestBack(current.sessionId, id)
         } catch (error: Throwable) {
-            current.backs.remove(id)
+            current.backs.take(id)?.value?.timeout?.let(main::removeCallbacks)
             fail(current, localFailure(Stage.NAVIGATE, "Could not deliver Back to the guest", error))
         }
     }
@@ -536,19 +556,29 @@ internal class PocketIsolatedMount(
         container.removeAllViews()
     }
 
-    private fun closeForReset(owner: Attempt) {
-        val action = {
-            if (!owner.released) {
-                release(owner, sendClose = true, killImmediately = true, forceEvenIfShared = true)
-                if (attempt === owner) attempt = null
-                if (!closed) {
-                    closed = true
-                    container.removeAllViews()
-                    onRequestClose()
-                }
+    private fun closeForReset(owner: Attempt): PocketGuestDeathWitness? {
+        check(Looper.myLooper() == Looper.getMainLooper()) {
+            "Pocket data reset must close its UI hosts on Home's main thread"
+        }
+        val pid = owner.remotePid
+        val binder = owner.serviceBinder
+        val witness = if (pid > 0 && binder != null) {
+            PocketGuestDeathWitness(
+                pid,
+                PocketGuestSlots.processName(appCtx.packageName, owner.lease.slot),
+                binder
+            )
+        } else null
+        if (!owner.released) {
+            release(owner, sendClose = true, killImmediately = true, forceEvenIfShared = true)
+            if (attempt === owner) attempt = null
+            if (!closed) {
+                closed = true
+                container.removeAllViews()
+                onRequestClose()
             }
         }
-        if (Looper.myLooper() == Looper.getMainLooper()) action() else main.post(action)
+        return witness
     }
 
     private fun sendHostState(owner: Attempt, explicit: Int? = null) {
@@ -653,10 +683,9 @@ internal class PocketIsolatedMount(
     }
 
     private fun completeBacks(owner: Attempt) {
-        val pending = owner.backs.values.toList()
-        owner.backs.clear()
-        pending.forEach { request ->
-            if (request.completion.complete()) runCatching { request.callback(false) }
+        owner.backs.drain().forEach { entry ->
+            entry.value.timeout?.let(main::removeCallbacks)
+            if (entry.completion.complete()) runCatching { entry.value.callback(false) }
         }
     }
 
@@ -689,6 +718,9 @@ internal class PocketIsolatedMount(
             runCatching { appCtx.unbindService(owner.connection) }
         }
         val stillLeased = PocketGuestProcessRegistry.isSlotLeased(owner.lease.slot)
+        if (forceEvenIfShared && stillLeased) {
+            PocketGuestProcessRegistry.quarantineSlot(owner.lease.slot, SystemClock.elapsedRealtime())
+        }
         if (!shouldRetirePocketSlot(forceEvenIfShared, stillLeased) || remote == null) return
         if (killImmediately) {
             forceKill(owner.lease.slot, owner.remotePid, binder)
@@ -722,6 +754,7 @@ internal class PocketIsolatedMount(
         const val START_TIMEOUT_MS = 40_000L
         const val FRAME_TIMEOUT_MS = 8_000L
         const val HEARTBEAT_INTERVAL_MS = 4_000L
+        const val BACK_REPLY_TIMEOUT_MS = 1_000L
         const val GRACEFUL_CLOSE_MS = 650L
     }
 }

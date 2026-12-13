@@ -133,7 +133,10 @@ class OeaHnsHostActivity : Activity() {
                         kit.row(group, R.drawable.oic_refresh, "Reset Pocket data & sign out", "Closes this session and clears only this Pocket account") {
                             dialog.dismiss()
                             kit.confirm("Reset ${target.displayLabel}?", "This Pocket's account and isolated files will be erased. The original app and real clones are untouched.", "Reset Pocket", destructive = true) {
-                                PocketStore.resetData(this@OeaHnsHostActivity, pocketId)
+                                val app = applicationContext
+                                PocketStore.resetData(this@OeaHnsHostActivity, pocketId) { _, message ->
+                                    android.widget.Toast.makeText(app, message, android.widget.Toast.LENGTH_LONG).show()
+                                }
                                 finish()
                             }
                         }

@@ -77,8 +77,9 @@ hierarchy is inspected off-main.
 Every `IPocketGuestService` method is `oneway`. Home can never block inside a
 guest Looper on Back, resize, lifecycle, heartbeat or Close.
 
-- Back carries a request ID and has a Home-side single-winner 1-second
-  deadline. Late replies cannot complete a timed-out request.
+- Back carries a request ID and has both a host-action deadline and a mount-
+  owned 1-second expiry. Expiry removes the ID, completes its callback once and
+  stops the unresponsive guest with recovery UI; late replies are ignored.
 - A resumed guest receives a heartbeat every 4 seconds. One outstanding probe
   that goes unanswered for 20 seconds produces Home-owned recovery UI. Paused
   or minimised guests are not heartbeat-killed.
@@ -109,8 +110,10 @@ guest Looper on Back, resize, lifecycle, heartbeat or Close.
   selecting a fresh slot/process rather than reusing an old ClassLoader,
   `Application` or native library. Normal Close gets a 650 ms lifecycle grace
   before retirement. If Home itself dies, dropped bindings retire orphans.
-- Pocket reset/delete closes and kills live guests before clearing that
-  record's CE/DE files and preferences.
+- Pocket reset/delete closes and kills live guests, then checks Binder death
+  plus `/proc/<pid>/cmdline` off-main for up to 2.5 seconds before clearing that
+  record's CE/DE files and preferences. Reopening is blocked meanwhile. If
+  reaping cannot be confirmed, the operation fails closed and data is kept.
 
 API 26–29 do not have `SurfaceControlViewHost`; they retain `PocketSession`'s
 local compatibility renderer with the contained navigation fixes. The UI and
