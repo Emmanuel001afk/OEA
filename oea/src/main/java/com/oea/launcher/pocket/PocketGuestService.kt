@@ -1,0 +1,472 @@
+package com.oea.launcher.pocket
+
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.res.Configuration
+import android.hardware.display.DisplayManager
+import android.os.Binder
+import android.os.Bundle
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.Process
+import android.util.Log
+import android.view.Display
+import android.view.SurfaceControlViewHost
+import android.view.WindowManager
+import androidx.annotation.RequiresApi
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.system.exitProcess
+
+/**
+ * One manifest slot = one Pocket record = one disposable Android UI process.
+ *
+ * Guest Application, provider, Activity and View callbacks run on THIS
+ * process's main Looper. Only a SurfacePackage and small commands cross Binder;
+ * Home never touches a guest View and never waits for this Looper. Native
+ * crashes, uncaught main faults and stuck Looper queues therefore end this PID,
+ * not the launcher session.
+ */
+@RequiresApi(30)
+abstract class PocketGuestService : Service() {
+    private val tag = "PocketGuest"
+    private val main = Handler(Looper.getMainLooper())
+    private val sessions = ConcurrentHashMap<String, GuestSession>()
+    private val ownerLock = Any()
+    private val exitExecutor = Executors.newSingleThreadScheduledExecutor { runnable ->
+        Thread(runnable, "pocket-process-retirement").apply { isDaemon = true }
+    }
+
+    @Volatile private var ownerRecordId: String? = null
+    @Volatile private var hasClient = false
+    @Volatile private var exitScheduled: ScheduledFuture<*>? = null
+    @Volatile private var webViewPrepared = false
+
+    private inner class GuestSession(
+        val id: String,
+        val record: PocketStore.PocketRecord,
+        val callback: IPocketGuestCallback,
+        val displayId: Int,
+        initialWidth: Int,
+        initialHeight: Int,
+        initialHostConfig: Configuration
+    ) {
+        @Volatile var width = initialWidth
+        @Volatile var height = initialHeight
+        @Volatile var densityDpi = initialHostConfig.densityDpi.takeIf { it > 0 }
+            ?: resources.displayMetrics.densityDpi
+        @Volatile var hostConfig = Configuration(initialHostConfig)
+        @Volatile var configurationDirty = true
+
+        // Main-thread owned Android UI objects.
+        var surfaceHost: SurfaceControlViewHost? = null
+        var controlPackage: SurfaceControlViewHost.SurfacePackage? = null
+        var windowContextOwner: Context? = null
+        var openHandle: PocketSession.OpenHandle? = null
+        var mounted: PocketMounted? = null
+        var viewAttached = false
+        var closed = false
+        var lastWidthDp = -1
+        var lastHeightDp = -1
+        var lastOrientation = Configuration.ORIENTATION_UNDEFINED
+
+        val nextNavigation = AtomicInteger(1)
+        val external = ConcurrentHashMap<Int, (Int, Intent?, Throwable?) -> Unit>()
+    }
+
+    private val endpoint = object : IPocketGuestService.Stub() {
+        override fun open(
+            sessionId: String?,
+            recordId: String?,
+            sourcePackage: String?,
+            sourceClass: String?,
+            label: String?,
+            customLabel: String?,
+            createdAt: Long,
+            lastOpenedAt: Long,
+            hostToken: IBinder?,
+            displayId: Int,
+            width: Int,
+            height: Int,
+            configuration: Configuration?,
+            callback: IPocketGuestCallback?
+        ) {
+            if (Binder.getCallingUid() != Process.myUid()) throw SecurityException("Pocket guest is same-UID only")
+            if (sessionId.isNullOrBlank() || sessionId.length > 96 || recordId.isNullOrBlank() ||
+                sourcePackage.isNullOrBlank() || callback == null || hostToken == null ||
+                !PocketGuestSizePolicy.valid(width, height)
+            ) {
+                callback?.onFailed(encodeFailure(recordId.orEmpty(), Stage.BRIDGE, IllegalArgumentException("Invalid Pocket surface open request")))
+                return
+            }
+            sessions[sessionId]?.let {
+                callback.onAccepted(Process.myPid())
+                return
+            }
+            synchronized(ownerLock) {
+                val owner = ownerRecordId
+                if (owner != null && owner != recordId) {
+                    callback.onFailed(
+                        encodeFailure(
+                            recordId, Stage.BRIDGE,
+                            IllegalStateException("Guest process is leased to another Pocket record")
+                        )
+                    )
+                    return
+                }
+                ownerRecordId = recordId
+            }
+            cancelRetirement()
+            hasClient = true
+            prepareWebViewStorage(recordId)
+            val record = PocketStore.PocketRecord(
+                id = recordId,
+                sourcePackage = sourcePackage,
+                sourceClass = sourceClass.orEmpty().take(400),
+                label = label.orEmpty().ifBlank { sourcePackage }.take(240),
+                customLabel = customLabel.orEmpty().take(240),
+                createdAt = createdAt,
+                lastOpenedAt = lastOpenedAt
+            )
+            val session = GuestSession(
+                id = sessionId,
+                record = record,
+                callback = callback,
+                displayId = displayId,
+                initialWidth = width,
+                initialHeight = height,
+                initialHostConfig = Configuration(configuration ?: resources.configuration)
+            )
+            sessions[sessionId] = session
+            try {
+                // Sent from the Binder thread before any guest code can block main;
+                // Home can therefore always kill a startup hang by exact PID.
+                callback.onAccepted(Process.myPid())
+            } catch (error: Throwable) {
+                sessions.remove(sessionId)
+                throw error
+            }
+            main.post { startSession(session, hostToken) }
+        }
+
+        override fun relayout(sessionId: String?, width: Int, height: Int, configuration: Configuration?) {
+            val session = sessionId?.let(sessions::get) ?: return
+            if (!PocketGuestSizePolicy.valid(width, height)) return
+            session.width = width
+            session.height = height
+            if (configuration != null) {
+                val next = Configuration(configuration)
+                if (session.hostConfig.diff(next) != 0) session.configurationDirty = true
+                session.hostConfig = next
+                if (configuration.densityDpi > 0) session.densityDpi = configuration.densityDpi
+            }
+            main.post { relayoutSession(session) }
+        }
+
+        override fun setHostState(sessionId: String?, hostState: Int) {
+            val session = sessionId?.let(sessions::get) ?: return
+            main.post {
+                if (session.closed) return@post
+                when (hostState) {
+                    POCKET_HOST_STARTED -> session.mounted?.onHostStart()
+                    POCKET_HOST_RESUMED -> session.mounted?.onHostResume()
+                    POCKET_HOST_PAUSED -> session.mounted?.onHostPause()
+                    POCKET_HOST_STOPPED -> session.mounted?.onHostStop()
+                }
+            }
+        }
+
+        override fun requestBack(sessionId: String?, requestId: Long) {
+            val session = sessionId?.let(sessions::get) ?: return
+            main.post {
+                if (session.closed) return@post
+                val handled = session.mounted?.goBack() == true
+                runCatching { session.callback.onBackResult(requestId, handled) }
+            }
+        }
+
+        override fun heartbeat(sessionId: String?, nonce: Long) {
+            val session = sessionId?.let(sessions::get) ?: return
+            // This Runnable itself is the liveness probe of the guest Looper.
+            main.post {
+                if (!session.closed) runCatching { session.callback.onHeartbeat(nonce) }
+            }
+        }
+
+        override fun deliverExternalResult(sessionId: String?, navigationId: Int, resultCode: Int, data: Intent?) {
+            sessions[sessionId]?.external?.remove(navigationId)?.invoke(resultCode, data, null)
+        }
+
+        override fun deliverExternalFailure(sessionId: String?, navigationId: Int, message: String?) {
+            sessions[sessionId]?.external?.remove(navigationId)?.invoke(
+                0, null, SecurityException(message.orEmpty().ifBlank { "Android refused the external intent" })
+            )
+        }
+
+        override fun close(sessionId: String?) {
+            val session = sessionId?.let(sessions::get) ?: return
+            main.post { closeSession(session) }
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        PocketGuestFatalReporter.install { thread, error ->
+            val snapshot = sessions.values.toList()
+            snapshot.forEach { session ->
+                val report = CrashReport.of(session.record.id, Stage.THREAD, error, thread.name)
+                runCatching {
+                    session.callback.onFailed(
+                        PocketGuestFailureCodec.encode(
+                            PocketGuestFailure(report, PocketGuestFailureCodec.currentProcessName(), Process.myPid())
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    override fun onBind(intent: Intent?): IBinder {
+        hasClient = true
+        cancelRetirement()
+        return endpoint
+    }
+
+    override fun onRebind(intent: Intent?) {
+        hasClient = true
+        cancelRetirement()
+        super.onRebind(intent)
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        hasClient = false
+        main.post { sessions.values.toList().forEach(::closeSession) }
+        scheduleRetirement()
+        return true
+    }
+
+    override fun onDestroy() {
+        sessions.values.toList().forEach(::closeSession)
+        exitScheduled?.cancel(false)
+        exitExecutor.shutdownNow()
+        super.onDestroy()
+    }
+
+    private fun startSession(session: GuestSession, hostToken: IBinder) {
+        if (session.closed) return
+        try {
+            val displayManager = getSystemService(DisplayManager::class.java)
+            val display = displayManager?.getDisplay(session.displayId)
+                ?: displayManager?.getDisplay(Display.DEFAULT_DISPLAY)
+                ?: throw IllegalStateException("Display ${session.displayId} is unavailable")
+            val sized = sizedConfiguration(session)
+            val displayContext = createDisplayContext(display)
+            var windowOwner: Context? = null
+            val viewContext = try {
+                val owner = displayContext.createWindowContext(
+                    display, WindowManager.LayoutParams.TYPE_APPLICATION, null
+                )
+                windowOwner = owner
+                // Keep the WindowContext strongly reachable: its token owns the
+                // configuration callback used by SurfaceControlViewHost.
+                owner.createConfigurationContext(sized)
+            } catch (error: Throwable) {
+                Log.w(tag, "OEM refused WindowContext; forwarding surface configuration explicitly", error)
+                displayContext.createConfigurationContext(sized)
+            }
+            session.windowContextOwner = windowOwner
+            val surface = SurfaceControlViewHost(viewContext, display, hostToken)
+            session.surfaceHost = surface
+            session.controlPackage = surface.surfacePackage
+                ?: throw IllegalStateException("Android returned no SurfacePackage for the Pocket surface")
+            session.openHandle = PocketSession.openAsync(
+                baseContext = viewContext,
+                appCtx = applicationContext,
+                record = session.record,
+                hostActivity = null,
+                hostActivityProvider = null,
+                onAppClosed = { runCatching { session.callback.onRequestClose() } },
+                onAppBackground = { runCatching { session.callback.onRequestBackground() } },
+                initialConfiguration = sized,
+                externalTransport = PocketExternalTransport { intent, options, requestCode, completion ->
+                    val navigationId = session.nextNavigation.getAndIncrement()
+                    session.external[navigationId] = completion
+                    try {
+                        session.callback.onExternalIntent(navigationId, intent, options, requestCode >= 0)
+                    } catch (error: Throwable) {
+                        session.external.remove(navigationId)
+                        completion(0, null, error)
+                    }
+                },
+                onViewCreated = { view ->
+                    if (session.closed) return@openAsync
+                    surface.setView(view, session.width, session.height)
+                    session.viewAttached = true
+                    val outbound = SurfaceControlViewHost.SurfacePackage(session.controlPackage!!)
+                    try {
+                        // Synchronous guest -> Home delivery transfers a parcelled
+                        // reference. SurfaceView owns Home's copy afterwards.
+                        session.callback.onReady(outbound)
+                    } finally {
+                        outbound.release()
+                    }
+                },
+                onFirstFrame = { detail ->
+                    if (!session.closed) runCatching { session.callback.onFirstFrame(detail) }
+                }
+            ) { outcome ->
+                if (session.closed) {
+                    (outcome as? PocketSession.Outcome.Ready)?.mounted?.destroy()
+                    return@openAsync
+                }
+                when (outcome) {
+                    is PocketSession.Outcome.Ready -> {
+                        session.mounted = outcome.mounted
+                        relayoutSession(session)
+                    }
+                    is PocketSession.Outcome.Failed -> reportFailure(session, outcome.report)
+                }
+            }
+        } catch (error: Throwable) {
+            reportFailure(session, Stage.MOUNT, error)
+        }
+    }
+
+    private fun relayoutSession(session: GuestSession) {
+        if (session.closed) return
+        val sized = sizedConfiguration(session)
+        val qualifiersChanged = PocketGuestSizePolicy.configurationChanged(
+            session.lastWidthDp, session.lastHeightDp, session.lastOrientation,
+            sized.screenWidthDp, sized.screenHeightDp, sized.orientation
+        )
+        val hostChanged = session.configurationDirty
+        val surface = session.surfaceHost ?: return
+        if (session.viewAttached) surface.relayout(session.width, session.height)
+        // During startup the latest values remain pending until Ready installs
+        // `mounted`; no resize/configuration event is lost behind loading UI.
+        val active = session.mounted ?: return
+        session.configurationDirty = false
+        session.lastWidthDp = sized.screenWidthDp
+        session.lastHeightDp = sized.screenHeightDp
+        session.lastOrientation = sized.orientation
+        if (qualifiersChanged || hostChanged) {
+            try {
+                session.controlPackage?.notifyConfigurationChanged(Configuration(sized))
+            } catch (error: Throwable) {
+                reportFailure(session, Stage.MOUNT, error)
+                return
+            }
+            active.onConfigurationChanged(Configuration(sized))
+        }
+    }
+
+    private fun sizedConfiguration(session: GuestSession): Configuration =
+        pocketGuestConfiguration(session.hostConfig, session.width, session.height, session.densityDpi)
+
+    private fun closeSession(session: GuestSession) {
+        if (session.closed) return
+        session.closed = true
+        sessions.remove(session.id, session)
+        session.external.values.forEach { completion ->
+            runCatching { completion(0, null, null) }
+        }
+        session.external.clear()
+        runCatching { session.openHandle?.cancel() }
+        session.openHandle = null
+        runCatching { session.mounted?.destroy() }
+        session.mounted = null
+        runCatching { session.controlPackage?.release() }
+        session.controlPackage = null
+        runCatching { session.surfaceHost?.release() }
+        session.surfaceHost = null
+        session.windowContextOwner?.let { owner ->
+            runCatching {
+                val release = PocketFrameworkAccess.declaredMethods(owner.javaClass)
+                    .first { it.name == "release" && it.parameterTypes.isEmpty() }
+                release.isAccessible = true
+                release.invoke(owner)
+            }
+        }
+        session.windowContextOwner = null
+        if (!hasClient) scheduleRetirement()
+    }
+
+    private fun reportFailure(session: GuestSession, stage: Stage, error: Throwable) =
+        reportFailure(session, CrashReport.of(session.record.id, stage, unwrap(error)))
+
+    private fun reportFailure(session: GuestSession, report: CrashReport) {
+        if (session.closed) return
+        PocketCrashBarrier.publish(report, PocketRemoteException(
+            PocketGuestFailure(report, PocketGuestFailureCodec.currentProcessName(), Process.myPid())
+        ))
+        runCatching {
+            session.callback.onFailed(
+                PocketGuestFailureCodec.encode(
+                    PocketGuestFailure(report, PocketGuestFailureCodec.currentProcessName(), Process.myPid())
+                )
+            )
+        }
+        closeSession(session)
+    }
+
+    private fun encodeFailure(recordId: String, stage: Stage, error: Throwable): Bundle =
+        PocketGuestFailureCodec.encode(
+            PocketGuestFailure(
+                CrashReport.of(recordId, stage, error),
+                PocketGuestFailureCodec.currentProcessName(), Process.myPid()
+            )
+        )
+
+    @Synchronized
+    private fun prepareWebViewStorage(recordId: String) {
+        if (webViewPrepared) return
+        webViewPrepared = true
+        runCatching {
+            val type = Class.forName("android.webkit.WebView")
+            type.getMethod("setDataDirectorySuffix", String::class.java)
+                .invoke(null, pocketWebViewSuffix(recordId))
+        }.onFailure { Log.w(tag, "WebView Pocket data suffix was not available", it) }
+    }
+
+    @Synchronized
+    private fun cancelRetirement() {
+        exitScheduled?.cancel(false)
+        exitScheduled = null
+    }
+
+    @Synchronized
+    private fun scheduleRetirement() {
+        if (hasClient || exitScheduled?.isDone == false) return
+        exitScheduled = exitExecutor.schedule({
+            if (!hasClient) {
+                Process.killProcess(Process.myPid())
+                exitProcess(0)
+            }
+        }, 1_200L, TimeUnit.MILLISECONDS)
+    }
+}
+
+/** Uncaught faults flush a detailed report on Binder, then retain worker semantics and die alone. */
+internal object PocketGuestFatalReporter {
+    @Volatile private var installed = false
+
+    @Synchronized
+    fun install(report: (Thread, Throwable) -> Unit) {
+        if (installed) return
+        installed = true
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            runCatching { report(thread, error) }
+            if (previous != null) previous.uncaughtException(thread, error)
+            else {
+                Process.killProcess(Process.myPid())
+                exitProcess(10)
+            }
+        }
+    }
+}

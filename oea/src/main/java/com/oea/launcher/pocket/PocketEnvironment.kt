@@ -9,6 +9,7 @@ import android.content.SharedPreferences
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.pm.ProviderInfo
+import android.content.res.Configuration
 import android.content.res.Resources
 import android.os.Bundle
 import android.os.Looper
@@ -57,9 +58,15 @@ internal class PocketEnvironment private constructor(
     var application: Application? = null
         private set
 
-    /** Latest live window's router, used by Application-context startActivity calls. */
+    /** Latest live window's routers, including Application.onCreate navigation. */
     @Volatile
     internal var intentRouter: ((Intent, Bundle?) -> Boolean)? = null
+
+    @Volatile
+    internal var externalIntentHandler: ((Intent, Bundle?) -> Unit)? = null
+
+    @Volatile
+    internal var navigationFaultHandler: ((Stage, Throwable) -> Unit)? = null
 
     private val preferenceStores = ConcurrentHashMap.newKeySet<Pair<String, Boolean>>()
     private val liveProviders = ArrayList<ContentProvider>()
@@ -234,6 +241,12 @@ internal class PocketEnvironment private constructor(
         check(Looper.myLooper() == Looper.getMainLooper())
         shutdownProviders()
         application = null
+    }
+
+    /** Applies the embedded window's size qualifiers before guest Application/Activity startup. */
+    @Suppress("DEPRECATION")
+    fun updateConfiguration(configuration: android.content.res.Configuration) {
+        pocketResources.updateConfiguration(Configuration(configuration), pocketResources.displayMetrics)
     }
 
     /** Same source AssetManager/package table with Android's requested configuration. */

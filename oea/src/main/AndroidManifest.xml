@@ -769,6 +769,15 @@
             android:name="com.oea.launcher.hns.OeaCloneBuildService"
             android:exported="false"
             android:process=":clone" />
+        <!-- API 30+ Pocket UI guests. These deliberately share OEA's UID (they
+             read its private Pocket storage), so isolatedProcess must stay false.
+             A slot hosts only one Pocket record and is killed on retry/reset. -->
+        <service android:name="com.oea.launcher.pocket.PocketGuestService0" android:exported="false" android:process=":pocket0" android:isolatedProcess="false" />
+        <service android:name="com.oea.launcher.pocket.PocketGuestService1" android:exported="false" android:process=":pocket1" android:isolatedProcess="false" />
+        <service android:name="com.oea.launcher.pocket.PocketGuestService2" android:exported="false" android:process=":pocket2" android:isolatedProcess="false" />
+        <service android:name="com.oea.launcher.pocket.PocketGuestService3" android:exported="false" android:process=":pocket3" android:isolatedProcess="false" />
+        <service android:name="com.oea.launcher.pocket.PocketGuestService4" android:exported="false" android:process=":pocket4" android:isolatedProcess="false" />
+        <service android:name="com.oea.launcher.pocket.PocketGuestService5" android:exported="false" android:process=":pocket5" android:isolatedProcess="false" />
         <activity
             android:name="com.oea.launcher.hns.OeaHnsSplitActivity"
             android:exported="false"

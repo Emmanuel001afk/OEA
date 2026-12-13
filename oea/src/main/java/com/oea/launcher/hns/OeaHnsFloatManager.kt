@@ -78,7 +78,7 @@ object OeaHnsFloatManager {
 
     /**
      * True while the "OEA Floating Window" accessibility service is bound.
-     * It is one of the two overlay hosts for in-process Float (the other is
+     * It is one of the two overlay hosts for embedded Float (the other is
      * Android's "Display over other apps" grant). Full-screen and Split hosts
      * are ordinary OEA Activities and do not require either overlay gate.
      *
@@ -89,7 +89,7 @@ object OeaHnsFloatManager {
     fun floatServiceBound(): Boolean = OeaFloatingWindowService.instance() != null
 
     /**
-     * Whether an in-process floating window can attach at all: the overlay
+     * Whether an embedded floating window can attach at all: the overlay
      * control, or the assistant's accessibility overlay while it is bound.
      *
      * This is a capability check, NOT a statement about the "Display over other
@@ -316,7 +316,7 @@ object OeaHnsFloatManager {
         // Back inside hosted app
         titleBar.addView(
             smallHeaderBtn(R.drawable.oic_arrow_back, "Back") {
-                controller.goBack()
+                OeaHnsRuntime.navigateBack(controller, onUnhandled = {}, onTimeout = {})
             },
             LinearLayout.LayoutParams(dp(30), dp(30)).apply { marginEnd = dp(4) }
         )
@@ -349,11 +349,8 @@ object OeaHnsFloatManager {
             LinearLayout.LayoutParams(dp(30), dp(30))
         )
 
-        stack.addView(titleBar, LinearLayout.LayoutParams(-1, dp(38)))
-        stack.addView(controller.rootView, LinearLayout.LayoutParams(-1, 0, 1f))
-        windowRoot.addView(stack, FrameLayout.LayoutParams(-1, -1))
-
-        // Quiet three-line corner grip; the app itself remains the visual focus.
+        // Home-owned footer grip. It sits OUTSIDE the Z-on-top guest surface,
+        // so an embedded input surface can never cover OEA's resize control.
         val resizeHandle = object : View(overlayCtx) {
             private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
                 color = 0x99D8E6FF.toInt()
@@ -364,8 +361,8 @@ object OeaHnsFloatManager {
             override fun onDraw(canvas: android.graphics.Canvas) {
                 super.onDraw(canvas)
                 for (i in 0..2) {
-                    val inset = dp(7 + i * 5).toFloat()
-                    val edge = dp(6).toFloat()
+                    val inset = dp(4 + i * 4).toFloat()
+                    val edge = dp(3).toFloat()
                     canvas.drawLine(
                         width - inset, height - edge,
                         width - edge, height - inset, paint
@@ -373,7 +370,15 @@ object OeaHnsFloatManager {
                 }
             }
         }.apply { contentDescription = "Drag to resize ${record.displayLabel} window" }
-        windowRoot.addView(resizeHandle, FrameLayout.LayoutParams(dp(34), dp(34), Gravity.BOTTOM or Gravity.END))
+        val footer = FrameLayout(overlayCtx).apply {
+            setBackgroundColor(0xF2090D16.toInt())
+            addView(resizeHandle, FrameLayout.LayoutParams(dp(44), -1, Gravity.END))
+        }
+
+        stack.addView(titleBar, LinearLayout.LayoutParams(-1, dp(38)))
+        stack.addView(controller.rootView, LinearLayout.LayoutParams(-1, 0, 1f))
+        stack.addView(footer, LinearLayout.LayoutParams(-1, dp(20)))
+        windowRoot.addView(stack, FrameLayout.LayoutParams(-1, -1))
 
         val winParams = WindowManager.LayoutParams(
             initW,

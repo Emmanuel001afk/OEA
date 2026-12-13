@@ -7,7 +7,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Persistence for Pocket's in-process apps.
+ * Persistence for Pocket's embedded apps.
  *
  * Pocket entries are deliberately not clone records: they have no installed
  * package, launcher icon, Home placement, shelf line or APK installer state.
@@ -142,6 +142,7 @@ object PocketStore {
 
     @Synchronized
     fun resetData(context: Context, id: String) {
+        PocketGuestProcessRegistry.closeRecordForReset(id)
         PocketSession.reset(id)
         val app = context.applicationContext
         PocketIdentities.clear(app.filesDir, id)
@@ -151,6 +152,7 @@ object PocketStore {
 
     @Synchronized
     fun delete(context: Context, id: String) {
+        PocketGuestProcessRegistry.closeRecordForReset(id)
         PocketSession.reset(id)
         save(context, list(context).filterNot { it.id == id })
         val app = context.applicationContext

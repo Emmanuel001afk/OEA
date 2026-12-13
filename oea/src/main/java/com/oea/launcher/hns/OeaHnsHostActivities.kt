@@ -24,6 +24,7 @@ import com.oea.launcher.multitask.OeaMultitaskTarget
 import com.oea.launcher.pocket.PocketStore
 import com.oea.launcher.split.OeaSplitLauncher
 import com.oea.launcher.pocket.PocketResultRouter
+import com.oea.launcher.pocket.supportsIsolatedPocketSurface
 import com.oea.launcher.ui.OeaInsets
 import com.oea.launcher.ui.OeaKit
 import com.oea.launcher.ui.OeaPalette
@@ -47,7 +48,7 @@ class OeaHnsHostActivity : Activity() {
                 runCatching {
                     onBackInvokedDispatcher.registerOnBackInvokedCallback(
                         android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT
-                    ) { if (controller?.goBack() != true) finish() }
+                    ) { handleBack() }
                 }
             }
             setContentView(buildUi(target, palette))
@@ -83,7 +84,7 @@ class OeaHnsHostActivity : Activity() {
         controller = mounted
         bar.addView(
             kit.circleIconButton(R.drawable.oic_arrow_back, "Back", palette.cardHigh, palette.text) {
-                if (!mounted.goBack()) finish()
+                OeaHnsRuntime.navigateBack(mounted, onUnhandled = { if (!isFinishing) finish() })
             }, LinearLayout.LayoutParams(kit.dp(36), kit.dp(36)).apply { marginEnd = kit.dp(8) }
         )
         val iconView = ImageView(this).apply {
@@ -122,7 +123,12 @@ class OeaHnsHostActivity : Activity() {
             bar.addView(
                 kit.circleIconButton(R.drawable.oic_more_vert, "Pocket options", palette.cardHigh, palette.text) {
                     val pocketId = target.id.removePrefix("pocket:")
-                    kit.sheet(target.displayLabel, "Pocket · in-process app") { panel, dialog ->
+                    val engineLabel = if (supportsIsolatedPocketSurface()) {
+                        "Pocket · isolated UI process"
+                    } else {
+                        "Pocket · Android 8–10 compatibility renderer"
+                    }
+                    kit.sheet(target.displayLabel, engineLabel) { panel, dialog ->
                         val group = kit.group(panel)
                         kit.row(group, R.drawable.oic_refresh, "Reset Pocket data & sign out", "Closes this session and clears only this Pocket account") {
                             dialog.dismiss()
@@ -159,10 +165,13 @@ class OeaHnsHostActivity : Activity() {
         if (PocketResultRouter.dispatch(this, requestCode, resultCode, data)) return
         @Suppress("DEPRECATION") super.onActivityResult(requestCode, resultCode, data)
     }
+    private fun handleBack() {
+        OeaHnsRuntime.navigateBack(controller, onUnhandled = { if (!isFinishing) finish() })
+    }
+
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (controller?.goBack() == true) return
-        @Suppress("DEPRECATION") super.onBackPressed()
+        handleBack()
     }
     override fun onStart() { super.onStart(); controller?.onHostStart() }
     override fun onResume() { super.onResume(); controller?.onHostResume() }
@@ -212,7 +221,7 @@ class OeaHnsSplitActivity : Activity() {
                     onBackInvokedDispatcher.registerOnBackInvokedCallback(
                         android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT
                     ) {
-                        if (bottomController?.goBack() != true && topController?.goBack() != true) finish()
+                        handleBack()
                     }
                 }
             }
@@ -424,7 +433,7 @@ class OeaHnsSplitActivity : Activity() {
         )
         strip.addView(
             kit.circleIconButton(R.drawable.oic_arrow_back, "Back in ${record.displayLabel}", palette.cardHigh, palette.text) {
-                ctrl.goBack()
+                OeaHnsRuntime.navigateBack(ctrl, onUnhandled = {}, onTimeout = {})
             },
             LinearLayout.LayoutParams(kit.dp(28), kit.dp(28)).apply { marginEnd = kit.dp(4) }
         )
@@ -480,12 +489,20 @@ class OeaHnsSplitActivity : Activity() {
         super.onSaveInstanceState(outState)
     }
 
+    private fun handleBack() {
+        val close = { if (!isFinishing) finish() }
+        OeaHnsRuntime.navigateBack(
+            bottomController,
+            onUnhandled = {
+                OeaHnsRuntime.navigateBack(topController, onUnhandled = close, onTimeout = close)
+            },
+            onTimeout = close
+        )
+    }
+
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (bottomController?.goBack() == true) return
-        if (topController?.goBack() == true) return
-        @Suppress("DEPRECATION")
-        super.onBackPressed()
+        handleBack()
     }
 
     override fun onStart() {

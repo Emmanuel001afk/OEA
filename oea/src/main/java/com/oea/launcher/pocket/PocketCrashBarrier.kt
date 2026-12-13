@@ -25,7 +25,9 @@ internal enum class Stage {
     NAVIGATE,
     INPUT,
     THREAD,
-    WATCHDOG
+    WATCHDOG,
+    PROCESS,
+    BRIDGE
 }
 
 /** Keeps the real root cause visible beneath coroutine/framework wrapper errors. */
@@ -118,9 +120,10 @@ internal data class CrashReport(
  *    handler — delegation ends the process, which is the exact failure this
  *    object exists to prevent. The thread dies; OEA lives.
  *
- * Honest limit (stated in the enable-copy too): this contains JVM faults. A
- * crash in native code inside the shared process is not containable, and no
- * amount of runCatching pretends otherwise.
+ * This barrier contains JVM faults and formats remote reports. On API 30+ the
+ * guest also runs in a disposable per-Pocket UI process, so native crashes die
+ * outside Home. API 26–29 use the compatibility renderer, where native code
+ * still shares Home's process and no runCatching pretends that is containable.
  */
 internal object PocketCrashBarrier {
 

@@ -214,14 +214,24 @@ internal class PocketContext(
     override fun startActivity(intent: Intent) = startActivity(intent, null)
 
     override fun startActivity(intent: Intent, options: Bundle?) {
-        val router = intentRouter ?: environment.intentRouter
-        if (router?.invoke(intent, options) == true) return
-        val launchContext = baseContext as? Activity ?: host
-        val outgoing = Intent(intent).apply {
-            if (launchContext !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        try {
+            val router = intentRouter ?: environment.intentRouter
+            if (router?.invoke(intent, options) == true) return
+            val external = environment.externalIntentHandler
+            if (external != null) {
+                external(Intent(intent), options)
+                return
+            }
+            val launchContext = baseContext as? Activity ?: host
+            val outgoing = Intent(intent).apply {
+                if (launchContext !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (launchContext is Activity) launchContext.startActivity(outgoing, options)
+            else launchContext.startActivity(outgoing)
+        } catch (error: Throwable) {
+            val fault = environment.navigationFaultHandler ?: throw error
+            fault(Stage.NAVIGATE, unwrap(error))
         }
-        if (launchContext is Activity) launchContext.startActivity(outgoing, options)
-        else launchContext.startActivity(outgoing)
     }
 
     override fun startActivities(intents: Array<Intent>) = startActivities(intents, null)

@@ -553,7 +553,7 @@ object OeaHnsApp {
             OeaSystemToolsActivity.openSection(host, OeaSystemToolsActivity.SECTION_MULTITASKING); return
         }
         if (tab == "pocket") {
-            kit.sheet("Pocket Settings", "Applies only to Pocket's in-process apps") { panel, dialog ->
+            kit.sheet("Pocket Settings", "Applies only to Pocket's embedded apps") { panel, dialog ->
                 val group = kit.group(panel)
                 kit.row(group, R.drawable.oic_select_window, "Close all floating windows", "Pocket accounts and data remain saved") {
                     OeaHnsFloatManager.closeAll(host); dialog.dismiss(); onReload()

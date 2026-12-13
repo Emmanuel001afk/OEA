@@ -23,6 +23,16 @@ import java.util.concurrent.atomic.AtomicInteger
 /** A failure whose stage belongs to the exact Activity operation that threw. */
 internal class PocketStepException(val stage: Stage, cause: Throwable) : RuntimeException(cause)
 
+/** Isolated sessions hand genuinely external navigation to Home without a blocking Binder call. */
+internal fun interface PocketExternalTransport {
+    fun launch(
+        intent: Intent,
+        options: Bundle?,
+        requestCode: Int,
+        completion: (resultCode: Int, data: Intent?, error: Throwable?) -> Unit
+    )
+}
+
 /**
  * One Pocket window's Activity stack. Every constructor, attach, lifecycle
  * call and View operation runs on Android's main thread.
@@ -42,7 +52,8 @@ internal class PocketActivityStack(
     private val hostActivityProvider: (() -> Activity?)? = null,
     private val onFault: (Stage, Throwable) -> Unit,
     private val onEmpty: () -> Unit = {},
-    private val onBackground: () -> Unit = onEmpty
+    private val onBackground: () -> Unit = onEmpty,
+    private val externalTransport: PocketExternalTransport? = null
 ) {
     private class Entry(
         val token: PocketActivityToken,
@@ -68,6 +79,7 @@ internal class PocketActivityStack(
     private val entries = ArrayList<Entry>()
     private val pendingLaunches = ArrayDeque<PendingLaunch>()
     private var opening = false
+    private var readyToNavigate = false
     private var closed = false
     private var reportingFault = false
 
@@ -90,6 +102,9 @@ internal class PocketActivityStack(
     private val router: (Intent, Bundle?) -> Boolean = { intent, options ->
         route(intent, null, -1, options)
     }
+    private val externalRouter: (Intent, Bundle?) -> Unit = { intent, options ->
+        launchExternal(intent, options, null, -1)
+    }
 
     private val instrumentation = object : Instrumentation() {
         // These framework virtual methods are @UnsupportedAppUsage and absent
@@ -106,7 +121,9 @@ internal class PocketActivityStack(
             requestCode: Int,
             options: Bundle?
         ): ActivityResult? {
-            if (target != null && route(intent, target, requestCode, options)) return null
+            // Context/Application-originated calls have a null Activity target;
+            // they must still offer explicit self-package intents to Pocket.
+            if (route(intent, target, requestCode, options)) return null
             launchExternal(intent, options, target, requestCode)
             return null
         }
@@ -131,9 +148,17 @@ internal class PocketActivityStack(
 
     val view: View get() = root
 
+    /** Installed before Application.onCreate so startup navigation cannot escape Pocket. */
+    fun installRouting() {
+        environment.intentRouter = router
+        environment.externalIntentHandler = externalRouter
+        environment.navigationFaultHandler = onFault
+    }
+
     fun openInitial(intent: Intent): PocketMounted {
         checkMain()
-        environment.intentRouter = router
+        installRouting()
+        readyToNavigate = true
         openRouted(intent, null, -1, null)
         return PocketMounted(
             view, ::goBack, ::close, ::onHostPause, ::onHostStop, ::onHostStart, ::onHostResume,
@@ -159,15 +184,24 @@ internal class PocketActivityStack(
         requestCode: Int,
         options: Bundle?
     ): Boolean {
-        if (!isInternal(intent)) return false
-        // Lifecycle teardown may still call startActivity. Never let that
-        // intent escape into the phone's original app after this Pocket closed.
-        if (closed) return true
+        when (pocketNavigationDisposition(closed, isInternal(intent))) {
+            PocketNavigationDisposition.FORWARD_EXTERNAL -> return false
+            // Lifecycle teardown may still call startActivity. Never let that
+            // intent escape into the phone's original app after this Pocket closed.
+            PocketNavigationDisposition.CONSUME_CLOSED -> return true
+            PocketNavigationDisposition.ROUTE_INTERNAL -> Unit
+        }
         if (Looper.myLooper() != Looper.getMainLooper()) {
             val copy = Intent(intent)
             main.post {
                 if (!closed) route(copy, caller, requestCode, options)
             }
+            return true
+        }
+        if (!readyToNavigate) {
+            // Application.onCreate runs before the launcher Activity. Queue its
+            // self-navigation rather than constructing an Activity re-entrantly.
+            pendingLaunches += PendingLaunch(Intent(intent), caller, requestCode, options)
             return true
         }
         openRouted(Intent(intent), caller, requestCode, options)
@@ -641,6 +675,8 @@ internal class PocketActivityStack(
         PocketResultRouter.cancelOwner(this)
         pendingLaunches.clear()
         if (environment.intentRouter === router) environment.intentRouter = null
+        if (environment.externalIntentHandler === externalRouter) environment.externalIntentHandler = null
+        if (environment.navigationFaultHandler === onFault) environment.navigationFaultHandler = null
         root.removeAllViews()
         while (entries.isNotEmpty()) destroyTop(deliverResult = false)
     }
@@ -656,7 +692,41 @@ internal class PocketActivityStack(
         caller: Activity?,
         requestCode: Int
     ) {
-        val launch = {
+        if (!readyToNavigate) {
+            val copy = Intent(intent)
+            main.post { if (!closed) launchExternal(copy, options, caller, requestCode) }
+            return
+        }
+        val isolatedTransport = externalTransport
+        if (isolatedTransport != null) {
+            val forward = forward@{
+                if (closed) return@forward
+                try {
+                    isolatedTransport.launch(Intent(intent), options, requestCode) { code, data, error ->
+                        main.post {
+                            if (closed) return@post
+                            if (error != null) {
+                                reportFault(Stage.NAVIGATE, error)
+                            } else if (caller != null && requestCode >= 0 && entries.any { it.activity == caller }) {
+                                deliverActivityResult(caller, requestCode, code, data)
+                            }
+                        }
+                    }
+                } catch (error: Throwable) {
+                    reportFault(Stage.NAVIGATE, unwrap(error))
+                }
+            }
+            // Application.onCreate navigation waits until openInitial has mounted
+            // the launcher; ordinary external navigation remains non-blocking.
+            if (Looper.myLooper() != Looper.getMainLooper()) {
+                main.post { forward() }
+            } else {
+                forward()
+            }
+            return
+        }
+        val launch = launch@{
+            if (closed) return@launch
             val context = currentHostActivity() ?: environment.hostContext()
             val outgoing = Intent(intent).apply {
                 if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -767,8 +837,9 @@ internal class PocketActivityStack(
     }
 
     /**
-     * The View is mounted in OEA's existing ViewRootImpl rather than registered
-     * with WindowManager under an unknown system Activity token. Mirror the
+     * The View is mounted in the owner Pocket ViewRootImpl (SurfaceControlViewHost
+     * on API 30+) rather than registered with WindowManager under an unknown
+     * system Activity token. Mirror the
      * Activity bookkeeping that ActivityThread performs around wm.addView, and
      * set mWindowAdded first so makeVisible() never attempts a second WM add.
      */

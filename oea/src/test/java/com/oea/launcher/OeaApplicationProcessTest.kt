@@ -13,4 +13,15 @@ class OeaApplicationProcessTest {
         assertFalse(OeaApplication.isCloneBuildProcess("com.oea.launcher:clone_helper"))
         assertFalse(OeaApplication.isCloneBuildProcess(null))
     }
+
+    @Test
+    fun pocketGuestSlotsAreWorkersAndNeverInitialiseHome() {
+        assertTrue(OeaApplication.isPocketGuestProcess("com.oea.launcher:pocket0"))
+        assertTrue(OeaApplication.isPocketGuestProcess("com.oea.launcher:pocket5"))
+        assertFalse(OeaApplication.isPocketGuestProcess("com.oea.launcher:pocket6"))
+        assertFalse(OeaApplication.isPocketGuestProcess("com.oea.launcher:pocket01"))
+        assertFalse(OeaApplication.isPocketGuestProcess("com.oea.launcher:pocket"))
+        assertFalse(OeaApplication.isPocketGuestProcess("com.oea.launcher"))
+        assertFalse(OeaApplication.isPocketGuestProcess(null))
+    }
 }
