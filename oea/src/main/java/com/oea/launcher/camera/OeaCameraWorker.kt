@@ -237,7 +237,7 @@ class OeaCameraWorker(
         previewSize?.let { size ->
             onPreviewBuffer(
                 OeaCameraOptics.aspectOf(size.width, size.height),
-                OeaCameraOptics.OeaCameraOptics.previewRotation(
+                OeaCameraOptics.previewRotation(
                     bufferAspect = OeaCameraOptics.aspectOf(size.width, size.height),
                     sensorRotation = OeaCameraOptics.rotationDegrees(
                         sensorOrientation, deviceRotationDegrees(), front
@@ -361,7 +361,7 @@ class OeaCameraWorker(
         val turn = if (size == null) {
             OeaCameraOptics.rotationDegrees(sensorOrientation, deviceRotationDegrees(), front)
         } else {
-            OeaCameraOptics.OeaCameraOptics.previewRotation(
+            OeaCameraOptics.previewRotation(
                 bufferAspect = OeaCameraOptics.aspectOf(size.width, size.height),
                 sensorRotation = OeaCameraOptics.rotationDegrees(sensorOrientation, deviceRotationDegrees(), front),
                 portraitWindow = textureView.height >= textureView.width
@@ -610,7 +610,7 @@ class OeaCameraWorker(
         texture.setDefaultBufferSize(preview.width, preview.height)
         onPreviewBuffer(
             OeaCameraOptics.aspectOf(preview.width, preview.height),
-            OeaCameraOptics.OeaCameraOptics.previewRotation(
+            OeaCameraOptics.previewRotation(
                 bufferAspect = OeaCameraOptics.aspectOf(preview.width, preview.height),
                 sensorRotation = OeaCameraOptics.rotationDegrees(sensorOrientation, deviceRotationDegrees(), front),
                 portraitWindow = textureView.height >= textureView.width
@@ -736,7 +736,7 @@ class OeaCameraWorker(
         if (viewWidth <= 0f || viewHeight <= 0f) return
         // The turn is decided by the buffer that actually arrived, not by the
         // sensor's mounting plus an assumption about how frames are delivered.
-        val rotation = OeaCameraOptics.OeaCameraOptics.previewRotation(
+        val rotation = OeaCameraOptics.previewRotation(
             bufferAspect = OeaCameraOptics.aspectOf(size.width, size.height),
             sensorRotation = OeaCameraOptics.rotationDegrees(sensorOrientation, deviceRotationDegrees(), front),
             portraitWindow = viewHeight >= viewWidth
