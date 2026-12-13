@@ -60,6 +60,8 @@ internal class PocketGuestSlotAllocator(
     internal data class Lease(val sessionId: String, val recordId: String, val slot: Int)
     private val leases = LinkedHashMap<String, Lease>()
     private val quarantinedUntil = HashMap<Int, Long>()
+    /** Last PID a live session reported for its slot; see [noteGuestProcessEnded]. */
+    private val processPids = HashMap<String, Int>()
 
     @Synchronized
     fun acquire(sessionId: String, recordId: String, nowMs: Long): Lease? {
@@ -79,8 +81,43 @@ internal class PocketGuestSlotAllocator(
         return Lease(sessionId, recordId, slot).also { leases[sessionId] = it }
     }
 
+    /**
+     * Records the PID a session's guest reported.
+     *
+     * A bound Service whose process is killed while bound keeps its connection
+     * entry, so `bindService` does not start a new process: Android hands back
+     * a binder that answers nothing. Without this fact Home cannot tell that
+     * apart from a slow guest start, and waits out the 40 s startup deadline on
+     * a screen that will never draw. [onGuestProcessEnded] uses it to retire the
+     * slot instead.
+     */
+    @Synchronized
+    fun noteGuestPid(sessionId: String, pid: Int) {
+        if (pid <= 0) return
+        if (leases.containsKey(sessionId)) processPids[sessionId] = pid
+    }
+
+    /**
+     * The slot died on us. Returns true only when [pid] is the guest this slot
+     * was actually running, so a late death report from an older attempt can
+     * never end a session that has since been reborn in the same slot.
+     */
+    @Synchronized
+    fun onGuestProcessEnded(sessionId: String, pid: Int, nowMs: Long): Boolean {
+        val known = processPids[sessionId] ?: return false
+        val lease = leases[sessionId] ?: return false
+        if (pid <= 0 || pid != known) return false
+        processPids.remove(sessionId)
+        leases.remove(sessionId)
+        if (leases.values.none { it.slot == lease.slot }) {
+            quarantinedUntil[lease.slot] = nowMs + quarantineMs
+        }
+        return true
+    }
+
     @Synchronized
     fun release(sessionId: String, nowMs: Long): Lease? {
+        processPids.remove(sessionId)
         val removed = leases.remove(sessionId) ?: return null
         if (leases.values.none { it.slot == removed.slot }) {
             quarantinedUntil[removed.slot] = nowMs + quarantineMs

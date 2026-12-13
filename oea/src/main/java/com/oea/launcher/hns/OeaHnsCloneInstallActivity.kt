@@ -165,6 +165,20 @@ class OeaHnsCloneInstallActivity : Activity() {
             showInstalled(reconciled, alreadyInstalled = true)
             return
         }
+        // Ask before building: a blocked installer switch fails identically at the
+        // very end of a multi-second patch/sign, and saying so first is the whole
+        // difference between "cloning is broken" and one setting to turn on.
+        if (OeaHnsCloneInstall.installSourceBlocked(this)) {
+            fail(
+                "Android is not letting OEA install apps from itself, so a clone cannot be " +
+                    "installed yet. Turn on Settings › Apps › OEA › Install unknown apps, then " +
+                    "press Try again. Building the clone was not started, and nothing on the " +
+                    "phone changed.",
+                allowRetry = true,
+                installSetting = true
+            )
+            return
+        }
 
         if (!intent.getBooleanExtra(EXTRA_STALE_REMOVED, false)) {
             val stale = OeaHnsCloneInstall.foreignClonePackage(this, reconciled)
@@ -309,9 +323,17 @@ class OeaHnsCloneInstallActivity : Activity() {
                 return true
             }
             else -> {
+                // Keep Android's own words: `describeStatus` explains the common
+                // statuses, and without the raw code and message on screen the
+                // one experiment that would name an uncommon failure is lost.
                 val legacy = resultIntent.getIntExtra("android.content.pm.extra.LEGACY_STATUS", 0)
                 val record = OeaHnsStore.byId(this, cloneId)
-                fail(OeaHnsCloneInstall.describeStatus(resultStatus, message, legacy))
+                fail(
+                    OeaHnsCloneInstall.describeStatus(resultStatus, message, legacy) +
+                        "\n\nDiagnostics: status=$resultStatus legacy=$legacy" +
+                        (message?.takeIf { it.isNotBlank() }?.let { "\nAndroid: $it" } ?: "") +
+                        record?.let { "\ntarget=${OeaHnsCloneInstall.clonePackageOf(it)} source=${it.sourcePackage}" }.orEmpty()
+                )
                 val stale = record?.let { OeaHnsCloneInstall.foreignClonePackage(this, it) }
                 if (record != null && stale != null) addRemoveOldCopyButton(record, stale)
                 return true
@@ -319,13 +341,29 @@ class OeaHnsCloneInstallActivity : Activity() {
         }
     }
 
-    /** Verifies Android's installed artifact, never claiming server-side app acceptance. */
+    /**
+     * Post-install truth check.
+     *
+     * Android has already verified the signatures of every APK it installed into
+     * this session — it refuses the session otherwise — so a clone that exists
+     * afterwards was signed by this OEA install. This check therefore answers
+     * "can the clone be launched and read", and a certificate reading problem is
+     * reported as a note, never as a failed install: a first install that the
+     * system completed is not allowed to be called a stale package.
+     */
     private fun verifyInstalled(record: OeaHnsStore.CloneRecord): String? {
         val pkg = OeaHnsCloneInstall.clonePackageOf(record)
         val present = runCatching { packageManager.getPackageInfo(pkg, 0) }.getOrNull()
             ?: return "Android reported success, but $pkg is not installed afterwards."
-        if (!OeaHnsCloneInstall.hasCurrentSignature(this, pkg)) {
-            return "$pkg is still signed by a different certificate. Remove the old clone package and install again."
+        // A key OEA no longer holds is not by itself a fault: clearing OEA's data
+        // regenerates the clone key, and a clone installed by the earlier OEA still
+        // launches. Provenance separates that case from a stranger's package
+        // squatting on the clone's name, and only the stranger is an error. The
+        // earlier clone is reported on the installed screen instead of failing an
+        // install that did happen.
+        if (!OeaHnsCloneInstall.hasCurrentSignature(this, pkg) && !OeaHnsCloneInstall.isOurClone(this, pkg)) {
+            return "$pkg is signed by a certificate OEA did not create, so it is not this clone. " +
+                "Remove the old copy and install again."
         }
         val resourceCheck = runCatching {
             val appInfo = present.applicationInfo ?: error("Android returned no ApplicationInfo")
@@ -436,14 +474,29 @@ class OeaHnsCloneInstallActivity : Activity() {
         return true
     }
 
-    private fun fail(message: String, allowRetry: Boolean = true) {
+    private fun fail(message: String, allowRetry: Boolean = true, installSetting: Boolean = false) {
         progress.visibility = View.GONE
         statusView.text = "Could not install clone"
         detailView.text = message
         actions.removeAllViews()
+        // Retry stays the primary action: it is the one the user is told to press
+        // after fixing the cause. The Settings shortcut sits under it and goes
+        // straight to the switch that caused the refusal.
         if (allowRetry) actionButton("Try again", 0) {
             intent.putExtra(EXTRA_STALE_REMOVED, false)
             start()
+        }
+        if (installSetting) actionButton("Open Install unknown apps", 1) {
+            runCatching {
+                startActivity(
+                    Intent(
+                        android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        android.net.Uri.parse("package:$packageName")
+                    )
+                )
+            }.onFailure {
+                runCatching { startActivity(Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES)) }
+            }
         }
         if (repairQueue().isNotEmpty()) actionButton("Skip this clone & continue", 1) { advanceRepairQueue() }
         actionButton("Copy diagnostics", 1) {

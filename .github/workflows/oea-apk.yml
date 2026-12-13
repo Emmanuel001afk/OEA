@@ -1840,7 +1840,10 @@ jobs:
           # when the activity was reclaimed while it waited, so the views have to
           # exist before a result is handled.
           CIA=oea/src/main/java/com/oea/launcher/hns/OeaHnsCloneInstallActivity.kt
-          grep -Fq 'private fun fail(message: String, allowRetry: Boolean = true)' "$CIA"
+          grep -Fq 'private fun fail(message: String, allowRetry: Boolean = true, installSetting: Boolean = false)' "$CIA"
+          # A pre-flight refusal that names a Settings switch offers that switch,
+          # rather than sending the user to find it by hand.
+          grep -Fq 'if (installSetting) actionButton("Open Install unknown apps"' "$CIA"
           grep -Fq 'window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)' "$CIA"
           grep -Fq 'actionButton("Try again", 0)' "$CIA"
           grep -Fq 'actionButton("Copy diagnostics", 1)' "$CIA"

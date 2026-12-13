@@ -339,6 +339,9 @@ object OeaHnsFloatManager {
                         return false
                     }
                     if (ev.actionMasked == MotionEvent.ACTION_DOWN && !s.focusedForTyping) {
+                        // Take focus on an actual tap on this window, never on the
+                        // outside touch that follows an open — that touch is the
+                        // user's and belongs to the app underneath.
                         setWindowKeyboardFocus(s, true)
                     }
                 }
@@ -484,11 +487,21 @@ object OeaHnsFloatManager {
         stack.addView(footer, LinearLayout.LayoutParams(-1, dp(20)))
         windowRoot.addView(stack, FrameLayout.LayoutParams(-1, -1))
 
+        // Opens NOT focusable on purpose.
+        //
+        // A focusable TYPE_APPLICATION_OVERLAY window wins focus from whatever is
+        // beneath it, and an overlay never registers itself with the input system
+        // as the focused app the way an Activity does — so the phone underneath
+        // stops receiving keys, the screen looks switched off, and Back, Home and
+        // the keyboard all appear to do nothing until the window is closed. Focus
+        // is taken only when the user taps *inside* the window (a tap on text
+        // fields then shows the keyboard), and given back on the first outside tap.
         val winParams = WindowManager.LayoutParams(
             initW,
             initH,
             windowType,
-            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                 WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
@@ -561,7 +574,7 @@ object OeaHnsFloatManager {
             bubbleParams = bubbleParams,
             controller = controller,
             wm = wm
-        ).also { it.focusedForTyping = true }
+        ).also { it.focusedForTyping = false }
         sessionRef = created
 
         installDragTouch(overlayCtx, titleBar, created)

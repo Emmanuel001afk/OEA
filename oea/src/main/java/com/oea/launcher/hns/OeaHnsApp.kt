@@ -105,7 +105,7 @@ object OeaHnsApp {
                             pendingApkSecret = true
                             OeaOriginalAppPicker.show(host, kit, worker, OeaAppPickPurpose.CLONE,
                                 onPickApk = { pendingApkSecret = true; launchApkDocumentPicker(host, ::toast) }
-                            ) { app -> createAndInstallClone(host, app, secret = true, onDone = renderActive, onToast = ::toast) }
+                            ) { app -> createAndInstallClone(host, kit, app, secret = true, onDone = renderActive, onToast = ::toast) }
                         }, onToast = ::toast, onReload = renderActive)
                 }
                 else -> {
@@ -119,7 +119,7 @@ object OeaHnsApp {
                             pendingApkSecret = false
                             OeaOriginalAppPicker.show(host, kit, worker, OeaAppPickPurpose.CLONE,
                                 onPickApk = { pendingApkSecret = false; launchApkDocumentPicker(host, ::toast) }
-                            ) { app -> createAndInstallClone(host, app, secret = false, onDone = renderActive, onToast = ::toast) }
+                            ) { app -> createAndInstallClone(host, kit, app, secret = false, onDone = renderActive, onToast = ::toast) }
                         }, onToast = ::toast, onReload = renderActive)
                 }
             }
@@ -166,13 +166,41 @@ object OeaHnsApp {
         return activeShell.root
     }
 
+    /**
+     * One clone, from a row to an installed package.
+     *
+     * The trial runs first because the remaining question about a clone is not
+     * whether OEA can build it — it can — but whether the app will keep running
+     * under a re-signed identity, and that is the app's decision. The trial
+     * answers the launch half of it in about a second of real work; the user
+     * confirms, and only then is anything built or installed. Skipping it is one
+     * tap, so nothing is taken away.
+     */
     private fun createAndInstallClone(
-        host: Activity, app: OeaAppInfo, secret: Boolean, onDone: () -> Unit, onToast: (String) -> Unit
+        host: Activity, kit: OeaAppKit, app: OeaAppInfo, secret: Boolean,
+        onDone: () -> Unit, onToast: (String) -> Unit
     ) {
-        val created = OeaHnsStore.createClone(host, app.packageName, app.className, app.label, secret = secret)
-        onToast("Preparing ${created.displayLabel} as its own Android package…")
-        onDone()
-        OeaHnsCloneInstall.request(host, created)
+        val hint = OeaCloneSelfTest.label(app.packageName)
+        fun build() {
+            val created = OeaHnsStore.createClone(host, app.packageName, app.className, app.label, secret = secret)
+            onToast("Preparing ${created.displayLabel} as its own Android package…")
+            onDone()
+            OeaHnsCloneInstall.request(host, created)
+        }
+        if (hint.isNotBlank()) {
+            // Some apps refuse a re-signed package outright. Saying so with the
+            // trial's own evidence is better than an install that closes.
+            kit.confirm(
+                "Before cloning ${app.label}",
+                "$hint\n\nDo you want the launch trial first? It starts the original app in Pocket " +
+                    "with its real signature and installs nothing.",
+                "Run the trial"
+            ) {
+                OeaCloneSelfTest.show(host, kit, app.packageName, app.label)
+            }
+            return
+        }
+        build()
     }
 
     // ==================================================================== Clones
@@ -283,6 +311,11 @@ object OeaHnsApp {
                     OeaHnsStore.update(host, clone.copy(showInLauncher = checked))
                     onReload()
                 }
+            }
+            kit.row(group, R.drawable.oic_shield, "Will this app work as a clone?",
+                "Starts the original APK in Pocket with its real signature; nothing is installed") {
+                dialog.dismiss()
+                OeaCloneSelfTest.show(host, kit, clone.sourcePackage, clone.label)
             }
             kit.row(group, R.drawable.oic_edit, "Rename clone", "Custom names are kept when shared numbering changes") {
                 dialog.dismiss()
