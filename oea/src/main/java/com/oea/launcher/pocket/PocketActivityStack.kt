@@ -137,7 +137,18 @@ internal class PocketActivityStack(
         openRouted(intent, null, -1, null)
         return PocketMounted(
             view, ::goBack, ::close, ::onHostPause, ::onHostStop, ::onHostStart, ::onHostResume,
-            ::onConfigurationChanged
+            ::onConfigurationChanged, onFault, { surfaceDiagnostics() }
+        )
+    }
+
+    fun currentActivityName(): String = entries.lastOrNull()?.activity?.javaClass?.name ?: "none"
+
+    fun surfaceDiagnostics(): String {
+        val top = entries.lastOrNull()
+        return PocketMountDiagnostics.describe(
+            root = root,
+            activityName = top?.activity?.javaClass?.name ?: "none",
+            component = top?.component?.flattenToShortString() ?: "none"
         )
     }
 
@@ -258,8 +269,12 @@ internal class PocketActivityStack(
             applicationInfo = environment.applicationInfo
             if (theme == 0) theme = environment.applicationInfo.theme
         }
+        val target = PocketComponentPolicy.launchTarget(
+            component.packageName, component.className, rawInfo.targetActivity
+        )
+        intent.setExtrasClassLoader(environment.loader)
         val activity = try {
-            environment.instantiateActivity(component.className, intent)
+            environment.instantiateActivity(target.instanceClassName, intent)
         } catch (error: Throwable) {
             throw PocketStepException(Stage.CREATE_ACTIVITY, unwrap(error))
         }
@@ -286,9 +301,20 @@ internal class PocketActivityStack(
                     )
                     if (info.theme != 0) activity.setTheme(info.theme)
                 }
-                step(Stage.CREATE_VIEW) { invokeLifecycle(activity, "performCreate", "onCreate") }
+                step(Stage.CREATE_VIEW) {
+                    setCalled(activity, false)
+                    instrumentation.callActivityOnCreate(activity, null)
+                    verifySuperCalled(activity, "onCreate")
+                }
                 if (!activity.isFinishing) {
-                    step(Stage.START) { invokeLifecycle(activity, "performStart", "onStart") }
+                    step(Stage.START) {
+                        invokeLifecycle(activity, "performStart", "onStart")
+                        // ActivityThread.handleStartActivity dispatches this
+                        // after onStart; AppCompat/Flutter delegates rely on it.
+                        setCalled(activity, false)
+                        instrumentation.callActivityOnPostCreate(activity, null)
+                        verifySuperCalled(activity, "onPostCreate")
+                    }
                     started = true
                 }
                 if (!activity.isFinishing) {
@@ -298,6 +324,7 @@ internal class PocketActivityStack(
             }
             val decor = activity.window.peekDecorView() ?: activity.window.decorView
             (decor.parent as? android.view.ViewGroup)?.removeView(decor)
+            markWindowMounted(activity, decor)
             return Entry(
                 token = token,
                 activity = activity,
@@ -503,6 +530,7 @@ internal class PocketActivityStack(
             step(Stage.RESUME) { invokeLifecycle(entry.activity, "performResume", "onResume") }
         }
         entry.resumed = true
+        updateWindowVisibility(entry.activity, true)
     }
 
     private fun stop(entry: Entry) {
@@ -512,6 +540,7 @@ internal class PocketActivityStack(
             step(Stage.NAVIGATE) { invokeLifecycle(entry.activity, "performStop", "onStop") }
         }
         entry.started = false
+        updateWindowVisibility(entry.activity, false)
     }
 
     fun onHostPause() = dispatchHostLifecycle { top ->
@@ -526,6 +555,7 @@ internal class PocketActivityStack(
         if (!top.started) {
             restart(top.activity)
             top.started = true
+            updateWindowVisibility(top.activity, true)
         }
     }
 
@@ -588,6 +618,16 @@ internal class PocketActivityStack(
             withPocketLoader(environment.loader) {
                 invokeLifecycle(entry.activity, "performDestroy", "onDestroy")
             }
+        }
+        runCatching { updateWindowVisibility(entry.activity, false) }
+        runCatching {
+            PocketFrameworkAccess.declaredField(Activity::class.java, "mWindowAdded")
+                .apply { isAccessible = true }.setBoolean(entry.activity, false)
+        }
+        (entry.decor.parent as? android.view.ViewGroup)?.removeView(entry.decor)
+        runCatching {
+            PocketFrameworkAccess.declaredField(Activity::class.java, "mDecor")
+                .apply { isAccessible = true }.set(entry.activity, null)
         }
     }
 
@@ -713,6 +753,53 @@ internal class PocketActivityStack(
             configuration = Configuration(environment.pocketResources.configuration)
         )
         invokeFramework(method, activity, args)
+    }
+
+    private fun setCalled(activity: Activity, value: Boolean) {
+        PocketFrameworkAccess.declaredField(Activity::class.java, "mCalled")
+            .apply { isAccessible = true }.setBoolean(activity, value)
+    }
+
+    private fun verifySuperCalled(activity: Activity, hook: String) {
+        val called = PocketFrameworkAccess.declaredField(Activity::class.java, "mCalled")
+            .apply { isAccessible = true }.getBoolean(activity)
+        if (!called) throw IllegalStateException("${activity.javaClass.name} did not call super.$hook")
+    }
+
+    /**
+     * The View is mounted in OEA's existing ViewRootImpl rather than registered
+     * with WindowManager under an unknown system Activity token. Mirror the
+     * Activity bookkeeping that ActivityThread performs around wm.addView, and
+     * set mWindowAdded first so makeVisible() never attempts a second WM add.
+     */
+    private fun markWindowMounted(activity: Activity, decor: View) {
+        PocketFrameworkAccess.declaredField(Activity::class.java, "mDecor")
+            .apply { isAccessible = true }.set(activity, decor)
+        PocketFrameworkAccess.declaredField(Activity::class.java, "mWindowAdded")
+            .apply { isAccessible = true }.setBoolean(activity, true)
+        updateWindowVisibility(activity, true)
+    }
+
+    private fun updateWindowVisibility(activity: Activity, show: Boolean) {
+        val decor = PocketFrameworkAccess.declaredField(Activity::class.java, "mDecor")
+            .apply { isAccessible = true }.get(activity) as? View ?: return
+        PocketFrameworkAccess.declaredField(Activity::class.java, "mVisibleFromServer")
+            .apply { isAccessible = true }.setBoolean(activity, show)
+        if (!show) {
+            decor.visibility = View.INVISIBLE
+            return
+        }
+        val visibleFromClient = PocketFrameworkAccess.declaredField(
+            Activity::class.java, "mVisibleFromClient"
+        ).apply { isAccessible = true }.getBoolean(activity)
+        if (visibleFromClient) {
+            val makeVisible = PocketFrameworkAccess.declaredMethods(Activity::class.java)
+                .first { it.name == "makeVisible" && it.parameterTypes.isEmpty() }
+                .apply { isAccessible = true }
+            invokeFramework(makeVisible, activity, emptyList())
+        } else {
+            decor.visibility = View.INVISIBLE
+        }
     }
 
     /** Synthesizes Android-version-specific lifecycle parameters (API 35/36 added reason strings). */

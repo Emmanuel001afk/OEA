@@ -51,7 +51,7 @@ data class OeaFaultRecord(
         clean(subsystem),
         clean(errorClass),
         clean(message),
-        clean(frames.joinToString(" <- ")),
+        clean(frames.joinToString(" <- "), MAX_TRACE_CHARS),
         action.name,
         clean(reason),
         repeats.toString()
@@ -61,6 +61,8 @@ data class OeaFaultRecord(
         private const val FIELDS = 11
         private const val MAX_MESSAGE = 240
         private const val MAX_FRAMES = 5
+        private const val MAX_TRACE_ENTRIES = 24
+        private const val MAX_TRACE_CHARS = 3_000
 
         fun of(
             kind: ThreadKind,
@@ -78,12 +80,30 @@ data class OeaFaultRecord(
             kind = kind,
             subsystem = subsystem,
             errorClass = error.javaClass.simpleName.ifBlank { error.javaClass.name },
-            message = error.message.orEmpty().take(MAX_MESSAGE),
+            message = diagnosticMessage(error),
             frames = trace(error),
             action = action,
             reason = reason,
             repeats = repeats
 )
+
+        /** Wrapper messages (notably CoroutinesInternalError) must not hide the root cause. */
+        internal fun diagnosticMessage(error: Throwable): String {
+            val seen = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Throwable, Boolean>())
+            seen += error
+            var root = error
+            var depth = 0
+            while (root.cause != null && root.cause !in seen && depth < 8) {
+                root = root.cause!!
+                seen += root
+                depth++
+            }
+            val own = error.message?.lineSequence()?.firstOrNull()?.trim().orEmpty()
+            if (root === error) return own.take(MAX_MESSAGE)
+            val rootDetail = root.message?.lineSequence()?.firstOrNull()?.trim().orEmpty()
+            val cause = root.javaClass.simpleName + (if (rootDetail.isEmpty()) "" else ": $rootDetail")
+            return ("caused by $cause" + if (own.isBlank()) "" else " | $own").take(MAX_MESSAGE)
+        }
 
         /** The caller's own frames, which is where the fault actually happened. */
         fun callerFrames(skip: Int = 3): List<String> {
@@ -98,20 +118,31 @@ data class OeaFaultRecord(
             return out
         }
 
-        private fun trace(error: Throwable): List<String> {
-            val stack = error.stackTrace
-            val out = ArrayList<String>(MAX_FRAMES)
-            var i = 0
-            while (i < stack.size && out.size < MAX_FRAMES) {
-                val e = stack[i]
-                out += "${e.methodName}(${e.lineNumber})"
-                i++
+        internal fun trace(error: Throwable): List<String> {
+            val out = ArrayList<String>(MAX_TRACE_ENTRIES)
+            val seen = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Throwable, Boolean>())
+            var current: Throwable? = error
+            var depth = 0
+            while (current != null && current !in seen && depth < 6 && out.size < MAX_TRACE_ENTRIES) {
+                seen += current
+                if (depth > 0) {
+                    val detail = current.message?.lineSequence()?.firstOrNull()?.trim().orEmpty()
+                    out += "Caused by: ${current.javaClass.name}" + if (detail.isEmpty()) "" else ": $detail"
+                }
+                val limit = if (depth == 0) MAX_FRAMES else 6
+                current.stackTrace.take(limit).forEach { frame ->
+                    if (out.size < MAX_TRACE_ENTRIES) {
+                        out += "${frame.className}.${frame.methodName}(${frame.lineNumber})"
+                    }
+                }
+                current = current.cause
+                depth++
             }
             return out
         }
 
-        private fun clean(value: String): String =
-            value.replace('\t', ' ').replace('\n', ' ').replace('\r', ' ').trim().take(MAX_MESSAGE)
+        private fun clean(value: String, maxChars: Int = MAX_MESSAGE): String =
+            value.replace('\t', ' ').replace('\n', ' ').replace('\r', ' ').trim().take(maxChars)
 
         fun parse(line: String): OeaFaultRecord? {
             val parts = line.split('\t')

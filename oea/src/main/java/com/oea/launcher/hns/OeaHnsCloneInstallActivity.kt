@@ -36,12 +36,15 @@ class OeaHnsCloneInstallActivity : Activity() {
     @Volatile private var stagePromptShownAt = 0L
     @Volatile private var cancelled = false
     private var cloneThread: Thread? = null
+    private var buildHandle: OeaCloneBuildClient.Handle? = null
 
     override fun onDestroy() {
-        if (isFinishing) {
-            cancelled = true
-            cloneThread?.interrupt()
-        }
+        // Rotation creates a new owner too; the old Activity must never deliver
+        // a second callback/install session. The isolated build has unique files.
+        cancelled = true
+        buildHandle?.cancel()
+        buildHandle = null
+        cloneThread?.interrupt()
         super.onDestroy()
     }
 
@@ -187,34 +190,57 @@ class OeaHnsCloneInstallActivity : Activity() {
         progress.visibility = View.VISIBLE
 
         val app = applicationContext
-        cloneThread = thread(name = "hns-clone-${record.id}") {
-            var prepared: OeaHnsCloneInstall.Prepared? = null
-            try {
-                stageStartedAt = android.os.SystemClock.elapsedRealtime()
-                val built = OeaHnsCloneInstall.gather(app, OeaHnsStore.byId(app, cloneId) ?: reconciled)
-                prepared = built
-                stageGatherMs = android.os.SystemClock.elapsedRealtime() - stageStartedAt
-                if (cancelled || Thread.currentThread().isInterrupted) {
-                    built.products.forEach { it.file.delete() }
-                    return@thread
+        stageStartedAt = android.os.SystemClock.elapsedRealtime()
+        val requested = OeaHnsStore.byId(app, cloneId) ?: reconciled
+        buildHandle?.cancel()
+        buildHandle = OeaCloneBuildClient.build(app, requested, object : OeaCloneBuildClient.Callback {
+            override fun onBuilt(built: OeaHnsCloneInstall.Prepared) {
+                if (cancelled) {
+                    OeaHnsCloneInstall.discardProducts(built.products)
+                    return
                 }
-                runOnUiThread {
-                    if (cancelled) return@runOnUiThread
-                    statusView.text = "Installing ${reconciled.displayLabel}…"
-                    detailView.text = "Android will show its own install confirmation. OEA cannot skip that prompt."
+                stageGatherMs = android.os.SystemClock.elapsedRealtime() - stageStartedAt
+                if (built.record != requested) OeaHnsStore.update(app, built.record)
+                installBuilt(app, reconciled.displayLabel, built)
+            }
+
+            override fun onFailed(error: Throwable) {
+                if (cancelled) return
+                OeaFaultShield.note("hns.clone.build", error)
+                val reason = if (error is OutOfMemoryError) {
+                    "The isolated clone builder reached Android's memory limit while parsing this APK. " +
+                        "Home and the original app stayed running, and nothing was installed. " +
+                        (error.message ?: "ARSCLib could not index the resource/DEX table.")
+                } else {
+                    error.message ?: error.javaClass.simpleName
+                }
+                fail("Could not build ${reconciled.displayLabel}: $reason")
+            }
+        })
+    }
+
+    /** PackageInstaller IPC stays on a worker in Home's process after :clone returns the signed files. */
+    private fun installBuilt(
+        app: android.content.Context,
+        displayLabel: String,
+        built: OeaHnsCloneInstall.Prepared
+    ) {
+        statusView.text = "Installing $displayLabel…"
+        detailView.text = "Android will show its own install confirmation. OEA cannot skip that prompt."
+        cloneThread = thread(name = "hns-install-${built.record.id}") {
+            try {
+                if (cancelled || Thread.currentThread().isInterrupted) {
+                    OeaHnsCloneInstall.discardProducts(built.products)
+                    return@thread
                 }
                 val pending = OeaHnsCloneInstall.resultIntent(
-                    app, cloneId, built.report.clonePackage, repairQueue()
+                    app, built.record.id, built.report.clonePackage, repairQueue()
                 )
-                if (cancelled) {
-                    built.products.forEach { it.file.delete() }
-                    return@thread
-                }
                 OeaHnsCloneInstall.install(app, built, pending)
                 stageCommitMs = android.os.SystemClock.elapsedRealtime() - stageStartedAt - stageGatherMs
                 android.util.Log.i(
                     "OeaHns",
-                    "clone ${reconciled.displayLabel} (${built.report.clonePackage}) " +
+                    "clone $displayLabel (${built.report.clonePackage}) " +
                         "patch+sign=${stageGatherMs}ms session=${stageCommitMs}ms; " +
                         built.report.notes.joinToString(" | ")
                 )
@@ -224,16 +250,12 @@ class OeaHnsCloneInstallActivity : Activity() {
                         detailView.text = "Waiting for Android to verify and install the independent package…"
                     }
                 }
-            } catch (t: Throwable) {
-                prepared?.products?.forEach { runCatching { it.file.delete() } }
+            } catch (error: Throwable) {
+                OeaHnsCloneInstall.discardProducts(built.products)
                 if (cancelled) return@thread
-                OeaFaultShield.note("hns.clone.build", t)
-                val reason = when (t) {
-                    is OutOfMemoryError -> "This app's DEX/resource tables need more memory than Android gave OEA. " +
-                        "Close other apps and retry; the original app and Pocket are unaffected."
-                    else -> t.message ?: t.javaClass.simpleName
-                }
-                runOnUiThread { if (!cancelled) fail("Could not build ${reconciled.displayLabel}: $reason") }
+                OeaFaultShield.note("hns.clone.install", error)
+                val reason = error.message ?: error.javaClass.simpleName
+                runOnUiThread { if (!cancelled) fail("Could not install $displayLabel: $reason") }
             }
         }
     }

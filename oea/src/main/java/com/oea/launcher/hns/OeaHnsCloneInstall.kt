@@ -98,7 +98,11 @@ internal object OeaHnsCloneInstall {
      * `.apk` the user imported, because both end up in the same place: one or more
      * APKs that all declare the same clone package.
      */
-    fun gather(context: Context, record: OeaHnsStore.CloneRecord): Prepared {
+    fun gather(
+        context: Context,
+        record: OeaHnsStore.CloneRecord,
+        buildDir: File? = null
+    ): Prepared {
         val app = context.applicationContext
         val splits = ArrayList<OeaApkCloner.Split>()
 
@@ -126,10 +130,13 @@ internal object OeaHnsCloneInstall {
             runCatching { app.packageManager.getPackageInfo(record.sourcePackage, 0).lastUpdateTime }
                 .getOrDefault(0L)
         }
-        if (sourceUpdatedAt != record.sourceLastUpdateTime) {
-            OeaHnsStore.update(app, record.copy(sourceLastUpdateTime = sourceUpdatedAt))
-        }
-        val workDir = File(File(app.cacheDir, "hns_clone_work"), record.id)
+        // Do not write SharedPreferences here: production gather runs in the
+        // isolated :clone process, where Android's preference cache is separate.
+        // The updated record travels back in Prepared and Home persists it.
+        val updatedRecord = if (sourceUpdatedAt != record.sourceLastUpdateTime) {
+            record.copy(sourceLastUpdateTime = sourceUpdatedAt)
+        } else record
+        val workDir = buildDir ?: File(File(app.cacheDir, "hns_clone_work"), record.id)
         OeaApkCloner.cleanUp(workDir)
         val (products, report) = OeaApkCloner.clone(
             splits = splits,
@@ -139,13 +146,22 @@ internal object OeaHnsCloneInstall {
             secret = record.secret
         )
         val signed = OeaApkV2Signer.sha1(identity.certificate.encoded)
-        return Prepared(record, products, report, signed)
+        return Prepared(updatedRecord, products, report, signed)
     }
 
     /**
      * Writes [prepared] into a fresh install session and commits it. [result] is the
      * PendingIntent Android reports into; the status arrives as an intent extra.
      */
+    /** Deletes only products from that request; a per-build empty directory may go too. */
+    fun discardProducts(products: List<OeaApkCloner.Product>) {
+        products.forEach { product ->
+            runCatching { product.file.delete() }
+            val parent = product.file.parentFile
+            if (parent != null && parent.name.startsWith("build-")) runCatching { parent.delete() }
+        }
+    }
+
     fun install(context: Context, prepared: Prepared, result: PendingIntent): Int {
         val app = context.applicationContext
         val installer = app.packageManager.packageInstaller
@@ -181,7 +197,7 @@ internal object OeaHnsCloneInstall {
             // The session copied every APK while it was open, so the clones in the
             // cache are only taking space now. A large app leaves ~80 MB here per
             // clone otherwise, and nothing ever came back for it.
-            prepared.products.forEach { runCatching { it.file.delete() } }
+            discardProducts(prepared.products)
         }
         return sessionId
     }

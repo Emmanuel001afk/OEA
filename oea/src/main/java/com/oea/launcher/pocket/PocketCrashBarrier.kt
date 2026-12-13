@@ -2,6 +2,8 @@ package com.oea.launcher.pocket
 
 import android.util.Log
 import com.oea.launcher.fault.OeaFaultShield
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArraySet
 
 /**
  * Which step of opening a pocket instance a guard or report is about.
@@ -26,6 +28,26 @@ internal enum class Stage {
     WATCHDOG
 }
 
+/** Keeps the real root cause visible beneath coroutine/framework wrapper errors. */
+internal fun pocketFaultMessage(error: Throwable): String {
+    val base = error.message.orEmpty()
+    val seen = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Throwable, Boolean>())
+    seen += error
+    val causes = ArrayList<String>()
+    var current = error.cause
+    while (current != null && current !in seen && causes.size < 6) {
+        seen += current
+        val detail = current.message?.lineSequence()?.firstOrNull()?.trim().orEmpty()
+        causes += current.javaClass.name + if (detail.isEmpty()) "" else ": $detail"
+        current = current.cause
+    }
+    return if (causes.isEmpty()) base else {
+        val root = "caused by " + causes.last()
+        val chain = if (causes.size > 1) " (" + causes.dropLast(1).joinToString(" <- ") + ")" else ""
+        root + chain + (if (base.isBlank()) "" else " | $base")
+    }.take(1_500)
+}
+
 /**
  * One contained pocket failure: what crashed, where, and in whose code.
  *
@@ -45,7 +67,7 @@ internal data class CrashReport(
 ) {
     companion object {
         fun of(recordId: String, stage: Stage, error: Throwable, threadName: String? = null): CrashReport {
-            val frames = error.stackTrace.map { "${it.className}.${it.methodName}(${it.fileName}:${it.lineNumber})" }
+            val frames = diagnosticFrames(error)
             val top = frames.firstOrNull()?.let { " at $it" } ?: ""
             val where = stage.name.lowercase()
             return CrashReport(
@@ -53,9 +75,28 @@ internal data class CrashReport(
                 stage = stage,
                 component = (threadName?.let { "thread $it · " } ?: "") + where + top,
                 errorClass = error.javaClass.name,
-                message = error.message.orEmpty(),
-                frames = frames.take(12)
+                message = pocketFaultMessage(error),
+                frames = frames
             )
+        }
+
+        private fun diagnosticFrames(error: Throwable): List<String> {
+            val out = ArrayList<String>(24)
+            val seen = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Throwable, Boolean>())
+            var current: Throwable? = error
+            var depth = 0
+            while (current != null && current !in seen && depth < 6 && out.size < 24) {
+                seen += current
+                if (depth > 0) out += "Caused by: ${current.javaClass.name}"
+                current.stackTrace.take(if (depth == 0) 8 else 6).forEach { frame ->
+                    if (out.size < 24) {
+                        out += "${frame.className}.${frame.methodName}(${frame.fileName}:${frame.lineNumber})"
+                    }
+                }
+                current = current.cause
+                depth++
+            }
+            return out
         }
     }
 }
@@ -84,6 +125,75 @@ internal data class CrashReport(
 internal object PocketCrashBarrier {
 
     private const val TAG = "PocketCrash"
+
+    private data class SessionListener(
+        val recordId: String,
+        val callback: (CrashReport, Throwable) -> Unit
+    )
+
+    private val sessionListeners = ConcurrentHashMap<ClassLoader, CopyOnWriteArraySet<SessionListener>>()
+
+    /** Registers one live window; the returned action removes only that window. */
+    fun registerSession(
+        loader: ClassLoader,
+        recordId: String,
+        callback: (CrashReport, Throwable) -> Unit
+    ): () -> Unit {
+        val listener = SessionListener(recordId, callback)
+        val listeners = sessionListeners.computeIfAbsent(loader) { CopyOnWriteArraySet() }
+        listeners += listener
+        return {
+            listeners.remove(listener)
+            if (listeners.isEmpty()) sessionListeners.remove(loader, listeners)
+        }
+    }
+
+    fun unregisterSession(loader: ClassLoader) {
+        sessionListeners.remove(loader)
+    }
+
+    /**
+     * Called before OeaFaultShield classifies an uncaught worker fault. Guest
+     * coroutine/executor threads inherit the Pocket TCCL; an app-specific stack
+     * class is a conservative fallback when an OEM/library resets that TCCL.
+     * Returns false for every ordinary OEA/system thread.
+     */
+    fun handleUncaught(thread: Thread, error: Throwable): Boolean = runCatching {
+        val loader = findSessionLoader(thread, error) ?: return false
+        val listeners = sessionListeners[loader]?.toList().orEmpty()
+        if (listeners.isEmpty()) return false
+        val published = HashSet<String>()
+        listeners.forEach { listener ->
+            val report = CrashReport.of(listener.recordId, Stage.THREAD, error, thread.name)
+            if (published.add(listener.recordId)) publish(report, error)
+            runCatching { listener.callback(report, error) }
+        }
+        true
+    }.getOrDefault(false)
+
+    private fun findSessionLoader(thread: Thread, error: Throwable): ClassLoader? {
+        var contextLoader = thread.contextClassLoader
+        while (contextLoader != null) {
+            if (sessionListeners.containsKey(contextLoader)) return contextLoader
+            contextLoader = contextLoader.parent
+        }
+        if (sessionListeners.isEmpty()) return null
+        val sharedPrefixes = listOf(
+            "java.", "javax.", "kotlin.", "kotlinx.", "android.", "androidx.",
+            "dalvik.", "libcore.", "com.oea.", "org.json.", "okhttp3.", "okio."
+        )
+        val frames = generateSequence(error) { it.cause }
+            .take(6).flatMap { it.stackTrace.asSequence() }.take(32)
+        for (frame in frames) {
+            val name = frame.className
+            if (sharedPrefixes.any(name::startsWith)) continue
+            val matches = sessionListeners.keys.filter { loader ->
+                runCatching { Class.forName(name, false, loader); true }.getOrDefault(false)
+            }
+            if (matches.size == 1) return matches.first()
+        }
+        return null
+    }
 
     /**
      * Runs [block] and returns null on success, or the contained report.

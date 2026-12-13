@@ -6,6 +6,8 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Containment is the hard requirement: a pocket fault is logged with the
@@ -140,6 +142,101 @@ class PocketCrashBarrierTest {
         assertFalse(state.ready())
         assertFalse(state.fail())
         assertEquals(PocketSessionState.State.IDLE, state.state)
+    }
+
+    @Test
+    fun hostOutcomeGateSuppressesStartupThreadDuplicatesAndLateCallbacksAfterCancel() {
+        val startupCrash = PocketOutcomeGate()
+        // A worker fails during Application.onCreate; startup completion and the
+        // queued worker report race to tell the host. Only one may win.
+        assertTrue(startupCrash.claimFailure())
+        assertFalse(startupCrash.claimFailure())
+        assertFalse(startupCrash.claimReady())
+
+        val running = PocketOutcomeGate()
+        assertTrue(running.claimReady())
+        assertFalse(running.claimReady())
+        assertTrue(running.claimFailure())
+        assertFalse(running.claimFailure())
+
+        val cancelled = PocketOutcomeGate()
+        cancelled.cancel()
+        assertFalse(cancelled.claimReady())
+        assertFalse(cancelled.claimFailure())
+    }
+
+    @Test
+    fun watchdogTransitionAndReadyHaveExactlyOneWinner() {
+        repeat(200) {
+            val state = PocketSessionState()
+            assertTrue(state.begin())
+            val readyWon = AtomicBoolean(false)
+            val timeoutWon = AtomicBoolean(false)
+            val start = CountDownLatch(1)
+            val readyThread = Thread {
+                start.await()
+                if (state.ready()) readyWon.set(true)
+            }
+            val timeoutThread = Thread {
+                start.await()
+                if (state.failStarting()) timeoutWon.set(true)
+            }
+            readyThread.start(); timeoutThread.start()
+            start.countDown()
+            readyThread.join(2_000); timeoutThread.join(2_000)
+            assertFalse(readyThread.isAlive || timeoutThread.isAlive)
+            assertTrue(readyWon.get() xor timeoutWon.get())
+            if (readyWon.get()) {
+                assertEquals(PocketSessionState.State.RUNNING, state.state)
+                assertFalse(state.failStarting())
+            } else {
+                assertEquals(PocketSessionState.State.FAILED, state.state)
+                assertFalse(state.ready())
+            }
+        }
+    }
+
+    @Test
+    fun aClosedSessionCannotPublishAWatchdogTransition() {
+        val state = PocketSessionState()
+        state.begin()
+        state.close()
+        assertFalse(state.failStarting())
+        assertEquals(PocketSessionState.State.CLOSED, state.state)
+    }
+
+    @Test
+    fun guestLoaderOwnershipClosesEveryWindowSharingThatApplicationOnlyOncePerWindow() {
+        val loader = object : ClassLoader(null) {}
+        val calls = ArrayList<String>()
+        val first = PocketCrashBarrier.registerSession(loader, "r1") { report, _ -> calls += report.recordId }
+        val second = PocketCrashBarrier.registerSession(loader, "r1") { report, _ -> calls += report.recordId }
+        val otherLoader = object : ClassLoader(null) {}
+        val third = PocketCrashBarrier.registerSession(otherLoader, "r2") { report, _ -> calls += report.recordId }
+        try {
+            val guest = Thread { }.apply {
+                name = "DefaultDispatcher-worker-5"
+                contextClassLoader = loader
+            }
+            val root = IllegalStateException("BiliBili database initialisation failed")
+            val wrapper = RuntimeException("Fatal exception in coroutines machinery. " + "x".repeat(500), root)
+            assertTrue(PocketCrashBarrier.handleUncaught(guest, wrapper))
+            assertEquals(listOf("r1", "r1"), calls)
+            first()
+            calls.clear()
+            assertTrue(PocketCrashBarrier.handleUncaught(guest, root))
+            assertEquals(listOf("r1"), calls)
+            val message = pocketFaultMessage(wrapper)
+            assertTrue(message, message.startsWith("caused by java.lang.IllegalStateException: BiliBili"))
+            val report = CrashReport.of("r1", Stage.THREAD, wrapper, guest.name)
+            assertTrue(report.frames.any { it.startsWith("Caused by: java.lang.IllegalStateException") })
+        } finally {
+            first(); second(); third()
+            PocketCrashBarrier.unregisterSession(loader)
+            PocketCrashBarrier.unregisterSession(otherLoader)
+        }
+        val ordinary = Thread { }.apply { contextClassLoader = loader }
+        assertFalse(PocketCrashBarrier.handleUncaught(ordinary, RuntimeException("late")))
     }
 
     // ------------------------------------------------------------------- watchdog

@@ -223,7 +223,9 @@ internal object OeaApkCloner {
                             zip.getInputStream(entry).use { input ->
                                 when {
                                     isTable -> {
-                                        val result = OeaCloneBinaryRewriter.rewriteResources(input, transformed, plan)
+                                        val result = OeaCloneBinaryRewriter.rewriteResources(
+                                            input, transformed, entry.size, plan
+                                        )
                                         notes += "resources.arsc: ${result.renamedPackages} package block(s) renamed, " +
                                             "${result.changedStrings} package/authority string(s) updated"
                                         useTransformed = true

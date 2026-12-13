@@ -2,10 +2,13 @@ package com.oea.launcher.pocket
 
 import android.app.Activity
 import android.app.Application
+import android.content.ContentProvider
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
+import android.content.pm.ProviderInfo
 import android.content.res.Resources
 import android.os.Bundle
 import android.os.Looper
@@ -47,7 +50,8 @@ internal class PocketEnvironment private constructor(
     val identity: PocketIdentity,
     val loader: ClassLoader,
     val pocketResources: Resources,
-    val applicationInfo: ApplicationInfo
+    val applicationInfo: ApplicationInfo,
+    private val startupProviders: List<ProviderInfo>
 ) {
     @Volatile
     var application: Application? = null
@@ -58,6 +62,7 @@ internal class PocketEnvironment private constructor(
     internal var intentRouter: ((Intent, Bundle?) -> Boolean)? = null
 
     private val preferenceStores = ConcurrentHashMap.newKeySet<Pair<String, Boolean>>()
+    private val liveProviders = ArrayList<ContentProvider>()
     private val componentFactory: Any? by lazy { createComponentFactory() }
 
     /** Main-thread only: returns the one Application for this Pocket. */
@@ -83,13 +88,30 @@ internal class PocketEnvironment private constructor(
                         .first { it.name == "attach" && it.parameterTypes.contentEquals(arrayOf(Context::class.java)) }
                         .apply { isAccessible = true }
                     invokeReflectively(attach, created, appContext)
+                    // Android's handleBindApplication installs main-process
+                    // providers after Application.attach and BEFORE onCreate.
+                    // FirebaseInitProvider and AndroidX Startup depend on this.
+                    installStartupProviders(appContext)
                     created.onCreate()
                 }
                 created
             } catch (error: Throwable) {
                 application = null
+                shutdownProviders()
                 throw unwrap(error)
             }
+        }
+    }
+
+    /** Resolves DEX metadata off main without running guest static initialisers. */
+    fun prepareProvidersOffMain() {
+        val appClass = applicationInfo.className?.takeIf { it.isNotBlank() }
+            ?: applicationInfo.name?.takeIf { it.isNotBlank() }
+        if (appClass != null && appClass != "android.app.Application") {
+            Class.forName(appClass, false, loader)
+        }
+        startupProviders.forEach { info ->
+            Class.forName(PocketComponentPolicy.className(packageName, info.name), false, loader)
         }
     }
 
@@ -157,6 +179,67 @@ internal class PocketEnvironment private constructor(
         }
     }
 
+    /**
+     * Starts only providers that belong to this app's main process. They are
+     * deliberately NOT registered in ActivityThread/ContentResolver's global
+     * authority map: a Pocket must never hijack or replace the original app's
+     * exported provider. Startup providers initialize against PocketContext;
+     * explicit resolver calls continue to Android's real installed provider.
+     */
+    private fun installStartupProviders(appContext: PocketContext) {
+        val attach = PocketFrameworkAccess.declaredMethods(ContentProvider::class.java)
+            .firstOrNull {
+                it.name == "attachInfo" && it.parameterTypes.contentEquals(
+                    arrayOf(Context::class.java, ProviderInfo::class.java)
+                )
+            }?.apply { isAccessible = true }
+            ?: throw IllegalStateException("ContentProvider.attachInfo is unavailable")
+        startupProviders.forEach { raw ->
+            val info = ProviderInfo(raw).apply {
+                name = PocketComponentPolicy.className(packageName, raw.name)
+                applicationInfo = this@PocketEnvironment.applicationInfo
+            }
+            val provider = instantiateProvider(info.name)
+            liveProviders += provider
+            invokeReflectively(attach, provider, appContext, info)
+        }
+    }
+
+    private fun instantiateProvider(className: String): ContentProvider = withPocketLoader(loader) {
+        val factory = componentFactory
+        if (factory != null && android.os.Build.VERSION.SDK_INT >= 28) {
+            val method = factory.javaClass.getMethod(
+                "instantiateProvider", ClassLoader::class.java, String::class.java
+            )
+            return@withPocketLoader invokeReflectively(method, factory, loader, className) as ContentProvider
+        }
+        Class.forName(className, true, loader)
+            .getDeclaredConstructor().newInstance() as? ContentProvider
+            ?: throw IllegalStateException("$className is not a ContentProvider")
+    }
+
+    private fun shutdownProviders() {
+        while (liveProviders.isNotEmpty()) {
+            val provider = liveProviders.removeAt(liveProviders.lastIndex)
+            runCatching {
+                provider.javaClass.getMethod("shutdown").invoke(provider)
+            }.onFailure {
+                android.util.Log.w("PocketEnvironment", "Provider shutdown failed for $packageName", it)
+            }
+        }
+    }
+
+    /** Main-thread cleanup for an explicit Pocket data reset. */
+    fun dispose() {
+        check(Looper.myLooper() == Looper.getMainLooper())
+        shutdownProviders()
+        application = null
+    }
+
+    /** Same source AssetManager/package table with Android's requested configuration. */
+    fun resourcesFor(configuration: android.content.res.Configuration): Resources =
+        Resources(pocketResources.assets, pocketResources.displayMetrics, configuration)
+
     /** Reflective by name so minSdk 26 never resolves the API-28 field/class. */
     private fun createComponentFactory(): Any? {
         if (android.os.Build.VERSION.SDK_INT < 28) return null
@@ -189,7 +272,10 @@ internal class PocketEnvironment private constructor(
             }.getOrNull() ?: appCtx
 
             val libDir = rawInfo.nativeLibraryDir?.takeIf { it.isNotBlank() }?.let { File(it) }
-            val loader = PocketRuntime.createClassLoader(apks.first(), apks.drop(1), libDir)
+            val loader = PocketRuntime.createClassLoader(
+                apks.first(), apks.drop(1), libDir,
+                nativeLoader = if (source !== appCtx) source.classLoader else null
+            )
             val resources = if (source !== appCtx) {
                 source.resources
             } else {
@@ -212,6 +298,27 @@ internal class PocketEnvironment private constructor(
                 android.util.Log.w("PocketEnvironment", "CE ApplicationInfo path was not available", it)
             }
             File(isolatedInfo.deviceProtectedDataDir, "files").mkdirs()
+            val applicationProcess = rawInfo.processName?.takeIf { it.isNotBlank() } ?: record.sourcePackage
+            val declaredProviders = runCatching {
+                appCtx.packageManager.getPackageInfo(record.sourcePackage, PackageManager.GET_PROVIDERS)
+                    .providers.orEmpty().toList()
+            }.getOrElse { error ->
+                android.util.Log.w("PocketEnvironment", "Could not read ${record.sourcePackage} providers", error)
+                emptyList()
+            }
+            val startupProviders = declaredProviders.filter { provider ->
+                PocketStartupPolicy.shouldStartInMainProcess(
+                    PocketStartupPolicy.ProviderContract(
+                        packageName = provider.packageName ?: record.sourcePackage,
+                        className = provider.name.orEmpty(),
+                        processName = provider.processName,
+                        enabled = provider.enabled,
+                        applicationEnabled = provider.applicationInfo?.enabled ?: rawInfo.enabled,
+                        multiprocess = provider.multiprocess
+                    ),
+                    applicationProcessName = applicationProcess
+                )
+            }
             return PocketEnvironment(
                 recordId = record.id,
                 packageName = record.sourcePackage,
@@ -220,7 +327,8 @@ internal class PocketEnvironment private constructor(
                 identity = identity,
                 loader = loader,
                 pocketResources = resources,
-                applicationInfo = isolatedInfo
+                applicationInfo = isolatedInfo,
+                startupProviders = startupProviders
             )
         }
 

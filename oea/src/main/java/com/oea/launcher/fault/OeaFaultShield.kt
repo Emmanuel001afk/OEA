@@ -10,6 +10,7 @@ import android.os.Looper
 import android.util.Log
 import com.oea.engine.core.OeaGuard
 import com.oea.launcher.data.OeaDataStore
+import com.oea.launcher.pocket.PocketCrashBarrier
 import java.io.File
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.atomic.AtomicInteger
@@ -175,6 +176,27 @@ object OeaFaultShield {
         startWatchdog()
     }
 
+    /**
+     * Minimal handler for `:clone`: no SharedPreferences, stall monitor or Home
+     * recovery in that process. Expected build failures are returned over IPC;
+     * anything escaping the service is logged and delegated to Android.
+     */
+    fun installIsolatedWorker() {
+        if (installed) return
+        installed = true
+        previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            Log.e(TAG, "Uncaught isolated worker fault on ${thread.name}", error)
+            val delegate = previous
+            if (delegate != null && delegate !== Thread.getDefaultUncaughtExceptionHandler()) {
+                delegate.uncaughtException(thread, error)
+            } else {
+                android.os.Process.killProcess(android.os.Process.myPid())
+                kotlin.system.exitProcess(10)
+            }
+        }
+    }
+
     /** Home calls this after its first successful attach, once per session. */
     fun noteHomeRendered() {
         homeRendered = true
@@ -254,6 +276,9 @@ object OeaFaultShield {
     // ------------------------------------------------------------- fault intake
 
     private fun onUncaught(thread: Thread, error: Throwable) {
+        // A guest worker belongs to its Pocket window, not generic "system".
+        // Never do this on main: an unwound main Looper must still escalate.
+        if (thread !== mainThread && PocketCrashBarrier.handleUncaught(thread, error)) return
         val kind = OeaFaultPolicy.classify(thread, mainThread, frontIsRecoverableScreen)
         val subsystem = subsystemOf(thread, error)
         if (thread === mainThread) {

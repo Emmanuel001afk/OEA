@@ -1851,6 +1851,29 @@ jobs:
           grep -Fq 'requestedClonePackage = clonePackageOf(record)' "$HCI"
           grep -Fq 'OeaCloneBinaryRewriter.rewriteResources' oea/src/main/java/com/oea/launcher/hns/OeaApkCloner.kt
           grep -Fq 'OeaCloneBinaryRewriter.rewriteDex' oea/src/main/java/com/oea/launcher/hns/OeaApkCloner.kt
+          # ARSCLib's growing BAOS/dual-graph verification used to exhaust the
+          # shared 128 MiB Home heap. Exact reads, streaming verification and a
+          # one-shot non-exported :clone service keep that heap out of Home.
+          CBR=oea/src/main/java/com/oea/launcher/hns/OeaCloneBinaryRewriter.kt
+          CBS=oea/src/main/java/com/oea/launcher/hns/OeaCloneBuildService.kt
+          CBP=oea/src/main/java/com/oea/launcher/hns/OeaCloneBuildProtocol.kt
+          grep -Fq 'readBytes(BlockReader(bytes))' "$CBR"
+          grep -Fq 'OeaResourceTableVerifier.packageNames(output)' "$CBR"
+          ! grep -Fq 'verify.readBytes(output)' "$CBR"
+          ! grep -Fq 'DexFile.read(input)' "$CBR"
+          grep -Fq 'rewriteDex(input, transformed, entry.size, plan)' oea/src/main/java/com/oea/launcher/hns/OeaApkCloner.kt
+          grep -Fq 'android:name="com.oea.launcher.hns.OeaCloneBuildService"' oea/src/main/AndroidManifest.xml
+          grep -Fq 'android:process=":clone"' oea/src/main/AndroidManifest.xml
+          grep -Fq 'class OeaCloneBuildService : Service()' "$CBS"
+          grep -Fq 'synchronized(BUILD_LOCK)' "$CBS"
+          grep -Fq 'build-${UUID.randomUUID()}' "$CBS"
+          grep -Fq 'cloneRecordUpdateIsValid(original, updated)' "$CBP"
+          grep -Fq 'OeaCloneBuildClient.build(app, requested' "$CIA"
+          ! grep -Fq 'OeaHnsCloneInstall.gather(' "$CIA"
+          grep -Fq 'OeaHnsStore.update(app, built.record)' "$CIA"
+          grep -Fq 'putBundle(RECORD, recordToBundle(record))' "$CBP"
+          ! grep -Fq 'putParcelable' "$CBP"
+          grep -Fq 'OeaFaultShield.installIsolatedWorker()' oea/src/main/java/com/oea/launcher/OeaApplication.kt
           grep -Fq 'fun clonePackageFor(sourcePackage: String, cloneId: String)' "$AXP"
           test -f oea/src/test/resources/axml/whatsapp-like-manifest.axml
           python3 tools/axml-walk.py oea/src/test/resources/axml/whatsapp-like-manifest.axml
@@ -1907,6 +1930,7 @@ jobs:
           if ! ./gradlew :oea:testDebugUnitTest \
             --tests 'com.oea.launcher.hns.OeaCloneRewritePlanTest' \
             --tests 'com.oea.launcher.hns.OeaCloneBinaryRewriterTest' \
+            --tests 'com.oea.launcher.hns.OeaCloneBuildProtocolTest' \
             --tests 'com.oea.launcher.hns.OeaApkClonerTest' \
             --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle-clone-binary.log"; then
             { grep -E '^e: |FAILED|AssertionError|Exception:|What went wrong' "$RUNNER_TEMP/gradle-clone-binary.log" || true; } | head -80 | while IFS= read -r line; do
@@ -1963,6 +1987,21 @@ jobs:
           grep -Fq 'proxy === args.firstOrNull()' "$PK/PocketClientBridge.kt"
           grep -Fq 'PocketStoragePolicy.child' "$PK/PocketContext.kt"
           grep -Fq 'performRestart' "$PK/PocketActivityStack.kt"
+          # An activity-alias is not a DEX class (Chrome's Main is the reported
+          # case). Keep its identity on the Intent, instantiate targetActivity.
+          grep -Fq 'target.instanceClassName' "$PK/PocketActivityStack.kt"
+          grep -Fq 'resolved.instanceClassName' "$PK/PocketSession.kt"
+          grep -Fq 'rawInfo.targetActivity' "$PK/PocketActivityStack.kt"
+          # Android's real startup/lifecycle order and guest worker ownership.
+          grep -Fq 'installStartupProviders(appContext)' "$PK/PocketEnvironment.kt"
+          grep -Fq 'environment.prepareProvidersOffMain()' "$PK/PocketSession.kt"
+          grep -Fq 'PocketCrashBarrier.registerSession(environment.loader' "$PK/PocketSession.kt"
+          grep -Fq 'PocketCrashBarrier.handleUncaught(thread, error)' oea/src/main/java/com/oea/launcher/fault/OeaFaultShield.kt
+          grep -Fq 'callActivityOnPostCreate(activity, null)' "$PK/PocketActivityStack.kt"
+          grep -Fq 'markWindowMounted(activity, decor)' "$PK/PocketActivityStack.kt"
+          grep -Fq 'state.failStarting()' "$PK/PocketSession.kt"
+          grep -Fq 'PocketMountDiagnostics.note(' "$PK/PocketSession.kt"
+          grep -Fq 'PocketLoaderCacheAction.RESTART_REQUIRED' "$PK/PocketSession.kt"
           grep -Fq 'PocketResultRouter.dispatch' oea/src/main/java/com/oea/launcher/hns/OeaHnsHostActivities.kt
           grep -Fq 'PocketResultHostKey(taskId, javaClass.name)' "$PK/PocketResultRouter.kt"
           grep -Fq 'controller?.onConfigurationChanged(newConfig)' oea/src/main/java/com/oea/launcher/hns/OeaHnsHostActivities.kt

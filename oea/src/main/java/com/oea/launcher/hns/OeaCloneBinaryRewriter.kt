@@ -1,6 +1,7 @@
 package com.oea.launcher.hns
 
 import com.reandroid.arsc.chunk.TableBlock
+import com.reandroid.arsc.io.BlockReader
 import com.reandroid.dex.id.StringId
 import com.reandroid.dex.id.TypeId
 import com.reandroid.dex.model.DexFile
@@ -11,16 +12,20 @@ import java.io.InputStream
 
 /** Coordinated resources.arsc and DEX package-semantic rewriting (ARSCLib 1.4.0). */
 internal object OeaCloneBinaryRewriter {
-    /** ARSCLib buffers and indexes one complete DEX; refuse impossible heap requests early. */
+    /** ARSCLib indexes one complete DEX; refuse impossible single-file requests early. */
     const val MAX_DEX_BYTES = 32L * 1024L * 1024L
 
     data class ResourceResult(val renamedPackages: Int, val changedStrings: Int)
     data class DexResult(val changedStrings: Int, val protectedClassNames: Int)
 
-    fun rewriteResources(input: InputStream, output: File, originalPlan: OeaCloneRewritePlan): ResourceResult {
+    fun rewriteResources(
+        input: InputStream,
+        output: File,
+        declaredBytes: Long,
+        originalPlan: OeaCloneRewritePlan
+    ): ResourceResult {
         output.delete()
-        val table = TableBlock()
-        table.readBytes(input)
+        val table = readTable(input, declaredBytes)
         val packages = table.listPackages().toList()
         require(packages.isNotEmpty()) { "resources.arsc has no package block" }
 
@@ -61,16 +66,21 @@ internal object OeaCloneBinaryRewriter {
             }
         }
         table.refreshFull()
-        table.writeBytes(output)
+        output.outputStream().buffered(64 * 1024).use { sink -> table.writeBytes(sink) }
 
-        // Independent read-back catches invalid offsets before Android sees the APK.
-        val verify = TableBlock()
-        verify.readBytes(output)
-        val names = verify.listPackages().map { it.name.orEmpty() }.toList()
+        // Check structure and package identity without constructing a second
+        // full ARSC graph beside `table` on a 128 MiB phone heap.
+        val names = OeaResourceTableVerifier.packageNames(output)
         check(names.count { it == originalPlan.newPackage || it.startsWith(originalPlan.newPackage + ".") } >= renamed) {
             "resources.arsc read-back did not retain the clone package identity"
         }
         return ResourceResult(renamed, changedStrings)
+    }
+
+    /** Keeps the exact input byte[] in a popped stack frame while ARSCLib builds its graph. */
+    private fun readTable(input: InputStream, declaredBytes: Long): TableBlock {
+        val bytes = OeaCloneHeapPolicy.readExact(input, declaredBytes, "resources.arsc")
+        return TableBlock().apply { readBytes(BlockReader(bytes)) }
     }
 
     fun rewriteDex(
@@ -84,7 +94,8 @@ internal object OeaCloneBinaryRewriter {
                 "OEA's safe per-file rewrite limit is ${MAX_DEX_BYTES / 1024 / 1024} MB"
         }
         output.delete()
-        val dex = DexFile.read(input)
+        val dex = readDexIfNeeded(input, declaredBytes, plan)
+            ?: return DexResult(changedStrings = 0, protectedClassNames = 0)
         try {
             val layouts = dex.map { it as DexLayout }
             val protectedByLayout = HashMap<DexLayout, Pair<Set<Int>, Set<String>>>(layouts.size)
@@ -130,6 +141,20 @@ internal object OeaCloneBinaryRewriter {
         } finally {
             dex.close()
         }
+    }
+
+    /**
+     * Reads once into the exact ZIP-declared size and avoids parsing a DEX at
+     * all when no ASCII package/authority token can occur in its string data.
+     */
+    private fun readDexIfNeeded(
+        input: InputStream,
+        declaredBytes: Long,
+        plan: OeaCloneRewritePlan
+    ): DexFile? {
+        val bytes = OeaCloneHeapPolicy.readExact(input, declaredBytes, "DEX")
+        if (!OeaCloneHeapPolicy.mayContainDexRewrite(bytes, plan)) return null
+        return DexFile.read(BlockReader(bytes))
     }
 
     private fun verifyDexEnvelope(file: File) {
