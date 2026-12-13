@@ -130,8 +130,15 @@ require(
     0 <= session.find("created.installRouting()") < session.find("environment.requireApplication()"),
     "Pocket routing must exist before Application.onCreate",
 )
-require("environment.externalIntentHandler" in context and "environment.navigationFaultHandler" in context,
-        "Context navigation must use contained external/fault handlers")
+require("environment.activeRouting" in context and "routing?.external" in context and "routing?.fault" in context,
+        "Context navigation must use one contained atomic routing snapshot")
+require("else if (!mayForwardExternalIntent(environment.packageName, intent))" in context and
+        "Contained navigation after Pocket teardown" in context,
+        "an absent router after teardown must consume self-intents and contain late failures")
+require("environment.uninstallRouting(environmentRouting)" in stack,
+        "closing a newer window must restore the surviving window router")
+require("resourceOverride = windowResources" in stack and "windowResources.updateConfiguration" in stack,
+        "each embedded Activity stack must own its pane-sized Resources")
 store = text(POCKET / "PocketStore.kt")
 require("awaitReaped(witnesses," in store and "Pocket data was NOT erased" in store,
         "Pocket reset/delete must await confirmed guest reaping and fail closed")

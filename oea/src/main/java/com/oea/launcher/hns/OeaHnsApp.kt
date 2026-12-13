@@ -26,6 +26,7 @@ import com.oea.launcher.model.OeaAppInfo
 import com.oea.launcher.multitask.OeaFloatingWindows
 import com.oea.launcher.multitask.OeaMultitaskTarget
 import com.oea.launcher.pocket.PocketStore
+import com.oea.launcher.pocket.supportsIsolatedPocketSurface
 import com.oea.launcher.runtime.OeaRuntime
 import com.oea.launcher.split.OeaSplitLauncher
 import com.oea.launcher.ui.OeaAppKit
@@ -79,7 +80,10 @@ object OeaHnsApp {
             body.removeAllViews()
             when (activeShell.nav?.selected ?: "clones") {
                 "pocket" -> {
-                    activeShell.bar.setSubtitle("In-process apps for Float & Split")
+                    activeShell.bar.setSubtitle(
+                        if (supportsIsolatedPocketSurface()) "Isolated Pocket apps for Float & Split"
+                        else "Compatibility Pocket apps · Android 8–12L"
+                    )
                     if (OeaHnsStore.lockClonesTab(host) && OeaAppLockStore.hasPin(host) && !clonesGateUnlocked) {
                         renderPinPromptCard(host, kit, body, "Pocket Locked", "Enter your H&S PIN to open Pocket.",
                             onSuccess = { typed -> clonesGateUnlocked = true; unlockedPin = typed; renderActive() },
@@ -346,9 +350,15 @@ object OeaHnsApp {
         onToast: (String) -> Unit, onReload: () -> Unit
     ) {
         val all = PocketStore.list(host).sortedByDescending { it.lastOpenedAt }
+        val rendererNote = if (supportsIsolatedPocketSurface()) {
+            " On this Android version, each Pocket UI runs in its own disposable process."
+        } else {
+            " Compatibility mode on Android 8–12L shares OEA's UI process: account data is separate, " +
+                "but native crashes are not process-isolated."
+        }
         kit.banner(body, R.drawable.oic_grid_view, "Pocket · Virtual Apps Inside OEA",
             "Pocket runs original signed APKs inside OEA with isolated account data. Nothing here is a patched " +
-                "clone or an Android-installed copy. One Pocket per original app.",
+                "clone or an Android-installed copy. One Pocket per original app." + rendererNote,
             OeaKit.Tone.INFO)
         body.addView(kit.primaryButton("+ Add Original App to Pocket", R.drawable.oic_add) {
             OeaOriginalAppPicker.show(host, kit, worker, OeaAppPickPurpose.POCKET) { app ->
@@ -413,7 +423,8 @@ object OeaHnsApp {
         card.addView(kit.text(record.displayLabel, 14f, kit.palette.text, OeaType.medium).apply {
             gravity = Gravity.CENTER; maxLines = 1; ellipsize = TextUtils.TruncateAt.END
         })
-        card.addView(kit.text("In-process Pocket", 11f, kit.palette.textSecondary).apply {
+        val engineBadge = if (supportsIsolatedPocketSurface()) "Isolated UI Pocket" else "Compatibility Pocket"
+        card.addView(kit.text(engineBadge, 11f, kit.palette.textSecondary).apply {
             gravity = Gravity.CENTER; setPadding(0, kit.dp(2), 0, kit.dp(8))
         })
         card.addView(kit.primaryButton("Open Pocket") { OeaHnsHostActivity.open(host, target.id) },

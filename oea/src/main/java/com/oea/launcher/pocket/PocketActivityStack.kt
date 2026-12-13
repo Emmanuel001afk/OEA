@@ -105,6 +105,12 @@ internal class PocketActivityStack(
     private val externalRouter: (Intent, Bundle?) -> Unit = { intent, options ->
         launchExternal(intent, options, null, -1)
     }
+    private val environmentRouting = PocketEnvironment.Routing(router, externalRouter, onFault)
+
+    // Each embedded window owns its qualifiers. Sharing Environment's mutable
+    // Resources would let a Float resize overwrite a full-screen Activity.
+    @Suppress("DEPRECATION")
+    private val windowResources = environment.resourcesFor(baseContext.resources.configuration)
 
     private val instrumentation = object : Instrumentation() {
         // These framework virtual methods are @UnsupportedAppUsage and absent
@@ -150,9 +156,7 @@ internal class PocketActivityStack(
 
     /** Installed before Application.onCreate so startup navigation cannot escape Pocket. */
     fun installRouting() {
-        environment.intentRouter = router
-        environment.externalIntentHandler = externalRouter
-        environment.navigationFaultHandler = onFault
+        environment.installRouting(environmentRouting)
     }
 
     fun openInitial(intent: Intent): PocketMounted {
@@ -319,7 +323,8 @@ internal class PocketActivityStack(
             baseContext,
             environment.hostContext(),
             environment,
-            router
+            routingOverride = environmentRouting,
+            resourceOverride = windowResources
         )
         val token = PocketActivityToken()
         try {
@@ -609,9 +614,12 @@ internal class PocketActivityStack(
         }
         if (closed) return
         @Suppress("DEPRECATION")
-        environment.pocketResources.updateConfiguration(
-            Configuration(newConfig), environment.pocketResources.displayMetrics
-        )
+        windowResources.updateConfiguration(Configuration(newConfig), windowResources.displayMetrics)
+        if (externalTransport == null) {
+            // Compatibility renderer retains its historical Application-wide
+            // configuration; isolated windows keep qualifiers stack-local.
+            environment.updateConfiguration(newConfig)
+        }
         entries.toList().forEach { entry ->
             runCatching {
                 withPocketLoader(environment.loader) {
@@ -674,9 +682,7 @@ internal class PocketActivityStack(
         closed = true
         PocketResultRouter.cancelOwner(this)
         pendingLaunches.clear()
-        if (environment.intentRouter === router) environment.intentRouter = null
-        if (environment.externalIntentHandler === externalRouter) environment.externalIntentHandler = null
-        if (environment.navigationFaultHandler === onFault) environment.navigationFaultHandler = null
+        environment.uninstallRouting(environmentRouting)
         root.removeAllViews()
         while (entries.isNotEmpty()) destroyTop(deliverResult = false)
     }

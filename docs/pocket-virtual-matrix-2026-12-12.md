@@ -60,6 +60,7 @@ Prerequisites:
 | 25 | Force an uncaught main fault, worker fault, native abort, startup block and post-start UI block | On API 33+ Home and the other Split pane stay responsive. Open/first-frame/heartbeat deadlines produce Retry/Close; Retry uses a fresh PID. Stability identifies record, stage, guest PID/process and component. |
 | 26 | Run an app with WebView login, GMS caller-identity checks, push/FCM, alarm/job, `android:process`, or Play Integrity | Per-process WebView suffix is used on API 33+. Record remaining UID/package/process-name and service limitations honestly; containment must not be claimed as GMS/WhatsApp/Play Integrity compatibility. |
 | 27 | Stage-B experiment in OEA Settings (optional diagnostic only) | Clearly labelled experiment runs independently. No normal Float/Split path depends on Stage-B or creates a projection session. |
+| 28 | Open one Pocket in Float and full-screen with different bounds; from a fixture's Application, navigate to a self Activity, close the full-screen window, then repeat from the still-open Float | Each Activity keeps its own size/orientation qualifiers. Closing the newest window restores the surviving window's router; no self-intent escapes to ATMS or becomes a cross-UID SecurityException. |
 
 ## Build and sign-off gates
 

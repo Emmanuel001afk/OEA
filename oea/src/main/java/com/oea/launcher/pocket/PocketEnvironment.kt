@@ -13,6 +13,7 @@ import android.content.res.Configuration
 import android.content.res.Resources
 import android.os.Bundle
 import android.os.Looper
+import android.util.DisplayMetrics
 import java.io.File
 import java.lang.reflect.InvocationTargetException
 import java.util.concurrent.ConcurrentHashMap
@@ -30,7 +31,9 @@ internal inline fun <T> withPocketLoader(loader: ClassLoader, block: () -> T): T
 }
 
 /**
- * Process-wide state shared by every window of ONE Pocket record.
+ * Process-wide Application/loader/provider state shared by every window of ONE
+ * Pocket record. Each ActivityStack owns its window Resources and publishes an
+ * atomic Routing snapshot; closing the newest restores the surviving window.
  *
  * Android already has the installed source APK's verified package table,
  * split-aware resources and native-library layout. `createPackageContext`
@@ -58,15 +61,33 @@ internal class PocketEnvironment private constructor(
     var application: Application? = null
         private set
 
-    /** Latest live window's routers, including Application.onCreate navigation. */
-    @Volatile
-    internal var intentRouter: ((Intent, Bundle?) -> Boolean)? = null
+    internal data class Routing(
+        val route: (Intent, Bundle?) -> Boolean,
+        val external: (Intent, Bundle?) -> Unit,
+        val fault: (Stage, Throwable) -> Unit
+    )
 
+    /** One atomic snapshot for Application/Context calls during window hand-off. */
     @Volatile
-    internal var externalIntentHandler: ((Intent, Bundle?) -> Unit)? = null
+    internal var activeRouting: Routing? = null
+        private set
+    private val routings = PocketLatestRouter<Routing>()
 
-    @Volatile
-    internal var navigationFaultHandler: ((Stage, Throwable) -> Unit)? = null
+    @Synchronized
+    fun installRouting(routing: Routing) {
+        routings.install(routing)
+        publishRouting()
+    }
+
+    @Synchronized
+    fun uninstallRouting(routing: Routing) {
+        routings.uninstall(routing)
+        publishRouting()
+    }
+
+    private fun publishRouting() {
+        activeRouting = routings.current()
+    }
 
     private val preferenceStores = ConcurrentHashMap.newKeySet<Pair<String, Boolean>>()
     private val liveProviders = ArrayList<ContentProvider>()
@@ -250,8 +271,10 @@ internal class PocketEnvironment private constructor(
     }
 
     /** Same source AssetManager/package table with Android's requested configuration. */
-    fun resourcesFor(configuration: android.content.res.Configuration): Resources =
-        Resources(pocketResources.assets, pocketResources.displayMetrics, configuration)
+    fun resourcesFor(configuration: android.content.res.Configuration): Resources {
+        val metrics = DisplayMetrics().apply { setTo(pocketResources.displayMetrics) }
+        return Resources(pocketResources.assets, metrics, Configuration(configuration))
+    }
 
     /** Reflective by name so minSdk 26 never resolves the API-28 field/class. */
     private fun createComponentFactory(): Any? {

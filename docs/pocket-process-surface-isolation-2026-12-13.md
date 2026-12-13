@@ -96,6 +96,10 @@ guest Looper on Back, resize, lifecycle, heartbeat or Close.
 - Self-package routing is now unconditional for both Instrumentation overloads
   and is installed before `Application.onCreate()`. Startup self-intents queue
   until the initial Activity is mounted; teardown self-intents are consumed.
+  Same-record windows publish an atomic latest-active routing snapshot, and
+  closing the newest restores the surviving window instead of leaving a null
+  router. Each ActivityStack also owns pane-sized `Resources`, so one surface's
+  resize cannot overwrite another surface's configuration qualifiers.
 
 ### Death, retry and data reset
 

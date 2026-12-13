@@ -145,6 +145,18 @@ internal fun pocketWebViewSuffix(recordId: String): String {
     return "oea_pocket_" + safe.ifEmpty { UUID.nameUUIDFromBytes(recordId.toByteArray()).toString().replace("-", "") }
 }
 
+/** Latest-active router with restoration of the surviving window on close. */
+internal class PocketLatestRouter<T> {
+    private val active = ArrayList<T>()
+    @Synchronized fun install(value: T) {
+        active.remove(value)
+        active += value
+    }
+    @Synchronized fun uninstall(value: T) { active.remove(value) }
+    @Synchronized fun current(): T? = active.lastOrNull()
+    @Synchronized fun size(): Int = active.size
+}
+
 internal enum class PocketNavigationDisposition { ROUTE_INTERNAL, CONSUME_CLOSED, FORWARD_EXTERNAL }
 
 internal fun pocketNavigationDisposition(closed: Boolean, internal: Boolean): PocketNavigationDisposition = when {

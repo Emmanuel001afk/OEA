@@ -221,7 +221,7 @@ internal class PocketIsolatedMount(
             main.post {
                 if (!active(owner) || owner.surfaceDetached || owner.frameReady) return@post
                 if (!owner.packageReady) {
-                    owner.pendingFirstFrame = diagnostics
+                    owner.pendingFirstFrame = diagnostics.orEmpty()
                     return@post
                 }
                 showFirstFrame(owner, diagnostics)
@@ -502,7 +502,9 @@ internal class PocketIsolatedMount(
             report = safe.report.copy(component = "$guestProcess(${safe.pid}) · ${safe.report.component}")
         )
         PocketCrashBarrier.publish(located.report, PocketRemoteException(located))
-        lastDiagnostics += " fault=${located.report.stage}:${located.report.errorClass}: ${located.report.message}"
+        lastDiagnostics = (lastDiagnostics +
+            " fault=${located.report.stage}:${located.report.errorClass}: ${located.report.message}"
+        ).takeLast(6_000)
         PocketMountDiagnostics.note(
             record.id, record.displayLabel, "isolated-failed:${located.report.stage}", lastDiagnostics
         )

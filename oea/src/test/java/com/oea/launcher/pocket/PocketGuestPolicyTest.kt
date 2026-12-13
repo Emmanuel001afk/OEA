@@ -151,6 +151,23 @@ class PocketGuestPolicyTest {
     }
 
     @Test
+    fun closingNewestWindowRestoresSurvivingApplicationRouter() {
+        val routers = PocketLatestRouter<String>()
+        routers.install("float")
+        routers.install("full")
+        routers.install("full") // duplicate install only brings it forward
+        assertEquals(2, routers.size())
+        assertEquals("full", routers.current())
+        routers.uninstall("full")
+        assertEquals("float", routers.current())
+        routers.install("split")
+        routers.uninstall("float") // removing a background host leaves latest intact
+        assertEquals("split", routers.current())
+        routers.uninstall("split")
+        assertNull(routers.current())
+    }
+
+    @Test
     fun paneSizingProducesRealResourceQualifiersAndBoundedRelayouts() {
         assertTrue(PocketGuestSizePolicy.valid(1, 1))
         assertTrue(PocketGuestSizePolicy.valid(8_192, 4_096))

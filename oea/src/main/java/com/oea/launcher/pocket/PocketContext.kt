@@ -33,7 +33,7 @@ internal class PocketContext(
     base: Context,
     hostAppContext: Context,
     private val environment: PocketEnvironment,
-    private val intentRouter: ((Intent, Bundle?) -> Boolean)? = null,
+    private val routingOverride: PocketEnvironment.Routing? = null,
     private val deviceProtected: Boolean = false,
     private val resourceOverride: Resources? = null
 ) : ContextWrapper(base) {
@@ -214,10 +214,19 @@ internal class PocketContext(
     override fun startActivity(intent: Intent) = startActivity(intent, null)
 
     override fun startActivity(intent: Intent, options: Bundle?) {
+        val routing = routingOverride ?: environment.activeRouting
         try {
-            val router = intentRouter ?: environment.intentRouter
-            if (router?.invoke(intent, options) == true) return
-            val external = environment.externalIntentHandler
+            val router = routing?.route
+            if (router != null) {
+                if (router(intent, options)) return
+            } else if (!mayForwardExternalIntent(environment.packageName, intent)) {
+                // A surviving Application thread after the last window closed
+                // has no owner stack. Absence of a router is never permission
+                // to launch the original package under OEA's UID.
+                android.util.Log.w("PocketContext", "Consumed unrouted Pocket self-intent after teardown")
+                return
+            }
+            val external = routing?.external
             if (external != null) {
                 external(Intent(intent), options)
                 return
@@ -229,8 +238,10 @@ internal class PocketContext(
             if (launchContext is Activity) launchContext.startActivity(outgoing, options)
             else launchContext.startActivity(outgoing)
         } catch (error: Throwable) {
-            val fault = environment.navigationFaultHandler ?: throw error
-            fault(Stage.NAVIGATE, unwrap(error))
+            val unwrapped = unwrap(error)
+            val fault = routing?.fault
+            if (fault != null) fault(Stage.NAVIGATE, unwrapped)
+            else android.util.Log.w("PocketContext", "Contained navigation after Pocket teardown", unwrapped)
         }
     }
 
@@ -280,7 +291,7 @@ internal class PocketContext(
         base: Context,
         deviceProtected: Boolean = this.deviceProtected,
         resources: Resources? = resourceOverride
-    ): PocketContext = PocketContext(base, host, environment, intentRouter, deviceProtected, resources)
+    ): PocketContext = PocketContext(base, host, environment, routingOverride, deviceProtected, resources)
 
     private fun ensure(file: File): File = file.apply { mkdirs() }
 
