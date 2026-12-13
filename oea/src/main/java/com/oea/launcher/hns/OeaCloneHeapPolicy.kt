@@ -126,7 +126,7 @@ internal object OeaResourceTableVerifier {
                 position += chunkSize - 8L
             }
         }
-        check(names.size == declaredPackages) {
+        check(names.size.toLong() == declaredPackages) {
             "resources.arsc declared $declaredPackages package(s), found ${names.size}"
         }
         names
