@@ -23,6 +23,14 @@ import com.oea.launcher.runtime.OeaRuntime
 class OeaApplication : Application() {
     override fun onCreate() {
         super.onCreate()
+        val process = currentProcessName()
+        // The isolated builder neither reads/writes Home preferences nor starts
+        // Home's watchdog, engines or receivers. Service errors return over IPC.
+        if (isCloneBuildProcess(process)) {
+            OeaFaultLog.persistence = false
+            OeaFaultShield.installIsolatedWorker()
+            return
+        }
         val store = runCatching { OeaDataStore.get(this) }.getOrNull()
         OeaFaultShield.install(this)
         OeaFaultLog.persistence = store?.faultLogEnabled() ?: true
@@ -48,5 +56,21 @@ class OeaApplication : Application() {
             OeaEngine.islandHost = OeaLauncherIslandHost(this)
             OeaGames.registerBuiltIns(this)
         }
+    }
+
+    private fun currentProcessName(): String? {
+        if (android.os.Build.VERSION.SDK_INT >= 28) return Application.getProcessName()
+        return runCatching {
+            java.io.File("/proc/self/cmdline").inputStream().use { input ->
+                val bytes = ByteArray(256)
+                val count = input.read(bytes)
+                if (count <= 0) null else String(bytes, 0, count, Charsets.UTF_8).substringBefore('\u0000')
+            }
+        }.getOrNull()
+    }
+
+    companion object {
+        internal fun isCloneBuildProcess(processName: String?): Boolean =
+            processName?.substringAfter(':', missingDelimiterValue = "") == "clone"
     }
 }

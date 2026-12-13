@@ -71,16 +71,30 @@ class OeaApkClonerTest {
         zip.closeEntry()
     }
 
+    private fun descriptorOnlyDexBytes(): ByteArray {
+        val dex = DexFile.createDefault()
+        val cls = dex.orCreateFirst.getOrCreateClass(TypeKey.parse("Lcom/whatsapp/Main;"))
+        cls.addAccessFlag(AccessFlag.PUBLIC)
+        cls.setSuperClass(TypeKey.create("Ljava/lang/Object;"))
+        dex.refreshFull()
+        val bytes = ByteArrayOutputStream().also { dex.write(it) }.toByteArray()
+        dex.close()
+        return bytes
+    }
+
     private fun makeApk(
         file: File, manifest: ByteArray, resources: ByteArray, dex: ByteArray? = null,
-        authenticator: ByteArray? = null
+        authenticator: ByteArray? = null, storedDex: Boolean = false
     ) {
         ZipOutputStream(file.outputStream().buffered()).use { zip ->
             zip.putNextEntry(ZipEntry("AndroidManifest.xml"))
             zip.write(manifest); zip.closeEntry()
             putStored(zip, "resources.arsc", resources)
             if (dex != null) {
-                zip.putNextEntry(ZipEntry("classes.dex")); zip.write(dex); zip.closeEntry()
+                if (storedDex) putStored(zip, "classes.dex", dex)
+                else {
+                    zip.putNextEntry(ZipEntry("classes.dex")); zip.write(dex); zip.closeEntry()
+                }
             }
             if (authenticator != null) {
                 zip.putNextEntry(ZipEntry("res/xml/authenticator.xml")); zip.write(authenticator); zip.closeEntry()
@@ -112,6 +126,37 @@ class OeaApkClonerTest {
             at = data + compressed
         }
         error("Local entry $wanted not found")
+    }
+
+    @Test
+    fun filteredDexIsCopiedByteForByteWithItsStoredCrcWhenRewriteEmitsNothing() {
+        val dir = Files.createTempDirectory("oea-apk-dex-copy").toFile()
+        try {
+            val source = dir.resolve("source.apk")
+            val originalDex = descriptorOnlyDexBytes()
+            makeApk(
+                source, resource("/axml/whatsapp-like-manifest.axml"), tableBytes(),
+                originalDex, storedDex = true
+            )
+            val target = OeaAxmlPatcher.clonePackageFor("com.whatsapp", "record-dex-copy")
+            val (products, _) = OeaApkCloner.clone(
+                splits = listOf(OeaApkCloner.Split("base.apk", source)),
+                identity = OeaHnsSigningIdentity.loadOrCreate(dir.resolve("signing")),
+                workDir = dir.resolve("work"),
+                requestedClonePackage = target
+            )
+            val apk = products.single().file
+            assertTrue(OeaApkSignature.verify(apk).verified)
+            assertTrue(originalDex.contentEquals(entry(apk, "classes.dex")))
+            ZipFile(apk).use { zip ->
+                val clonedDex = zip.getEntry("classes.dex")
+                assertEquals(ZipEntry.STORED, clonedDex.method)
+                assertEquals(CRC32().apply { update(originalDex) }.value, clonedDex.crc)
+                assertEquals(originalDex.size.toLong(), clonedDex.size)
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 
     @Test

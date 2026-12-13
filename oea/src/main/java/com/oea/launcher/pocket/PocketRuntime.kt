@@ -99,7 +99,8 @@ internal object PocketRuntime {
     fun createClassLoader(
         base: File,
         splits: List<File>,
-        libDir: File?
+        libDir: File?,
+        nativeLoader: ClassLoader? = null
     ): dalvik.system.BaseDexClassLoader {
         val parent = PocketRuntime::class.java.classLoader
         // BaseDexClassLoader, not PathClassLoader: PathClassLoader is final.
@@ -130,6 +131,17 @@ internal object PocketRuntime {
                     }
                 }
                 return super.loadClass(name, resolve)
+            }
+
+            override fun findLibrary(libraryName: String): String? {
+                super.findLibrary(libraryName)?.let { return it }
+                // With extractNativeLibs=false (and with ABI splits), Android's
+                // LoadedApk adds the page-aligned APK itself to the native search
+                // path; ApplicationInfo.nativeLibraryDir alone may not exist.
+                // Borrow ONLY path lookup from the source PathClassLoader. Code
+                // delegation remains Pocket's own app-first loader above.
+                return (nativeLoader as? dalvik.system.BaseDexClassLoader)
+                    ?.findLibrary(libraryName)
             }
         }
     }

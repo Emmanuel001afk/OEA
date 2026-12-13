@@ -34,7 +34,8 @@ internal class PocketContext(
     hostAppContext: Context,
     private val environment: PocketEnvironment,
     private val intentRouter: ((Intent, Bundle?) -> Boolean)? = null,
-    private val deviceProtected: Boolean = false
+    private val deviceProtected: Boolean = false,
+    private val resourceOverride: Resources? = null
 ) : ContextWrapper(base) {
 
     private val host = hostAppContext.applicationContext
@@ -51,7 +52,7 @@ internal class PocketContext(
     private val externalMedia by lazy { ensure(File(storageRoot, "external/media")) }
     private val obb by lazy { ensure(File(storageRoot, "obb")) }
 
-    override fun getResources(): Resources = environment.pocketResources
+    override fun getResources(): Resources = resourceOverride ?: environment.pocketResources
 
     override fun getAssets(): AssetManager = environment.pocketResources.assets
 
@@ -233,23 +234,43 @@ internal class PocketContext(
     // and display changes. Re-wrap every one: returning ContextImpl here would
     // silently restore OEA's package, resources and storage halfway through
     // view inflation.
-    override fun createConfigurationContext(overrideConfiguration: Configuration): Context =
-        wrap(baseContext.createConfigurationContext(overrideConfiguration))
+    override fun createConfigurationContext(overrideConfiguration: Configuration): Context {
+        val copy = Configuration(overrideConfiguration)
+        return wrap(
+            baseContext.createConfigurationContext(copy),
+            resources = environment.resourcesFor(copy)
+        )
+    }
 
-    override fun createDisplayContext(display: Display): Context =
-        wrap(baseContext.createDisplayContext(display))
+    override fun createDisplayContext(display: Display): Context {
+        val derived = baseContext.createDisplayContext(display)
+        val sourceResources = runCatching {
+            environment.sourceContext.createDisplayContext(display).resources
+        }.getOrElse {
+            Resources(
+                environment.pocketResources.assets,
+                derived.resources.displayMetrics,
+                Configuration(derived.resources.configuration)
+            )
+        }
+        return wrap(derived, resources = sourceResources)
+    }
 
     override fun createDeviceProtectedStorageContext(): Context =
         wrap(baseContext.createDeviceProtectedStorageContext(), deviceProtected = true)
 
     override fun createContextForSplit(splitName: String): Context {
         val knownSplits = environment.applicationInfo.splitNames?.toSet().orEmpty()
-        if (splitName.isBlank() || knownSplits.isEmpty() || splitName in knownSplits) return this
-        return wrap(environment.sourceContext.createContextForSplit(splitName))
+        if (splitName.isBlank() || splitName in knownSplits) return this
+        val split = environment.sourceContext.createContextForSplit(splitName)
+        return wrap(split, resources = split.resources)
     }
 
-    private fun wrap(base: Context, deviceProtected: Boolean = this.deviceProtected): PocketContext =
-        PocketContext(base, host, environment, intentRouter, deviceProtected)
+    private fun wrap(
+        base: Context,
+        deviceProtected: Boolean = this.deviceProtected,
+        resources: Resources? = resourceOverride
+    ): PocketContext = PocketContext(base, host, environment, intentRouter, deviceProtected, resources)
 
     private fun ensure(file: File): File = file.apply { mkdirs() }
 

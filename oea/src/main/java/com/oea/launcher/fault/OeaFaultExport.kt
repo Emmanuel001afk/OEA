@@ -7,6 +7,7 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.MediaStore
 import androidx.core.content.FileProvider
+import com.oea.launcher.pocket.PocketMountDiagnostics
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -93,6 +94,17 @@ internal object OeaFaultExport {
             context1.appendLine("Contained this session, by subsystem:")
             merged.entries.sortedByDescending { it.value }.forEach { (name, count) ->
                 context1.appendLine("  " + name + "  x" + count)
+            }
+        }
+        val pockets = PocketMountDiagnostics.snapshots()
+        if (pockets.isNotEmpty()) {
+            context1.appendLine("Recent Pocket mounts (diagnostic evidence, not additional faults):")
+            pockets.forEach { (id, snapshot) ->
+                context1.appendLine(
+                    "  [${SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date(snapshot.at))}] " +
+                        "$id (${snapshot.label}) ${snapshot.state}"
+                )
+                if (snapshot.detail.isNotBlank()) context1.appendLine("    " + snapshot.detail)
             }
         }
         val marker = "Records    : "

@@ -762,6 +762,13 @@
             android:taskAffinity="com.oea.launcher.hns.install"
             android:theme="@style/OeaPanelTheme"
             android:windowSoftInputMode="adjustResize" />
+        <!-- ARSCLib parses untrusted/large APK graphs in its own 128 MiB-class
+             heap. Only primitive Messenger replies and cache-file paths cross
+             back; Home and live Pockets never share this build heap. -->
+        <service
+            android:name="com.oea.launcher.hns.OeaCloneBuildService"
+            android:exported="false"
+            android:process=":clone" />
         <activity
             android:name="com.oea.launcher.hns.OeaHnsSplitActivity"
             android:exported="false"

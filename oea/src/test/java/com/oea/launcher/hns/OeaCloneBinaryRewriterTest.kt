@@ -90,6 +90,86 @@ class OeaCloneBinaryRewriterTest {
     }
 
     @Test
+    fun exactReadHandlesFragmentedStreamsWithoutGrowAndCopyReads() {
+        val source = ByteArray(3 * 1024 * 1024 + 17) { index -> (index * 31).toByte() }
+        val fragmented = object : java.io.InputStream() {
+            private var at = 0
+            override fun read(): Int = if (at < source.size) source[at++].toInt() and 0xff else -1
+            override fun read(target: ByteArray, offset: Int, length: Int): Int {
+                if (at >= source.size) return -1
+                val count = minOf(length, 137, source.size - at)
+                System.arraycopy(source, at, target, offset, count)
+                at += count
+                return count
+            }
+        }
+        val actual = OeaCloneHeapPolicy.readExact(fragmented, source.size.toLong(), "fixture.dex")
+        assertTrue(actual.contentEquals(source))
+    }
+
+    @Test
+    fun exactReadRejectsTruncationTrailingBytesAndZeroLengthDeclarations() {
+        val truncated = runCatching {
+            OeaCloneHeapPolicy.readExact(byteArrayOf(1, 2).inputStream(), 3L, "short.dex")
+        }.exceptionOrNull()
+        assertTrue(truncated is java.io.EOFException)
+        val trailing = runCatching {
+            OeaCloneHeapPolicy.readExact(byteArrayOf(1, 2, 3).inputStream(), 2L, "long.dex")
+        }.exceptionOrNull()
+        assertTrue(trailing is IllegalStateException)
+        val unknown = runCatching {
+            OeaCloneHeapPolicy.readExact(ByteArray(0).inputStream(), -1L, "unknown.dex")
+        }.exceptionOrNull()
+        assertTrue(unknown is IllegalArgumentException)
+    }
+
+    @Test
+    fun streamingResourceVerifierRejectsTruncatedChunksWithoutParsingAGraph() {
+        val dir = Files.createTempDirectory("oea-arsc-verifier").toFile()
+        try {
+            val malformed = dir.resolve("resources.arsc")
+            // Table header declares one package, followed by a package child
+            // whose chunk length exceeds the table boundary.
+            malformed.writeBytes(byteArrayOf(
+                2, 0, 12, 0, 32, 0, 0, 0, 1, 0, 0, 0,
+                0, 2, 12, 1, 100, 0, 0, 0
+            ))
+            val failure = runCatching { OeaResourceTableVerifier.packageNames(malformed) }
+                .exceptionOrNull()
+            assertTrue(failure is IllegalStateException)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun descriptorOnlyDexSkipsTheFullArscLibGraph() {
+        val source = DexFile.createDefault()
+        val layout = source.orCreateFirst
+        val dexClass = layout.getOrCreateClass(TypeKey.parse("Lcom/whatsapp/Main;"))
+        dexClass.addAccessFlag(AccessFlag.PUBLIC)
+        dexClass.setSuperClass(TypeKey.create("Ljava/lang/Object;"))
+        source.refreshFull()
+        val bytes = ByteArrayOutputStream().also { source.write(it) }.toByteArray()
+        source.close()
+
+        // Slashes in Lcom/whatsapp/Main; are not a dotted package literal. The
+        // cloner will copy this entry directly instead of indexing a whole DEX.
+        assertFalse(OeaCloneHeapPolicy.mayContainDexRewrite(bytes, plan))
+        val dir = Files.createTempDirectory("oea-dex-skip").toFile()
+        try {
+            val output = dir.resolve("classes.dex")
+            val result = bytes.inputStream().use {
+                OeaCloneBinaryRewriter.rewriteDex(it, output, bytes.size.toLong(), plan)
+            }
+            assertEquals(0, result.changedStrings)
+            assertFalse(output.exists())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun resourcePackageHeaderAndExactTableStringsAreRenamedAndReadable() {
         val table = TableBlock()
         val pkg = table.getOrCreatePackage(0x7f, "com.whatsapp")
@@ -103,10 +183,11 @@ class OeaCloneBinaryRewriterTest {
         try {
             val output = dir.resolve("resources.arsc")
             val result = bytes.inputStream().use {
-                OeaCloneBinaryRewriter.rewriteResources(it, output, plan)
+                OeaCloneBinaryRewriter.rewriteResources(it, output, bytes.size.toLong(), plan)
             }
             assertEquals(1, result.renamedPackages)
             assertEquals(2, result.changedStrings)
+            assertEquals(listOf(targetPackage), OeaResourceTableVerifier.packageNames(output))
             val verify = TableBlock()
             verify.readBytes(output)
             assertEquals(targetPackage, verify.pickOne().name)
