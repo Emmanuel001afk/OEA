@@ -3,11 +3,22 @@ package com.oea.launcher.pocket
 import android.content.Intent
 import android.content.res.Configuration
 import android.os.Build
+import androidx.annotation.ChecksSdkIntAtLeast
 import java.util.UUID
 import kotlin.math.roundToInt
 
-/** SDK gate for Android's public cross-process embedded-View surface API. */
-internal fun supportsIsolatedPocketSurface(sdkInt: Int = Build.VERSION.SDK_INT): Boolean = sdkInt >= 30
+internal const val POCKET_ISOLATED_SURFACE_MIN_SDK = 33
+
+/**
+ * API 31 added independent SurfacePackage copies; API 33 added the public
+ * configuration/detach bridge. Lower versions keep the compatibility renderer.
+ */
+@ChecksSdkIntAtLeast(api = POCKET_ISOLATED_SURFACE_MIN_SDK)
+internal fun supportsIsolatedPocketSurface(): Boolean =
+    supportsIsolatedPocketSurface(Build.VERSION.SDK_INT)
+
+internal fun supportsIsolatedPocketSurface(sdkInt: Int): Boolean =
+    sdkInt >= POCKET_ISOLATED_SURFACE_MIN_SDK
 
 internal object PocketGuestSlots {
     const val COUNT = 6

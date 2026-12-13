@@ -120,9 +120,9 @@ internal data class CrashReport(
  *    handler — delegation ends the process, which is the exact failure this
  *    object exists to prevent. The thread dies; OEA lives.
  *
- * This barrier contains JVM faults and formats remote reports. On API 30+ the
+ * This barrier contains JVM faults and formats remote reports. On API 33+ the
  * guest also runs in a disposable per-Pocket UI process, so native crashes die
- * outside Home. API 26–29 use the compatibility renderer, where native code
+ * outside Home. API 26–32 use the compatibility renderer, where native code
  * still shares Home's process and no runCatching pretends that is containable.
  */
 internal object PocketCrashBarrier {

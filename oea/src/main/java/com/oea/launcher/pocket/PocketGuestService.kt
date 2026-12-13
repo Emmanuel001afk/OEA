@@ -32,7 +32,7 @@ import kotlin.system.exitProcess
  * crashes, uncaught main faults and stuck Looper queues therefore end this PID,
  * not the launcher session.
  */
-@RequiresApi(30)
+@RequiresApi(33)
 abstract class PocketGuestService : Service() {
     private val tag = "PocketGuest"
     private val main = Handler(Looper.getMainLooper())
@@ -66,6 +66,7 @@ abstract class PocketGuestService : Service() {
 
         // Main-thread owned Android UI objects.
         var surfaceHost: SurfaceControlViewHost? = null
+        var hostToken: IBinder? = null
         var controlPackage: SurfaceControlViewHost.SurfacePackage? = null
         var windowContextOwner: Context? = null
         var openHandle: PocketSession.OpenHandle? = null
@@ -169,6 +170,41 @@ abstract class PocketGuestService : Service() {
             main.post { relayoutSession(session) }
         }
 
+        override fun rebindSurface(sessionId: String?, hostToken: IBinder?) {
+            val session = sessionId?.let(sessions::get) ?: return
+            main.post {
+                if (session.closed) return@post
+                try {
+                    check(hostToken != null && hostToken == session.hostToken) {
+                        "Pocket host window token changed while its SurfaceView was detached"
+                    }
+                    val surface = session.surfaceHost
+                        ?: throw IllegalStateException("Pocket has no retained SurfaceControlViewHost to rebind")
+                    sendSurfacePackage(session)
+                    val root = surface.view
+                        ?: throw IllegalStateException("Pocket SurfaceControlViewHost has no guest View")
+                    val observer = root.viewTreeObserver
+                    check(observer.isAlive) { "Pocket guest ViewTreeObserver is no longer alive" }
+                    observer.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
+                        override fun onPreDraw(): Boolean {
+                            if (root.viewTreeObserver.isAlive) {
+                                root.viewTreeObserver.removeOnPreDrawListener(this)
+                            }
+                            if (!session.closed) {
+                                runCatching {
+                                    session.callback.onFirstFrame("guest pre-draw after SurfaceView rebind")
+                                }
+                            }
+                            return true
+                        }
+                    })
+                    root.invalidate()
+                } catch (error: Throwable) {
+                    reportFailure(session, Stage.MOUNT, error)
+                }
+            }
+        }
+
         override fun setHostState(sessionId: String?, hostState: Int) {
             val session = sessionId?.let(sessions::get) ?: return
             session.hostState = hostState
@@ -253,6 +289,7 @@ abstract class PocketGuestService : Service() {
 
     private fun startSession(session: GuestSession, hostToken: IBinder) {
         if (session.closed) return
+        session.hostToken = hostToken
         try {
             val displayManager = getSystemService(DisplayManager::class.java)
             val display = displayManager?.getDisplay(session.displayId)
@@ -313,14 +350,7 @@ abstract class PocketGuestService : Service() {
                     if (session.closed) return@openAsync
                     surface.setView(view, session.width, session.height)
                     session.viewAttached = true
-                    val outbound = SurfaceControlViewHost.SurfacePackage(session.controlPackage!!)
-                    try {
-                        // Synchronous guest -> Home delivery transfers a parcelled
-                        // reference. SurfaceView owns Home's copy afterwards.
-                        session.callback.onReady(outbound)
-                    } finally {
-                        outbound.release()
-                    }
+                    sendSurfacePackage(session)
                 },
                 onFirstFrame = { detail ->
                     if (!session.closed) runCatching { session.callback.onFirstFrame(detail) }
@@ -341,6 +371,19 @@ abstract class PocketGuestService : Service() {
             }
         } catch (error: Throwable) {
             reportFailure(session, Stage.MOUNT, error)
+        }
+    }
+
+    private fun sendSurfacePackage(session: GuestSession) {
+        val retained = session.controlPackage
+            ?: throw IllegalStateException("Pocket has no retained SurfacePackage")
+        // API 31+ independent lifetime; the bridge is gated to API 33+ for the
+        // matching configuration/detach API. SurfaceView owns Home's copy.
+        val outbound = SurfaceControlViewHost.SurfacePackage(retained)
+        try {
+            session.callback.onReady(outbound)
+        } finally {
+            outbound.release()
         }
     }
 

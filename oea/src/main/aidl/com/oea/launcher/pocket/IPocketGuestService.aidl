@@ -28,6 +28,7 @@ oneway interface IPocketGuestService {
         IPocketGuestCallback callback
     );
     void relayout(String sessionId, int width, int height, in Configuration configuration);
+    void rebindSurface(String sessionId, IBinder hostToken);
     void setHostState(String sessionId, int hostState);
     void requestBack(String sessionId, long requestId);
     void heartbeat(String sessionId, long nonce);

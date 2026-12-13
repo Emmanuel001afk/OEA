@@ -215,7 +215,7 @@ object PocketStore {
         }
         val witnesses = try {
             PocketGuestProcessRegistry.closeRecordForReset(id).also {
-                // API 26–29 owns its environment in Home. Dispose it while
+                // API 26–32 owns its environment in Home. Dispose it while
                 // still on main; the disk phase below remains off-main.
                 PocketSession.reset(id)
             }

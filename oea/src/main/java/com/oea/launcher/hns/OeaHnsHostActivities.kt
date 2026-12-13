@@ -126,7 +126,7 @@ class OeaHnsHostActivity : Activity() {
                     val engineLabel = if (supportsIsolatedPocketSurface()) {
                         "Pocket · isolated UI process"
                     } else {
-                        "Pocket · Android 8–10 compatibility renderer"
+                        "Pocket · Android 8–12L compatibility renderer"
                     }
                     kit.sheet(target.displayLabel, engineLabel) { panel, dialog ->
                         val group = kit.group(panel)

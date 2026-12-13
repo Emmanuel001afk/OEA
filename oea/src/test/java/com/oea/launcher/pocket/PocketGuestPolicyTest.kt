@@ -17,7 +17,9 @@ class PocketGuestPolicyTest {
     fun publicEmbeddedSurfaceApiIsRequired() {
         assertFalse(supportsIsolatedPocketSurface(26))
         assertFalse(supportsIsolatedPocketSurface(29))
-        assertTrue(supportsIsolatedPocketSurface(30))
+        assertFalse(supportsIsolatedPocketSurface(30))
+        assertFalse(supportsIsolatedPocketSurface(31))
+        assertFalse(supportsIsolatedPocketSurface(32))
         assertTrue(supportsIsolatedPocketSurface(33))
         assertTrue(supportsIsolatedPocketSurface(36))
     }

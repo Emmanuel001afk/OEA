@@ -51,13 +51,13 @@ import java.io.File
 import java.util.UUID
 
 /**
- * Home-owned half of the Android 11+ Pocket surface bridge.
+ * Home-owned half of the Android 13+ Pocket surface bridge.
  *
  * The SurfaceView, loading/failure UI, deadlines, Back timeout and process
  * lease all live on Home's Looper. Every call into IPocketGuestService is
  * one-way; even a completely wedged guest can always be closed or replaced.
  */
-@RequiresApi(30)
+@RequiresApi(33)
 internal class PocketIsolatedMount(
     private val themedCtx: Context,
     private val appCtx: Context,
@@ -93,7 +93,8 @@ internal class PocketIsolatedMount(
     private inner class Attempt(
         val id: Int,
         val sessionId: String,
-        val lease: PocketGuestSlotAllocator.Lease
+        val lease: PocketGuestSlotAllocator.Lease,
+        val hostToken: IBinder
     ) {
         @Volatile var remotePid = 0
         @Volatile var terminal = false
@@ -101,6 +102,7 @@ internal class PocketIsolatedMount(
         var released = false
         var packageReady = false
         var frameReady = false
+        var surfaceDetached = false
         var pendingFirstFrame: String? = null
         var service: IPocketGuestService? = null
         var serviceBinder: IBinder? = null
@@ -179,10 +181,11 @@ internal class PocketIsolatedMount(
                 return
             }
             main.post {
-                if (!active(owner)) {
+                if (!active(owner) || owner.surfaceDetached) {
                     surfacePackage.release()
                     return@post
                 }
+                owner.frameTimeout?.let(main::removeCallbacks)
                 var transferred = false
                 try {
                     // SurfaceView takes ownership ONLY after this call succeeds.
@@ -216,7 +219,7 @@ internal class PocketIsolatedMount(
 
         override fun onFirstFrame(diagnostics: String?) {
             main.post {
-                if (!active(owner) || owner.frameReady) return@post
+                if (!active(owner) || owner.surfaceDetached || owner.frameReady) return@post
                 if (!owner.packageReady) {
                     owner.pendingFirstFrame = diagnostics
                     return@post
@@ -269,17 +272,36 @@ internal class PocketIsolatedMount(
 
     private val surfaceView = object : SurfaceView(themedCtx) {
         override fun onAttachedToWindow() {
-            super.onAttachedToWindow()
-            post {
-                if (startRequested) queueRelayout() else maybeStart()
+            if (attempt?.surfaceDetached == true) {
+                // Set this before SurfaceView.super computes requested visibility,
+                // so reattach cannot expose an empty host layer for one frame.
+                visibility = View.INVISIBLE
+                statePanel.visibility = View.VISIBLE
             }
+            super.onAttachedToWindow()
+            post { reconcileSurfaceAttachment() }
+        }
+
+        override fun onDetachedFromWindow() {
+            attempt?.let { owner ->
+                if (active(owner)) {
+                    // SurfaceView.super releases its child SurfacePackage here.
+                    // Keep the guest stack/SCVH alive and request a fresh package
+                    // when Split Swap/orientation attaches this View again.
+                    owner.surfaceDetached = true
+                    owner.packageReady = false
+                    owner.frameReady = false
+                    owner.pendingFirstFrame = null
+                    owner.frameTimeout?.let(main::removeCallbacks)
+                    stopHeartbeat(owner)
+                }
+            }
+            super.onDetachedFromWindow()
         }
 
         override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
             super.onSizeChanged(w, h, oldw, oldh)
-            if (w > 0 && h > 0) {
-                if (startRequested) queueRelayout() else post { maybeStart() }
-            }
+            if (w > 0 && h > 0) post { reconcileSurfaceAttachment() }
         }
     }.apply {
         // AOSP's setChildSurfacePackage contract: embedded input is delivered
@@ -337,6 +359,56 @@ internal class PocketIsolatedMount(
         startAttempt()
     }
 
+    private fun reconcileSurfaceAttachment() {
+        if (closed || !surfaceView.isAttachedToWindow) return
+        val owner = attempt
+        if (!startRequested || owner == null) {
+            maybeStart()
+            return
+        }
+        if (!PocketGuestSizePolicy.valid(surfaceView.width, surfaceView.height)) return
+        if (!owner.surfaceDetached) {
+            queueRelayout()
+            return
+        }
+        val token = surfaceView.hostToken ?: return
+        if (!active(owner)) return
+        if (token != owner.hostToken) {
+            fail(
+                owner,
+                localFailure(
+                    Stage.MOUNT,
+                    "Android attached this Pocket to a different window token; the old embedded input surface cannot be reused.",
+                    null
+                )
+            )
+            return
+        }
+        owner.surfaceDetached = false
+        owner.packageReady = false
+        owner.frameReady = false
+        owner.pendingFirstFrame = null
+        surfaceView.visibility = View.INVISIBLE
+        statePanel.visibility = View.VISIBLE
+        showLoading()
+        armFrameTimeout(owner, "${record.displayLabel} did not redraw within 8 seconds after its window was moved.")
+        sendRelayout(owner)
+        try {
+            owner.service?.rebindSurface(owner.sessionId, token)
+        } catch (error: Throwable) {
+            fail(owner, localFailure(Stage.MOUNT, "Could not reattach the retained Pocket surface", error))
+        }
+    }
+
+    private fun armFrameTimeout(owner: Attempt, message: String) {
+        owner.frameTimeout?.let(main::removeCallbacks)
+        val timeout = Runnable {
+            fail(owner, localFailure(Stage.MOUNT, message, null))
+        }
+        owner.frameTimeout = timeout
+        main.postDelayed(timeout, FRAME_TIMEOUT_MS)
+    }
+
     private fun startAttempt() {
         if (closed || !surfaceView.isAttachedToWindow) return
         val token = surfaceView.hostToken
@@ -363,7 +435,7 @@ internal class PocketIsolatedMount(
             showFailure(failure)
             return
         }
-        val current = Attempt(++generation, sessionId, lease)
+        val current = Attempt(++generation, sessionId, lease, token)
         attempt = current
         val handle = PocketGuestProcessRegistry.Handle(sessionId, record.id) { closeForReset(current) }
         current.registryHandle = handle

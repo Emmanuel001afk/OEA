@@ -28,7 +28,7 @@ routing was not installed until after `Application.onCreate()`.
 
 ## One boundary for Float, Split and full-screen
 
-On Android 11+ (API 30+), all three hosts use `OeaHnsRuntime` →
+On Android 13+ (API 33+), all three hosts use `OeaHnsRuntime` →
 `PocketIsolatedMount` → one of six non-exported `PocketGuestServiceN` process
 slots (`:pocket0` … `:pocket5`). A process slot is leased to only one Pocket
 record. Two live hosts for the *same* record may share it briefly during a
@@ -68,6 +68,12 @@ hierarchy is inspected off-main.
 - Resizes call remote `relayout` at most once per 32 ms tick with trailing
   dimensions. Width/height/orientation qualifier changes update the guest
   `Configuration`; pixel-only changes need only relayout.
+- Split Swap/orientation reuses each controller, which detaches its `SurfaceView`
+  and makes Android release the old child package. The mount retains the guest
+  PID/ActivityStack/SCVH, requests an independent package through one-way
+  `rebindSurface`, verifies the unchanged host input token, and waits for a new
+  guest pre-draw before revealing it. A wedged rebind has the same 8-second
+  deadline; a changed window token fails closed.
 - Home keeps loading UI (with **Cancel**) until the guest reports an actual
   pre-draw frame. Surface construction alone is never presented as proof that
   pixels rendered.
@@ -115,9 +121,13 @@ guest Looper on Back, resize, lifecycle, heartbeat or Close.
   record's CE/DE files and preferences. Reopening is blocked meanwhile. If
   reaping cannot be confirmed, the operation fails closed and data is kept.
 
-API 26–29 do not have `SurfaceControlViewHost`; they retain `PocketSession`'s
-local compatibility renderer with the contained navigation fixes. The UI and
-docs do not claim process or native-crash isolation on those versions.
+API 26–32 retain `PocketSession`'s local compatibility renderer with the
+contained navigation fixes. The AOSP API-floor audit found that API 30 lacks
+`SurfacePackage(SurfacePackage)` and API 30–32 lack
+`SurfacePackage.notifyConfigurationChanged()` (both are present in the Android
+13/API 33 sources); using them anyway would cause `NoSuchMethodError` despite a
+compileSdk 36 build. The UI and docs therefore do not claim process or
+native-crash isolation below API 33.
 
 ## What this does not fix by itself
 

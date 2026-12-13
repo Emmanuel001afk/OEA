@@ -127,7 +127,7 @@ internal class PocketMounted(
 /**
  * Opens an installed source APK in its owner Pocket process without
  * VirtualDisplay, MediaProjection, task reparenting or Android split-screen
- * permission. API 30+ owners are disposable `:pocketN` UI processes.
+ * permission. API 33+ owners are disposable `:pocketN` UI processes.
  *
  * APK/class/resource preparation runs on [openExecutor]. Application, provider,
  * Activity and View callbacks must run on Android's main thread. The startup

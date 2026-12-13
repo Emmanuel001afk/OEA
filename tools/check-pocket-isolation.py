@@ -58,7 +58,12 @@ callback_aidl = text(ROOT / "oea/src/main/aidl/com/oea/launcher/pocket/IPocketGu
 require("oneway interface IPocketGuestService" in service_aidl, "every Home -> guest call must be one-way")
 require("requestBack(String sessionId, long requestId)" in service_aidl, "Back must be asynchronous")
 require("heartbeat(String sessionId, long nonce)" in service_aidl, "guest Looper heartbeat missing")
+require("rebindSurface(String sessionId, IBinder hostToken)" in service_aidl,
+        "Split Swap/rotation must rebind a retained guest surface without resetting its stack")
 require("SurfacePackage" in callback_aidl, "SurfacePackage callback missing")
+policy = text(POCKET / "PocketGuestPolicy.kt")
+require("POCKET_ISOLATED_SURFACE_MIN_SDK = 33" in policy and "@ChecksSdkIntAtLeast" in policy,
+        "API 30–32 lack the complete public SurfacePackage ownership/configuration bridge")
 require((ROOT / "oea/src/main/aidl/android/view/SurfaceControlViewHost.aidl").is_file(), "framework SurfacePackage declaration missing")
 
 app = text(SRC / "OeaApplication.kt")
@@ -70,7 +75,7 @@ require("installIsolatedWorker()" in app, "guest process must use minimal worker
 runtime = text(HNS / "OeaHnsRuntime.kt")
 isolated = runtime.find("if (supportsIsolatedPocketSurface())")
 fallback = runtime.find("mountPocketAsync(", isolated + 1)
-require(0 <= isolated < fallback, "API 30+ isolated mount must precede legacy fallback")
+require(0 <= isolated < fallback, "API 33+ isolated mount must precede legacy fallback")
 require("fun navigateBack(" in runtime and "BACK_TIMEOUT_MS" in runtime, "Home-side Back deadline missing")
 require("PocketIsolatedMount(" in runtime, "runtime does not create the isolated surface mount")
 for host in ("OeaHnsFloatManager.kt", "OeaHnsHostActivities.kt"):
@@ -90,6 +95,8 @@ for needle, message in (
     ("shouldForceKillPocketProcess", "PID identity/binder kill gate missing"),
     ("shouldRetirePocketSlot", "live hand-off process lifetime gate missing"),
     ("BACK_REPLY_TIMEOUT_MS", "mount must expire ignored Back requests itself"),
+    ("reconcileSurfaceAttachment", "detached SurfaceView must rebind after Swap/rotation"),
+    ("owner.service?.rebindSurface(owner.sessionId, token)", "retained guest surface rebind call missing"),
     ("mayForwardExternalIntent", "host self-package navigation guard missing"),
     ("PocketResultRouter.launch", "external Activity results must route through a real OEA Activity"),
 ):
@@ -101,7 +108,8 @@ for needle, message in (
     ("windowContextAttached(owner)", "non-throwing WindowContext attachment failure must be detected"),
     ("pocketConfigurationApplied(sized, derived.resources.configuration)", "derived WindowContext must apply pane configuration"),
     ("surface.setView(view, session.width, session.height)", "guest View must mount into SCVH"),
-    ("SurfaceControlViewHost.SurfacePackage(session.controlPackage!!)", "outbound package needs independent ownership"),
+    ("SurfaceControlViewHost.SurfacePackage(retained)", "outbound package needs independent ownership"),
+    ("sendSurfacePackage(session)", "initial mount and rebind must share package ownership handling"),
     ("outbound.release()", "guest must release its outbound package copy"),
     ("surface.relayout(session.width, session.height)", "remote resize missing"),
     ("notifyConfigurationChanged", "remote configuration forwarding missing"),

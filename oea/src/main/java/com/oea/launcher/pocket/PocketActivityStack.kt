@@ -838,7 +838,7 @@ internal class PocketActivityStack(
 
     /**
      * The View is mounted in the owner Pocket ViewRootImpl (SurfaceControlViewHost
-     * on API 30+) rather than registered with WindowManager under an unknown
+     * on API 33+) rather than registered with WindowManager under an unknown
      * system Activity token. Mirror the
      * Activity bookkeeping that ActivityThread performs around wm.addView, and
      * set mWindowAdded first so makeVisible() never attempts a second WM add.

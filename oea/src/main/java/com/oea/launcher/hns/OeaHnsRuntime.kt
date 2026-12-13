@@ -33,8 +33,8 @@ import com.oea.launcher.ui.OeaType
  * full-screen host. Real installed clones never enter this runtime: Android
  * launches them directly in their own process.
  *
- * Android 11+ phone apps render in a disposable per-Pocket UI process through
- * SurfaceControlViewHost. API 26–29 keep the legacy local renderer solely as a
+ * Android 13+ phone apps render in a disposable per-Pocket UI process through
+ * SurfaceControlViewHost. API 26–32 keep the legacy local renderer solely as a
  * compatibility fallback; it is never described as process-isolated.
  */
 object OeaHnsRuntime {
@@ -164,7 +164,7 @@ object OeaHnsRuntime {
         }
     }
 
-    @androidx.annotation.RequiresApi(30)
+    @androidx.annotation.RequiresApi(33)
     private fun mountPocketIsolated(
         themedCtx: Context,
         appCtx: Context,
@@ -222,7 +222,7 @@ object OeaHnsRuntime {
         return object : InnerMount { override val view: View = view }
     }
 
-    /** API 26–29 compatibility renderer: dex off main, Android UI on Home's main. */
+    /** API 26–32 compatibility renderer: dex off main, Android UI on Home's main. */
     private fun mountPocketAsync(
         themedCtx: Context,
         appCtx: Context,
