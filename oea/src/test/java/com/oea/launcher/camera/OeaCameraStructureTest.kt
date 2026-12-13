@@ -131,9 +131,12 @@ class OeaCameraStructureTest {
     @Test fun theSessionContractStaysHonest() {
         val contract = source("camera/OeaCameraSession.kt")
         val session = source("camera/OeaCameraWorker.kt")
-        // Every method the screen may call is declared once and implemented once.
-        val declared = Regex("fun ([A-Za-z_][A-Za-z0-9_]*)\\(").findAll(contract).map { it.groupValues[1] }.toSet()
+        // Only the session interface: the file also declares the callback interface,
+        // whose members the worker fulfils with lambdas rather than overrides.
+        val body = contract.substringAfter("interface OeaCameraSession").substringBefore("\n}")
+        val declared = Regex("fun ([A-Za-z_][A-Za-z0-9_]*)\\(").findAll(body).map { it.groupValues[1] }.toSet()
         val implemented = Regex("override fun ([A-Za-z_][A-Za-z0-9_]*)\\(").findAll(session).map { it.groupValues[1] }.toSet()
+        assertTrue("nothing declared in the session contract", declared.size > 10)
         assertTrue("unimplemented contract methods: ${declared - implemented}", implemented.containsAll(declared))
         assertTrue("there are stages a camera can be in, and a screen can print them", contract.contains("enum class CameraStage"))
     }
