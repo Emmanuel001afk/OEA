@@ -1639,11 +1639,10 @@ object OeaCameraScreen {
                 )
             )
         }
+    }
+
     // ------------------------------------------------------------- captured sheet
-
-
-
-    private fun showCapturedSheet(host: Activity, kit: OeaKit, file: File) {
+    internal fun showCapturedSheet(host: Activity, kit: OeaKit, file: File) {
         val fileUri = providerUri(host, file) ?: return
         // Say what was actually saved: a picture whose pixels are 4000×3000 but
         // which a viewer turns 90° is a portrait photo, so report the shape the
@@ -1757,7 +1756,7 @@ object OeaCameraScreen {
         }
     }
 
-    private fun showSettings(
+    internal fun showSettings(
         host: Activity,
         kit: OeaKit,
         palette: OeaPalette,
@@ -2016,5 +2015,4 @@ object OeaCameraScreen {
             }
         }
     }
-}
 }
