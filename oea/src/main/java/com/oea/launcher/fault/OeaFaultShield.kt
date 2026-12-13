@@ -426,6 +426,9 @@ object OeaFaultShield {
         val name = thread.name
         val fromThread = when {
             name.startsWith("GLThread") -> "game:renderer"
+            // A camera worker belongs to the camera screen, not to "system" and not
+            // to the engine. It was called "OeaCamera2", which matched nothing here.
+            name.startsWith("oea-camera") -> "miniapps:camera"
             name.startsWith("oea-") -> "engine:" + name.removePrefix("oea-").takeWhile { it.isLetterOrDigit() || it == '-' || it == '_' }
             else -> null
         }

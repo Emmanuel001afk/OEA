@@ -100,7 +100,7 @@ jobs:
       - name: Camera geometry regression tests
         run: |
           set -o pipefail
-          if ! ./gradlew :oea:testDebugUnitTest --tests 'com.oea.launcher.camera.OeaCameraOpticsTest' --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle.log"; then
+          if ! ./gradlew :oea:testDebugUnitTest --tests 'com.oea.launcher.camera.OeaCameraOpticsTest' --tests 'com.oea.launcher.camera.OeaCameraStructureTest' --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle.log"; then
             { grep -E '^e: |FAILED|AssertionError|Exception:|What went wrong' "$RUNNER_TEMP/gradle.log" || true; } | head -60 | while IFS= read -r line; do
               printf '::error::%s\\n' "${line//%/%25}"
             done
@@ -370,9 +370,32 @@ jobs:
         run: |
           set -euo pipefail
           SRC=oea/src/main/java/com/oea/launcher
-          CAMERA=$SRC/miniapps/OeaCameraApp.kt
+          # The camera is four files now, and the guards follow the code: the screen
+          # owns the views, the worker owns Camera2, the pipeline owns the still, and
+          # the publisher is the only thing that writes to the phone's collections.
+          APP=$SRC/miniapps/OeaCameraApp.kt
+          SCREEN=$SRC/miniapps/OeaCameraScreen.kt
+          CAMERA=$SRC/camera/OeaCameraWorker.kt
+          PIPELINE=$SRC/camera/OeaCameraPipeline.kt
           OPTICS=$SRC/camera/OeaCameraOptics.kt
           TORCH=$SRC/camera/OeaTorch.kt
+          # The fault log recorded `CalledFromWrongThreadException` on the `OeaCamera2`
+          # thread inside `ViewRootImpl.requestLayout`: a session callback touching a
+          # view. The split is what makes that impossible, and these four lines are
+          # what stop it being undone. `OeaCamera2` is a HandlerThread, no widget may
+          # be imported into the worker, every callback crosses one `deliver { }`, and
+          # the screen may not name a Camera2 class.
+          # Named under the prefix the fault shield maps, so a camera fault is
+          # recorded against the camera instead of against "system".
+          grep -Fq 'HandlerThread("oea-camera")' "$CAMERA"
+          grep -Fq 'name.startsWith("oea-camera")' $SRC/fault/OeaFaultShield.kt
+          ! grep -Fq 'import android.widget.' "$CAMERA"
+          grep -Fq 'private fun deliver(block: () -> Unit)' "$CAMERA"
+          ! grep -Fq 'android.hardware.camera2.' "$SCREEN"
+          grep -Fq 'OeaCameraSession' "$SCREEN"
+          # The screen is not one 3,900-line object with the sensor inside it.
+          [ "$(grep -c '' "$APP")" -lt 600 ]
+          grep -Fq 'fun build(host: Activity, palette: OeaPalette): View = OeaCameraScreen.build(host, palette)' "$APP"
           # A still is captured from the sensor, not screenshotted from the preview.
           grep -Fq 'TEMPLATE_STILL_CAPTURE' "$CAMERA"
           grep -Fq 'ImageFormat.JPEG' "$CAMERA"
@@ -402,21 +425,26 @@ jobs:
           grep -Fq 'private fun invert(' "$OPTICS"
           grep -Fq 'must map to the buffer' \
             oea/src/test/java/com/oea/launcher/camera/OeaCameraOpticsTest.kt
+          # The split is pinned as text, so it cannot be quietly rejoined.
+          grep -Fq 'theSessionKnowsNoViewsOtherThanTheOneItTransforms' \
+            oea/src/test/java/com/oea/launcher/camera/OeaCameraStructureTest.kt
+          grep -Fq 'theCameraThreadIsNamedForTheFaultLog' \
+            oea/src/test/java/com/oea/launcher/camera/OeaCameraStructureTest.kt
           # How much of the frame the cover-fit hides is stated, not silent.
           grep -Fq 'fun visibleFraction(' "$OPTICS"
           grep -Fq 'fun coverageNote(' "$OPTICS"
           grep -Fq 'onCoverageChanged' "$CAMERA"
           # The container is the upright shape of the buffer, not of the chip.
           grep -Fq 'fun previewContainerAspect(' "$OPTICS"
-          grep -Fq 'previewBufferAspect' "$CAMERA"
+          grep -Fq 'previewBufferAspect' "$SCREEN"
           # The crop guide compares the still's shape to the panel it is drawn over,
           # which is the buffer's panel — not the chip's shape, which made every
           # guide agree with its own input and shade nothing on a 1:1 still.
           grep -Fq 'fun keptArea(' "$OPTICS"
           grep -Fq 'fun keptAreaPixels(' "$OPTICS"
           grep -Fq 'fun stillAspect(' "$OPTICS"
-          grep -Fq 'OeaCameraOptics.keptAreaPixels(' "$CAMERA"
-          grep -Fq 'OeaCameraOptics.stillAspect(' "$CAMERA"
+          grep -Fq 'OeaCameraOptics.keptAreaPixels(' "$SCREEN"
+          grep -Fq 'OeaCameraOptics.stillAspect(' "$SCREEN"
           ! grep -Fq 'gridOverlay.setAspect(OeaCameraOptics.previewContainerAspect' "$CAMERA"
           # Grid guides stay inside the kept area, and the label never sits on it.
           # The camera follows the phone: upright stays upright, a real tilt turns
@@ -431,11 +459,11 @@ jobs:
           ! sed -n '/OeaCameraActivity/,/allowEmbedded/p' oea/src/main/AndroidManifest.xml \
             | grep -Fq 'android:screenOrientation="portrait"'
           # A turn of the phone recomputes the transform instead of trusting layout.
-          grep -Fq 'android.view.OrientationEventListener' "$CAMERA"
+          grep -Fq 'android.view.OrientationEventListener' "$SCREEN"
           grep -Fq 'fun refreshTransform()' "$CAMERA"
           grep -Fq 'fun guideLabelPosition(' "$OPTICS"
-          grep -Fq 'OeaCameraOptics.guideLabelPosition(' "$CAMERA"
-          grep -Fq 'canvas.clipRect(crop)' "$CAMERA"
+          grep -Fq 'OeaCameraOptics.guideLabelPosition(' "$SCREEN"
+          grep -Fq 'canvas.clipRect(crop)' "$SCREEN"
           # A rear lens is chosen on its optics, not on the order the HAL lists ids.
           grep -Fq 'fun mainLensRank(' "$OPTICS"
           grep -Fq 'OeaCameraOptics.mainLensRank(' "$CAMERA"
@@ -445,17 +473,17 @@ jobs:
           # photograph of a different part of the scene from the one framed.
           grep -Fq 'fun stillGeometry(' "$OPTICS"
           grep -Fq 'storedSideways' "$OPTICS"
-          grep -Fq 'OeaCameraOptics.stillGeometry(' "$CAMERA"
-          ! grep -Fq 'transposedAspect' "$CAMERA"
-          grep -Fq 'ExifInterface.TAG_ORIENTATION)?.trim()?.toIntOrNull()' "$CAMERA"
+          grep -Fq 'OeaCameraOptics.stillGeometry(' "$PIPELINE"
+          ! grep -Fq 'transposedAspect' "$PIPELINE"
+          grep -Fq 'ExifInterface.TAG_ORIENTATION)?.trim()?.toIntOrNull()' "$PIPELINE"
           # The crop guide is drawn on the preview panel, not across the window: on
           # the window it compared the still with a shape the lens never produced.
-          grep -Fq 'val guideParams = gridOverlay.layoutParams as FrameLayout.LayoutParams' "$CAMERA"
-          grep -Fq 'OeaCameraOptics.stillAspect(aspect.ratio, true)' "$CAMERA"
+          grep -Fq 'val guideParams = gridOverlay.layoutParams as FrameLayout.LayoutParams' "$SCREEN"
+          grep -Fq 'OeaCameraOptics.stillAspect(aspect.ratio, true)' "$SCREEN"
           # The screen says what shape the shutter will save.
-          grep -Fq 'refreshShapePreview' "$CAMERA"
+          grep -Fq 'refreshShapePreview' "$SCREEN"
           # The camera's own EXIF tag outranks OEA's request when they disagree.
-          grep -Fq 'val deliveredAgrees' "$CAMERA"
+          grep -Fq 'val deliveredAgrees' "$PIPELINE"
           # The aspect chip decides a clip's shape; the preset no longer overrides it.
           grep -Fq 'if (aspectMode == AspectMode.FULL)' "$CAMERA"
           # Focus re-arms, and zoom respects what the lens declares.
@@ -464,24 +492,24 @@ jobs:
           # Video is oriented and can carry sound.
           grep -Fq 'TEMPLATE_RECORD' "$CAMERA"
           grep -Fq 'setOrientationHint' "$CAMERA"
-          grep -Fq 'RECORD_AUDIO' "$CAMERA"
+          grep -Fq 'RECORD_AUDIO' "$SCREEN"
           # QR uses OEA's own engine scanner, never an external zxing client.
-          grep -Fq 'QrScannerView(host)' "$CAMERA"
-          grep -Fq 'QrCodes.decode(' "$CAMERA"
+          grep -Fq 'QrScannerView(host)' "$SCREEN"
+          grep -Fq 'QrCodes.decode(' "$SCREEN"
           ! grep -Fq 'com.google.zxing.client.android' "$CAMERA"
           # Document mode really flattens the page.
           grep -Fq 'CaptureMode.DOC -> document(' $SRC/miniapps/OeaCameraEffects.kt
           # The camera is released when the screen goes away.
           grep -Fq 'onSurfaceTextureDestroyed' "$CAMERA"
-          grep -Fq 'pauseHook' "$CAMERA"
+          grep -Fq 'pauseHook' "$SCREEN"
           # The viewfinder's own chrome is wired, not decorative: level, REC pill,
           # zoom readout, countdown, gradient scrims.
           CHROME=$SRC/camera/OeaCameraChrome.kt
-          grep -Fq 'OeaLevelView' "$CAMERA"
-          grep -Fq 'OeaRecordingPill' "$CAMERA"
-          grep -Fq 'OeaZoomBadge' "$CAMERA"
-          grep -Fq 'OeaCountdownOverlay' "$CAMERA"
-          grep -Fq 'OeaCameraChrome.scrim(' "$CAMERA"
+          grep -Fq 'OeaLevelView' "$SCREEN"
+          grep -Fq 'OeaRecordingPill' "$SCREEN"
+          grep -Fq 'OeaZoomBadge' "$SCREEN"
+          grep -Fq 'OeaCountdownOverlay' "$SCREEN"
+          grep -Fq 'OeaCameraChrome.scrim(' "$SCREEN"
           grep -Fq 'class OeaLevelView' "$CHROME"
           grep -Fq 'class OeaRecordingPill' "$CHROME"
           grep -Fq 'class OeaZoomBadge' "$CHROME"
@@ -489,31 +517,31 @@ jobs:
           # Zoom stops at what the lens reports, and the chips go dead past it.
           grep -Fq 'fun maxZoomFor(' "$CAMERA"
           grep -Fq 'SCALER_AVAILABLE_MAX_DIGITAL_ZOOM' "$CAMERA"
-          grep -Fq 'zoomCeiling' "$CAMERA"
+          grep -Fq 'zoomCeiling' "$SCREEN"
           # A selfie is saved the way the preview showed it, and the effect passes
           # run on upright pixels before they are cropped.
-          grep -Fq 'mirror = mirrorSelfie' "$CAMERA"
-          grep -Fq 'turnPixels' "$CAMERA"
+          grep -Fq 'mirror = mirrorSelfie' "$SCREEN"
+          grep -Fq 'turnPixels' "$PIPELINE"
           grep -Fq 'rotationForOrientationTag' "$OPTICS"
           grep -Fq 'rotationForOrientationTag' "$SRC/miniapps/OeaCameraEffects.kt"
           # The viewfinder draws the crop it will actually keep.
           grep -Fq 'fun setAspect(' "$CAMERA"
           # Filters share one matrix between preview and file.
-          grep -Fq 'fun toneMatrix(' "$CAMERA"
+          grep -Fq 'fun toneMatrix(' "$PIPELINE"
           # Both new preferences have a row in the settings sheet.
-          grep -Fq 'setMirrorSelfies' "$CAMERA"
-          grep -Fq 'setLevelEnabled' "$CAMERA"
+          grep -Fq 'setMirrorSelfies' "$SCREEN"
+          grep -Fq 'setLevelEnabled' "$SCREEN"
           # Granting the permission ends on a viewfinder, not on the card that asks.
-          grep -Fq 'permissionHook = rebuildWhenGranted' "$CAMERA"
+          grep -Fq 'permissionHook = rebuildWhenGranted' "$SCREEN"
           # A still keeps the camera's own JPEG when its only "work" is the EXIF tag.
-          grep -Fq 'bufferMatchesRequest' "$CAMERA"
+          grep -Fq 'bufferMatchesRequest' "$PIPELINE"
           grep -Fq 'fun bufferMatchesRequest(' "$OPTICS"
           # Deleting a photo removes the copy in the device's collection as well.
-          grep -Fq 'fun deleteSavedPhoto(' "$CAMERA"
-          grep -Fq 'Pictures/OEA%' "$CAMERA"
+          grep -Fq 'fun delete(' "$PIPELINE"
+          grep -Fq 'Pictures/OEA' oea/src/main/java/com/oea/launcher/camera/OeaCameraPublisher.kt
           # A clip reaches the phone's gallery the way a still does.
-          grep -Fq 'fun publishVideo(' "$CAMERA"
-          grep -Fq 'Movies/OEA' "$CAMERA"
+          grep -Fq 'fun publishVideo(' oea/src/main/java/com/oea/launcher/camera/OeaCameraPublisher.kt
+          grep -Fq 'Movies/OEA' oea/src/main/java/com/oea/launcher/camera/OeaCameraPublisher.kt
           # Teardown is posted to the camera thread; a pause keeps that thread.
           grep -Fq 'private fun release(quitThread: Boolean)' "$CAMERA"
           grep -Fq 'fun pauseNow() = release(quitThread = false)' "$CAMERA"
