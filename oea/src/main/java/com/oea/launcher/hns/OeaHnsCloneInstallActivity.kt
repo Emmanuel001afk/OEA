@@ -355,6 +355,16 @@ class OeaHnsCloneInstallActivity : Activity() {
         val pkg = OeaHnsCloneInstall.clonePackageOf(record)
         val present = runCatching { packageManager.getPackageInfo(pkg, 0) }.getOrNull()
             ?: return "Android reported success, but $pkg is not installed afterwards."
+        // A key OEA no longer holds is not by itself a fault: clearing OEA's data
+        // regenerates the clone key, and a clone installed by the earlier OEA still
+        // launches. Provenance separates that case from a stranger's package
+        // squatting on the clone's name, and only the stranger is an error. The
+        // earlier clone is reported on the installed screen instead of failing an
+        // install that did happen.
+        if (!OeaHnsCloneInstall.hasCurrentSignature(this, pkg) && !OeaHnsCloneInstall.isOurClone(this, pkg)) {
+            return "$pkg is signed by a certificate OEA did not create, so it is not this clone. " +
+                "Remove the old copy and install again."
+        }
         val resourceCheck = runCatching {
             val appInfo = present.applicationInfo ?: error("Android returned no ApplicationInfo")
             val resources = packageManager.getResourcesForApplication(appInfo)
@@ -469,7 +479,14 @@ class OeaHnsCloneInstallActivity : Activity() {
         statusView.text = "Could not install clone"
         detailView.text = message
         actions.removeAllViews()
-        if (installSetting) actionButton("Open Install unknown apps", 0) {
+        // Retry stays the primary action: it is the one the user is told to press
+        // after fixing the cause. The Settings shortcut sits under it and goes
+        // straight to the switch that caused the refusal.
+        if (allowRetry) actionButton("Try again", 0) {
+            intent.putExtra(EXTRA_STALE_REMOVED, false)
+            start()
+        }
+        if (installSetting) actionButton("Open Install unknown apps", 1) {
             runCatching {
                 startActivity(
                     Intent(
@@ -480,10 +497,6 @@ class OeaHnsCloneInstallActivity : Activity() {
             }.onFailure {
                 runCatching { startActivity(Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES)) }
             }
-        }
-        if (allowRetry) actionButton("Try again", if (installSetting) 1 else 0) {
-            intent.putExtra(EXTRA_STALE_REMOVED, false)
-            start()
         }
         if (repairQueue().isNotEmpty()) actionButton("Skip this clone & continue", 1) { advanceRepairQueue() }
         actionButton("Copy diagnostics", 1) {
