@@ -27,6 +27,7 @@ import com.oea.launcher.pocket.POCKET_HOST_PAUSED
 import com.oea.launcher.pocket.POCKET_HOST_RESUMED
 import com.oea.launcher.pocket.POCKET_HOST_STARTED
 import com.oea.launcher.pocket.POCKET_HOST_STOPPED
+import com.oea.launcher.pocket.PocketBackOutcome
 import com.oea.launcher.pocket.PocketBackRequests
 import com.oea.launcher.pocket.PocketGuestDeathWitness
 import com.oea.launcher.pocket.PocketCrashBarrier
@@ -86,7 +87,7 @@ internal class PocketIsolatedMount(
     private var lastDiagnostics = "host surface waiting for attachment"
 
     private inner class BackRequest(
-        val callback: (Boolean) -> Unit,
+        val callback: (PocketBackOutcome) -> Unit,
         var timeout: Runnable? = null
     )
 
@@ -233,7 +234,11 @@ internal class PocketIsolatedMount(
                 if (!active(owner)) return@post
                 val entry = owner.backs.take(requestId) ?: return@post
                 entry.value.timeout?.let(main::removeCallbacks)
-                if (entry.completion.complete()) entry.value.callback(handled)
+                if (entry.completion.complete()) {
+                    entry.value.callback(
+                        if (handled) PocketBackOutcome.HANDLED else PocketBackOutcome.UNHANDLED
+                    )
+                }
             }
         }
 
@@ -493,7 +498,7 @@ internal class PocketIsolatedMount(
         stopHeartbeat(owner)
         owner.startupTimeout?.let(main::removeCallbacks)
         owner.frameTimeout?.let(main::removeCallbacks)
-        completeBacks(owner)
+        completeBacks(owner, PocketBackOutcome.RECOVERED)
         val safe = failure.sanitised(record.id)
         val guestProcess = safe.processName.ifBlank {
             PocketGuestSlots.processName(appCtx.packageName, owner.lease.slot)
@@ -546,10 +551,14 @@ internal class PocketIsolatedMount(
     }
 
     fun requestBack(callback: (Boolean) -> Unit) {
+        requestBackOutcome { outcome -> callback(outcome != PocketBackOutcome.UNHANDLED) }
+    }
+
+    fun requestBackOutcome(callback: (PocketBackOutcome) -> Unit) {
         val current = attempt
         val remote = current?.service
         if (current == null || remote == null || !current.frameReady || current.terminal) {
-            callback(false)
+            callback(PocketBackOutcome.UNHANDLED)
             return
         }
         val id = nextBackId++
@@ -558,9 +567,10 @@ internal class PocketIsolatedMount(
         request.timeout = Runnable {
             // Expiry removes the ID before failing the attempt, so a wedged
             // guest's eventual reply cannot complete a second winner or leak.
+            // Recovery is terminal for Back but NOT root navigation: keep the
+            // failure UI (and a healthy Split peer) alive for Retry/diagnostics.
             val expired = if (active(current)) current.backs.take(id) else null
-            if (expired != null) {
-                if (expired.completion.complete()) runCatching { expired.value.callback(false) }
+            if (expired != null && expired.completion.complete()) {
                 fail(
                     current,
                     localFailure(
@@ -569,14 +579,20 @@ internal class PocketIsolatedMount(
                         null
                     )
                 )
+                runCatching { expired.value.callback(PocketBackOutcome.RECOVERED) }
             }
         }
         main.postDelayed(request.timeout!!, BACK_REPLY_TIMEOUT_MS)
         try {
             remote.requestBack(current.sessionId, id)
         } catch (error: Throwable) {
-            current.backs.take(id)?.value?.timeout?.let(main::removeCallbacks)
+            val failedRequest = current.backs.take(id)
+            failedRequest?.value?.timeout?.let(main::removeCallbacks)
+            val ownsCallback = failedRequest != null && failedRequest.completion.complete()
             fail(current, localFailure(Stage.NAVIGATE, "Could not deliver Back to the guest", error))
+            if (ownsCallback && failedRequest != null) {
+                runCatching { failedRequest.value.callback(PocketBackOutcome.RECOVERED) }
+            }
         }
     }
 
@@ -756,10 +772,10 @@ internal class PocketIsolatedMount(
         }
     }
 
-    private fun completeBacks(owner: Attempt) {
+    private fun completeBacks(owner: Attempt, outcome: PocketBackOutcome = PocketBackOutcome.UNHANDLED) {
         owner.backs.drain().forEach { entry ->
             entry.value.timeout?.let(main::removeCallbacks)
-            if (entry.completion.complete()) runCatching { entry.value.callback(false) }
+            if (entry.completion.complete()) runCatching { entry.value.callback(outcome) }
         }
     }
 

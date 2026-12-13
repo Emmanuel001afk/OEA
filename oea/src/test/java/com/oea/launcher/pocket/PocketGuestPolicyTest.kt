@@ -204,6 +204,7 @@ class PocketGuestPolicyTest {
     @Test
     fun asynchronousBackHasExactlyOneWinnerAcrossThreads() {
         val completion = PocketBackCompletion()
+        assertFalse(completion.isComplete())
         val pool = Executors.newFixedThreadPool(8)
         val ready = CountDownLatch(1)
         val done = CountDownLatch(16)
@@ -219,7 +220,22 @@ class PocketGuestPolicyTest {
         assertTrue(done.await(5, TimeUnit.SECONDS))
         pool.shutdownNow()
         assertEquals(1, winners.get())
+        assertTrue(completion.isComplete())
         assertFalse(completion.complete())
+    }
+
+    @Test
+    fun recoveredBackIsTerminalWithoutPretendingGuestNavigated() {
+        val requests = PocketBackRequests<(PocketBackOutcome) -> Unit>()
+        val outcomes = mutableListOf<PocketBackOutcome>()
+        requests.start(11L) { outcomes += it }
+        val drained = requests.drain()
+        assertEquals(1, drained.size)
+        assertTrue(drained.single().completion.complete())
+        drained.single().value(PocketBackOutcome.RECOVERED)
+        assertEquals(listOf(PocketBackOutcome.RECOVERED), outcomes)
+        assertEquals(0, requests.size())
+        assertNotEquals(PocketBackOutcome.UNHANDLED, outcomes.single())
     }
 
     @Test

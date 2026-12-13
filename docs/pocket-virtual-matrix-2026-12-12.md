@@ -39,14 +39,14 @@ Prerequisites:
 
 | # | Step | Expected |
 |---|------|----------|
-| 12 | Navigate several screens deep in a float; press Back repeatedly | AndroidX/Fragment back handling and Pocket stack navigation work; results return to the caller Activity; Back at the root minimizes/closes according to the surface policy. |
+| 12 | Navigate several screens deep in Float and Split; exercise header, gesture and three-button Back, including rapid presses | AndroidX/Fragment and Pocket stack navigation work. Float root Back minimizes to its live bubble. Split Back follows the last-touched pane; root Back closes only that pane through an acknowledged surviving-host transition. A frozen guest shows recovery in its own pane and never closes the healthy peer. |
 | 13 | Minimize to the ball, background OEA, rotate the phone, then restore | The Pocket Activity receives pause/stop/start/restart/resume and configuration changes without returning to its launcher screen or losing the session. |
 | 14 | In Split, navigate in both apps, drag the divider, press **Swap**, rotate | Controllers and navigation state are preserved. Both panes receive configuration changes and resize cleanly. |
 | 15 | Launch an external picker/share Activity from Pocket and complete/cancel it | Result code/data return through the real host to the originating Pocket Activity. Closing the owner cancels outstanding result requests. |
 | 16 | Use CLEAR_TOP, `finish()`, `finishAffinity()`, task finish and `navigateUpTo` | Existing Activities are reused where requested, caller results are delivered in stack order, and task/affinity finishes close the Pocket cleanly. No launch escapes to an unintended OEA/phone task. |
 | 17 | Rapidly tap a control that starts another Activity | Reentrant launches are serialized; no duplicate/stack-corrupted Activity appears. |
 | 18 | Open three floats, then try a fourth; close one and retry | The real three-Pocket slot limit is enforced. H&S Doctor/status reports the actual Accessibility, overlay, keep-alive and slot gates. |
-| 19 | Leave one float active, then close all floats | Keep-alive runs only while an actual in-process float exists and stops after the last float closes. |
+| 19 | Leave one float active, then close all floats | Keep-alive runs only while an actual embedded float exists and stops after the last float closes. |
 
 ## Isolation, integrity and containment
 
@@ -61,6 +61,7 @@ Prerequisites:
 | 26 | Run an app with WebView login, GMS caller-identity checks, push/FCM, alarm/job, `android:process`, or Play Integrity | Per-process WebView suffix is used on API 33+. Record remaining UID/package/process-name and service limitations honestly; containment must not be claimed as GMS/WhatsApp/Play Integrity compatibility. |
 | 27 | Stage-B experiment in OEA Settings (optional diagnostic only) | Clearly labelled experiment runs independently. No normal Float/Split path depends on Stage-B or creates a projection session. |
 | 28 | Open one Pocket in Float and full-screen with different bounds; from a fixture's Application, navigate to a self Activity, close the full-screen window, then repeat from the still-open Float | Each Activity keeps its own size/orientation qualifiers. Closing the newest window restores the surviving window's router; no self-intent escapes to ATMS or becomes a cross-UID SecurityException. |
+| 29 | Deny/delay Activity start and overlay attachment during Float Expand, full-screen → Float and Split pane hand-off; also deliver a destination after the 5 s deadline | Source UI/session stays open with an actionable message on refusal or timeout. Source closes only after overlay attachment or destination `onCreate()` acknowledgement; a late unowned host finishes instead of duplicating the session. |
 
 ## Build and sign-off gates
 

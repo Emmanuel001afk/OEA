@@ -77,6 +77,13 @@ isolated = runtime.find("if (supportsIsolatedPocketSurface())")
 fallback = runtime.find("mountPocketAsync(", isolated + 1)
 require(0 <= isolated < fallback, "API 33+ isolated mount must precede legacy fallback")
 require("fun navigateBack(" in runtime and "BACK_TIMEOUT_MS" in runtime, "Home-side Back deadline missing")
+require(
+    0 <= runtime.find("controller.requestBackOutcome") < runtime.find("main.postDelayed(fallback, BACK_TIMEOUT_MS)") and
+    "if (outcome == PocketBackOutcome.UNHANDLED) onUnhandled()" in runtime,
+    "mount Back watchdog must win before Home fallback, and recovery must not become root navigation",
+)
+require("enum class PocketBackOutcome" in policy and "RECOVERED" in policy,
+        "Back must distinguish guest recovery from unhandled root navigation")
 require("PocketIsolatedMount(" in runtime, "runtime does not create the isolated surface mount")
 for host in ("OeaHnsFloatManager.kt", "OeaHnsHostActivities.kt"):
     body = text(HNS / host)
@@ -95,6 +102,8 @@ for needle, message in (
     ("shouldForceKillPocketProcess", "PID identity/binder kill gate missing"),
     ("shouldRetirePocketSlot", "live hand-off process lifetime gate missing"),
     ("BACK_REPLY_TIMEOUT_MS", "mount must expire ignored Back requests itself"),
+    ("completeBacks(owner, PocketBackOutcome.RECOVERED)", "guest failure must not drain Back as host root navigation"),
+    ("expired.value.callback(PocketBackOutcome.RECOVERED)", "Back watchdog must preserve its recovery UI and Split peer"),
     ("reconcileSurfaceAttachment", "detached SurfaceView must rebind after Swap/rotation"),
     ("owner.service?.rebindSurface(owner.sessionId, token)", "retained guest surface rebind call missing"),
     ("mayForwardExternalIntent", "host self-package navigation guard missing"),
@@ -146,6 +155,22 @@ require("awaitReaped(witnesses," in store and "Pocket data was NOT erased" in st
 floating = text(HNS / "OeaHnsFloatManager.kt")
 require("stack.addView(footer" in floating, "Float resize grip needs its Home-owned footer outside Z-on-top surface")
 require("windowRoot.addView(resizeHandle" not in floating, "guest Z-on-top surface would cover Float resize grip")
+require("findOnBackInvokedDispatcher()" in floating and "releaseOverlayBack(session)" in floating,
+        "Float must register and release Android 13 gesture Back on its overlay ViewRootImpl")
+require("KEYCODE_BACK" in floating and "onUnhandled = atRoot" in floating and "minimiseSession(session)" in floating,
+        "Float key/header Back must share the non-blocking root-to-bubble policy")
+require("openForHandoff(" in floating and "OeaHnsHostActivity.open(" not in floating,
+        "Float Expand must wait for a destination acknowledgement before closing its live session")
+float_host = text(HNS / "OeaHnsFloatHostActivity.kt")
+require("HOST_START_TIMEOUT_MS = 5_000L" in float_host and "releaseIfUnused()" in float_host,
+        "transparent Float host startup must be bounded and failed mounts must release it")
+hosts = text(HNS / "OeaHnsHostActivities.kt")
+require(hosts.count("openFloatingForHandoff(") == 2,
+        "full-screen and Split must close their source only after actual Float attachment")
+require("HANDOFF_TIMEOUT_MS = 5_000L" in hosts and "completeHandoff(handoffId, true, null)" in hosts,
+        "background Activity launch refusal must not silently destroy a hand-off source")
+require("backTargetsTop" in hosts and "onUnhandled = onClosePane" in hosts and "onTimeout = close" not in hosts,
+        "Split Back must follow the active pane and never kill its peer on timeout")
 
 if problems:
     for problem in problems:

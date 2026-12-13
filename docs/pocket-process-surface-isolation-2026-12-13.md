@@ -84,8 +84,21 @@ Every `IPocketGuestService` method is `oneway`. Home can never block inside a
 guest Looper on Back, resize, lifecycle, heartbeat or Close.
 
 - Back carries a request ID and has both a host-action deadline and a mount-
-  owned 1-second expiry. Expiry removes the ID, completes its callback once and
-  stops the unresponsive guest with recovery UI; late replies are ignored.
+  owned 1-second expiry. The mount watchdog is queued first and distinguishes
+  `HANDLED`, `UNHANDLED` and `RECOVERED`. Expiry removes the ID, stops the
+  unresponsive guest, publishes recovery UI, and completes every pending rapid
+  Back as `RECOVERED`; late replies are ignored. Recovery never masquerades as
+  root navigation, so it cannot close a Split peer before Retry/diagnostics.
+- Unhandled root Back follows an explicit host policy: full-screen finishes;
+  Float minimizes to its live bubble (header, predictive gesture and key Back
+  share one path); Split targets the last-touched pane and transitions the
+  surviving pane through an acknowledged full-screen host.
+- Float ↔ full-screen/Split hand-offs are fail-closed for the source session.
+  Pop-to-Float waits for actual overlay attachment (with a 5-second transparent
+  host deadline). Float Expand and Split pane-close wait for the destination
+  Activity's `onCreate()` acknowledgement (5-second deadline): silent Android
+  background-launch denial or timeout retains the source, and a late duplicate
+  host finishes itself.
 - A resumed guest receives a heartbeat every 4 seconds. One outstanding probe
   that goes unanswered for 20 seconds produces Home-owned recovery UI. Paused
   or minimised guests are not heartbeat-killed.

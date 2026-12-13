@@ -274,10 +274,24 @@ internal class PocketGuestHeartbeat(private val timeoutMs: Long = 20_000L) {
     fun expired(nowMs: Long): Boolean = sentAt?.let { nowMs - it >= timeoutMs } == true
 }
 
+/**
+ * Terminal outcome of one Home-initiated Back action.
+ *
+ * RECOVERED means Home stopped a failed/wedged guest and presented its recovery
+ * UI. The host must not mistake that for root navigation and destroy the pane
+ * (or its healthy Split peer) before Retry/diagnostics can be used.
+ */
+enum class PocketBackOutcome {
+    HANDLED,
+    UNHANDLED,
+    RECOVERED
+}
+
 /** Single-winner completion for asynchronous guest Back with a Home-side deadline. */
 internal class PocketBackCompletion {
     private var finished = false
     @Synchronized fun complete(): Boolean = if (finished) false else { finished = true; true }
+    @Synchronized fun isComplete(): Boolean = finished
 }
 
 /** Request table whose expiry removes the ID, making every late reply a no-op. */

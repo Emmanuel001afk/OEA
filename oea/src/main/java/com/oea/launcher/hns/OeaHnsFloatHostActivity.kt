@@ -36,10 +36,16 @@ class OeaHnsFloatHostActivity : Activity() {
             )
         }
         OeaFaultShield.guard("hns:float-host:create") {
+            cancelHostDeadline()
             instance = this
             val waiting = pending
             pending = null
             pendingFailure = null
+            if (waiting == null && OeaHnsFloatManager.count() == 0) {
+                // A host that arrived after its startup deadline has no owner.
+                finish()
+                return@guard
+            }
             waiting?.invoke(this)
         }
     }
@@ -70,6 +76,16 @@ class OeaHnsFloatHostActivity : Activity() {
         /** The one caller waiting for the host to come up, and how to say it could not. */
         @Volatile private var pending: ((Activity) -> Unit)? = null
         @Volatile private var pendingFailure: (() -> Unit)? = null
+        private val main = android.os.Handler(android.os.Looper.getMainLooper())
+        private var hostDeadline: Runnable? = null
+        private var hostGeneration = 0L
+        private const val HOST_START_TIMEOUT_MS = 5_000L
+
+        private fun cancelHostDeadline() {
+            hostDeadline?.let(main::removeCallbacks)
+            hostDeadline = null
+            hostGeneration++
+        }
 
         /** True when a host Activity is alive and usable right now. */
         fun alive(): Boolean = instance?.let { !it.isFinishing && !it.isDestroyed } == true
@@ -80,11 +96,25 @@ class OeaHnsFloatHostActivity : Activity() {
          * It exists only to give OEA's apps an Activity to build in. Left alive, it
          * is a transparent activity holding a task for as long as OEA runs.
          */
+        fun hasPending(): Boolean = pending != null
+
         fun release() {
+            val interrupted = pendingFailure
+            cancelHostDeadline()
             instance?.let { activity -> runCatching { activity.finish() } }
             instance = null
             pending = null
             pendingFailure = null
+            interrupted?.let { failure ->
+                runCatching(failure).onFailure { OeaFaultShield.note("hns.float-host.release", it) }
+            }
+        }
+
+        /** Runs after the current waiter chain; successful mounts make this a no-op. */
+        fun releaseIfUnused() {
+            main.post {
+                if (pending == null && OeaHnsFloatManager.count() == 0) release()
+            }
         }
 
         /**
@@ -108,6 +138,10 @@ class OeaHnsFloatHostActivity : Activity() {
             then: (Activity) -> Unit,
             onUnavailable: () -> Unit = {}
         ) {
+            if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+                main.post { obtain(context, then, onUnavailable) }
+                return
+            }
             instance?.let { activity ->
                 if (!activity.isFinishing && !activity.isDestroyed) {
                     then(activity)
@@ -117,20 +151,40 @@ class OeaHnsFloatHostActivity : Activity() {
             }
             if (pending != null) {
                 // Someone is already bringing a host up; wait for the same one.
+                // One consumer's UI failure must not strand the other waiters.
                 val previous = pending
                 val previousFailure = pendingFailure
                 pending = { activity ->
-                    previous?.invoke(activity)
+                    previous?.let { waiter ->
+                        runCatching { waiter(activity) }.onFailure { OeaFaultShield.note("hns.float-host.waiter", it) }
+                    }
                     then(activity)
                 }
                 pendingFailure = {
-                    previousFailure?.invoke()
+                    previousFailure?.let { failure ->
+                        runCatching(failure).onFailure { OeaFaultShield.note("hns.float-host.failure", it) }
+                    }
                     onUnavailable()
                 }
                 return
             }
             pending = then
             pendingFailure = onUnavailable
+            val generation = ++hostGeneration
+            hostDeadline = Runnable {
+                if (generation != hostGeneration || alive()) return@Runnable
+                hostDeadline = null
+                val failure = pendingFailure
+                pending = null
+                pendingFailure = null
+                OeaFaultShield.note(
+                    "hns.float-host",
+                    IllegalStateException("Floating window host did not start within 5 seconds")
+                )
+                failure?.let { callback ->
+                    runCatching(callback).onFailure { OeaFaultShield.note("hns.float-host.timeout", it) }
+                }
+            }.also { main.postDelayed(it, HOST_START_TIMEOUT_MS) }
             runCatching {
                 context.startActivity(
                     android.content.Intent(context.applicationContext, OeaHnsFloatHostActivity::class.java)
@@ -141,10 +195,12 @@ class OeaHnsFloatHostActivity : Activity() {
                         )
                 )
             }.onFailure {
+                if (generation != hostGeneration) return@onFailure
+                cancelHostDeadline()
                 pending = null
                 pendingFailure = null
                 OeaFaultShield.note("hns.float-host", it)
-                onUnavailable()
+                runCatching(onUnavailable).onFailure { OeaFaultShield.note("hns.float-host.refused", it) }
             }
         }
     }

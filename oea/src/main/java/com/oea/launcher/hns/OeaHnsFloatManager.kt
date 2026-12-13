@@ -11,6 +11,7 @@ import android.os.Build
 import android.provider.Settings
 import android.text.TextUtils
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -20,6 +21,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.oea.launcher.R
+import com.oea.launcher.fault.OeaFaultShield
 import com.oea.launcher.icons.OeaIconController
 import com.oea.launcher.multitask.OeaFloatingWindowService
 import com.oea.launcher.multitask.OeaMultitaskTarget
@@ -53,15 +55,19 @@ object OeaHnsFloatManager {
         internal val bubbleView: FrameLayout,
         internal val bubbleParams: WindowManager.LayoutParams,
         internal val controller: OeaHnsRuntime.SessionController,
-        internal var wm: WindowManager
+        internal var wm: WindowManager,
+        internal var unregisterBack: (() -> Unit)? = null
     ) {
         var minimised: Boolean = false
             internal set
         var focusedForTyping: Boolean = false
             internal set
+        var expanding: Boolean = false
+            internal set
     }
 
     private val sessions = mutableListOf<FloatingSession>()
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
 
     fun activeSessions(): List<FloatingSession> = synchronized(sessions) { sessions.toList() }
 
@@ -128,6 +134,73 @@ object OeaHnsFloatManager {
         val needsOverlayPermission: Boolean = false
     )
 
+    private fun overlayPermissionOutcome(record: OeaMultitaskTarget) = FloatOutcome(
+        success = false,
+        message = "Allow \"Display over other apps\" for OEA once so floating windows can stay above apps.",
+        needsOverlayPermission = true
+    )
+
+    private fun hostUnavailableOutcome(record: OeaMultitaskTarget) = FloatOutcome(
+        false,
+        "${record.displayLabel} could not be opened in a floating window. " +
+            "Android would not let OEA start the window host."
+    )
+
+    private fun openFloatingSafely(context: Context, record: OeaMultitaskTarget): FloatOutcome {
+        val outcome = runCatching { openFloatingIn(context, record) }.getOrElse { error ->
+            OeaFaultShield.note("hns.float-open", error)
+            FloatOutcome(
+                false,
+                "Could not open ${record.displayLabel} in a floating window: " +
+                    (error.message ?: error.javaClass.simpleName)
+            )
+        }
+        if (!outcome.success) {
+            OeaHnsKeepAliveService.sync(context.applicationContext)
+            OeaHnsFloatHostActivity.releaseIfUnused()
+        }
+        return outcome
+    }
+
+    private fun toastAsync(context: Context, message: String) {
+        val show = {
+            android.widget.Toast.makeText(context.applicationContext, message, android.widget.Toast.LENGTH_LONG).show()
+        }
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) show() else main.post { show() }
+    }
+
+    /**
+     * Hand-off variant for an existing full-screen/Split host. Its single callback
+     * fires only after the overlay is attached (or has genuinely failed), so the
+     * source session is never destroyed on a provisional "Opening" result.
+     */
+    fun openFloatingForHandoff(
+        context: Context,
+        record: OeaMultitaskTarget,
+        onOutcome: (FloatOutcome) -> Unit
+    ) {
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            main.post { openFloatingForHandoff(context, record, onOutcome) }
+            return
+        }
+        val deliver = { outcome: FloatOutcome ->
+            runCatching { onOutcome(outcome) }.onFailure { OeaFaultShield.note("hns.float-handoff", it) }
+        }
+        if (!canDrawFloating(context)) {
+            deliver(overlayPermissionOutcome(record))
+            return
+        }
+        if (OeaHnsFloatHostActivity.alive()) {
+            deliver(openFloatingSafely(context, record))
+            return
+        }
+        OeaHnsFloatHostActivity.obtain(
+            context,
+            then = { host -> deliver(openFloatingSafely(host, record)) },
+            onUnavailable = { deliver(hostUnavailableOutcome(record)) }
+        )
+    }
+
     /**
      * Opens [record] immediately in an OEA floating window above whatever is on screen.
      * If that clone is already floating, restores and brings it to front.
@@ -147,27 +220,31 @@ object OeaHnsFloatManager {
             }
         }
 
+        if (!canDrawFloating(context)) return overlayPermissionOutcome(record)
+
         // OEA's own apps are Views and need an Activity to be built in. Without one
         // the only thing that could be drawn is a stand-in, and a stand-in is not the
         // app — so bring a host up first and mount into it when it is ready.
         if (!OeaHnsFloatHostActivity.alive()) {
-            // Bring a host Activity up, then mount into it. If Android refuses to
-            // start one, say so — a floating window that reports success and draws
-            // nothing is worse than a clear failure.
-            var refused: String? = null
+            var calling = true
+            var immediate: FloatOutcome? = null
             OeaHnsFloatHostActivity.obtain(
                 context,
-                then = { host -> openFloatingIn(host, record) },
+                then = { host ->
+                    val outcome = openFloatingSafely(host, record)
+                    if (calling) immediate = outcome
+                    else if (!outcome.success) toastAsync(context, outcome.message)
+                },
                 onUnavailable = {
-                    refused = "${record.displayLabel} could not be opened in a floating window. " +
-                        "Android would not let OEA start the window host."
+                    val outcome = hostUnavailableOutcome(record)
+                    if (calling) immediate = outcome else toastAsync(context, outcome.message)
                 }
             )
-            // The callback runs synchronously when the launch is refused outright.
-            refused?.let { return FloatOutcome(false, it) }
+            calling = false
+            immediate?.let { return it }
             return FloatOutcome(true, "Opening ${record.displayLabel} in a floating window.")
         }
-        return openFloatingIn(context, record)
+        return openFloatingSafely(context, record)
     }
 
     private fun openFloatingIn(context: Context, record: OeaMultitaskTarget): FloatOutcome {
@@ -185,12 +262,7 @@ object OeaHnsFloatManager {
             }
         }
 
-        val hostPair = resolveOverlayHost(context)
-            ?: return FloatOutcome(
-                success = false,
-                message = "Allow \"Display over other apps\" for OEA once so floating windows can stay above apps.",
-                needsOverlayPermission = true
-            )
+        val hostPair = resolveOverlayHost(context) ?: return overlayPermissionOutcome(record)
 
         val (overlayCtx, windowType) = hostPair
         val wm = overlayCtx.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
@@ -240,6 +312,25 @@ object OeaHnsFloatManager {
         )
 
         val windowRoot = object : FrameLayout(overlayCtx) {
+            private var backDown = false
+
+            override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+                if (event.keyCode != KeyEvent.KEYCODE_BACK) return super.dispatchKeyEvent(event)
+                return when (event.action) {
+                    KeyEvent.ACTION_DOWN -> {
+                        backDown = true
+                        true
+                    }
+                    KeyEvent.ACTION_UP -> {
+                        val deliver = backDown
+                        backDown = false
+                        if (deliver) sessionRef?.let(::navigateSessionBack)
+                        true
+                    }
+                    else -> true
+                }
+            }
+
             override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
                 val s = sessionRef
                 if (s != null) {
@@ -316,7 +407,7 @@ object OeaHnsFloatManager {
         // Back inside hosted app
         titleBar.addView(
             smallHeaderBtn(R.drawable.oic_arrow_back, "Back") {
-                OeaHnsRuntime.navigateBack(controller, onUnhandled = {}, onTimeout = {})
+                sessionRef?.let(::navigateSessionBack)
             },
             LinearLayout.LayoutParams(dp(30), dp(30)).apply { marginEnd = dp(4) }
         )
@@ -327,8 +418,21 @@ object OeaHnsFloatManager {
         titleBar.addView(
             smallHeaderBtn(R.drawable.oic_open_in_full, "Expand full screen") {
                 val s = sessionRef ?: return@smallHeaderBtn
-                closeSession(overlayCtx.applicationContext, s)
-                OeaHnsHostActivity.open(overlayCtx.applicationContext, record.id)
+                if (s.expanding) return@smallHeaderBtn
+                s.expanding = true
+                OeaHnsHostActivity.openForHandoff(overlayCtx.applicationContext, record.id) { opened, error ->
+                    if (!isActive(s)) return@openForHandoff
+                    s.expanding = false
+                    if (opened) {
+                        closeSession(overlayCtx.applicationContext, s)
+                    } else {
+                        toastAsync(
+                            overlayCtx,
+                            (error ?: "Android could not open ${record.displayLabel} full screen.") +
+                                " Its floating window is still open."
+                        )
+                    }
+                }
             },
             LinearLayout.LayoutParams(dp(30), dp(30)).apply { marginEnd = dp(4) }
         )
@@ -471,6 +575,7 @@ object OeaHnsFloatManager {
             windowAttached = true
             wm.addView(bubbleRoot, bubbleParams)
             bubbleAttached = true
+            if (Build.VERSION.SDK_INT >= 33) installOverlayBack(created)
             synchronized(sessions) { sessions += created }
             windowRoot.pivotX = initW / 2f
             windowRoot.pivotY = dp(24).toFloat()
@@ -485,6 +590,8 @@ object OeaHnsFloatManager {
                 else "Opened ${record.displayLabel} in OEA floating window."
             )
         } catch (t: Throwable) {
+            releaseOverlayBack(created)
+            synchronized(sessions) { sessions.remove(created) }
             if (windowAttached) runCatching { wm.removeViewImmediate(windowRoot) }
             if (bubbleAttached) runCatching { wm.removeViewImmediate(bubbleRoot) }
             controller.destroy()
@@ -523,6 +630,35 @@ object OeaHnsFloatManager {
                 runCatching { session.wm.updateViewLayout(session.bubbleView, bp) }
             }
         }
+    }
+
+    private fun isActive(session: FloatingSession): Boolean = synchronized(sessions) { sessions.contains(session) }
+
+    /** Float root Back preserves the session as a bubble; Close remains explicit. */
+    private fun navigateSessionBack(session: FloatingSession) {
+        if (!isActive(session)) return
+        val atRoot = { if (isActive(session)) minimiseSession(session) }
+        OeaHnsRuntime.navigateBack(session.controller, onUnhandled = atRoot, onTimeout = atRoot)
+    }
+
+    @androidx.annotation.RequiresApi(33)
+    private fun installOverlayBack(session: FloatingSession) {
+        runCatching {
+            val dispatcher = session.windowView.findOnBackInvokedDispatcher() ?: return@runCatching
+            val callback = android.window.OnBackInvokedCallback { navigateSessionBack(session) }
+            dispatcher.registerOnBackInvokedCallback(
+                android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                callback
+            )
+            session.unregisterBack = {
+                runCatching { dispatcher.unregisterOnBackInvokedCallback(callback) }
+            }
+        }.onFailure { OeaFaultShield.note("hns.float-back", it) }
+    }
+
+    private fun releaseOverlayBack(session: FloatingSession) {
+        session.unregisterBack?.invoke()
+        session.unregisterBack = null
     }
 
     private fun setWindowKeyboardFocus(session: FloatingSession, focusable: Boolean) {
@@ -569,13 +705,16 @@ object OeaHnsFloatManager {
     fun closeSession(context: Context, session: FloatingSession) {
         val removed = synchronized(sessions) { sessions.remove(session) }
         if (!removed) return
+        releaseOverlayBack(session)
         runCatching { session.wm.removeView(session.windowView) }
         runCatching { session.wm.removeView(session.bubbleView) }
         runCatching { session.controller.destroy() }
         OeaHnsKeepAliveService.sync(context.applicationContext)
         // The host exists only for the windows; with the last one gone it would
         // otherwise sit in its own task for as long as OEA runs.
-        if (synchronized(sessions) { sessions.isEmpty() }) OeaHnsFloatHostActivity.release()
+        if (synchronized(sessions) { sessions.isEmpty() } && !OeaHnsFloatHostActivity.hasPending()) {
+            OeaHnsFloatHostActivity.release()
+        }
     }
 
     fun closeAll(context: Context) {
@@ -585,6 +724,7 @@ object OeaHnsFloatManager {
             copy
         }
         snapshot.forEach { s ->
+            releaseOverlayBack(s)
             runCatching { s.wm.removeView(s.windowView) }
             runCatching { s.wm.removeView(s.bubbleView) }
             runCatching { s.controller.destroy() }

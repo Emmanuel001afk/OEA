@@ -19,6 +19,7 @@ import com.oea.launcher.miniapps.OeaMiniApps
 import com.oea.launcher.multitask.OeaMultitaskTarget
 import com.oea.launcher.pocket.CrashReport
 import com.oea.launcher.pocket.PocketBackCompletion
+import com.oea.launcher.pocket.PocketBackOutcome
 import com.oea.launcher.pocket.PocketMounted
 import com.oea.launcher.pocket.PocketSession
 import com.oea.launcher.pocket.PocketStore
@@ -44,6 +45,11 @@ object OeaHnsRuntime {
         fun goBack(): Boolean
         /** Isolated implementations answer asynchronously; never block Home waiting for a guest. */
         fun requestBack(callback: (Boolean) -> Unit) { callback(goBack()) }
+        fun requestBackOutcome(callback: (PocketBackOutcome) -> Unit) {
+            requestBack { handled ->
+                callback(if (handled) PocketBackOutcome.HANDLED else PocketBackOutcome.UNHANDLED)
+            }
+        }
         fun onHostPause() {}
         fun onHostStop() {}
         fun onHostStart() {}
@@ -56,6 +62,11 @@ object OeaHnsRuntime {
         val view: View
         fun goBack(): Boolean = false
         fun requestBack(callback: (Boolean) -> Unit) { callback(goBack()) }
+        fun requestBackOutcome(callback: (PocketBackOutcome) -> Unit) {
+            requestBack { handled ->
+                callback(if (handled) PocketBackOutcome.HANDLED else PocketBackOutcome.UNHANDLED)
+            }
+        }
         fun onHostPause() {}
         fun onHostStop() {}
         fun onHostStart() {}
@@ -76,31 +87,41 @@ object OeaHnsRuntime {
         onUnhandled: () -> Unit,
         onTimeout: () -> Unit = onUnhandled
     ) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            main.post { navigateBack(controller, onUnhandled, onTimeout) }
+            return
+        }
         if (controller == null) {
             onUnhandled()
             return
         }
         val completion = PocketBackCompletion()
-        val deadline = Runnable {
-            if (completion.complete()) onTimeout()
-        }
-        main.postDelayed(deadline, BACK_TIMEOUT_MS)
+        var deadline: Runnable? = null
         try {
-            controller.requestBack { handled ->
+            controller.requestBackOutcome { outcome ->
                 val deliver = {
                     if (completion.complete()) {
-                        main.removeCallbacks(deadline)
-                        if (!handled) onUnhandled()
+                        deadline?.let(main::removeCallbacks)
+                        if (outcome == PocketBackOutcome.UNHANDLED) onUnhandled()
                     }
                 }
                 if (Looper.myLooper() == Looper.getMainLooper()) deliver() else main.post(deliver)
             }
         } catch (error: Throwable) {
             if (completion.complete()) {
-                main.removeCallbacks(deadline)
                 OeaFaultShield.note("pocket:back", error)
                 onTimeout()
             }
+        }
+        if (!completion.isComplete()) {
+            // Queue the generic fallback AFTER requestBackOutcome(). The isolated
+            // mount's equal 1 s watchdog is therefore first: it publishes the
+            // recovery pane and answers RECOVERED instead of closing the host.
+            val fallback = Runnable {
+                if (completion.complete()) onTimeout()
+            }
+            deadline = fallback
+            main.postDelayed(fallback, BACK_TIMEOUT_MS)
         }
     }
 
@@ -152,6 +173,8 @@ object OeaHnsRuntime {
             override val title: String get() = target.displayLabel
             override fun goBack(): Boolean = mounted.goBack()
             override fun requestBack(callback: (Boolean) -> Unit) = mounted.requestBack(callback)
+            override fun requestBackOutcome(callback: (PocketBackOutcome) -> Unit) =
+                mounted.requestBackOutcome(callback)
             override fun onHostPause() = mounted.onHostPause()
             override fun onHostStop() = mounted.onHostStop()
             override fun onHostStart() = mounted.onHostStart()
@@ -188,6 +211,8 @@ object OeaHnsRuntime {
                 return true
             }
             override fun requestBack(callback: (Boolean) -> Unit) = guest.requestBack(callback)
+            override fun requestBackOutcome(callback: (PocketBackOutcome) -> Unit) =
+                guest.requestBackOutcome(callback)
             override fun onHostPause() = guest.onHostPause()
             override fun onHostStop() = guest.onHostStop()
             override fun onHostStart() = guest.onHostStart()
