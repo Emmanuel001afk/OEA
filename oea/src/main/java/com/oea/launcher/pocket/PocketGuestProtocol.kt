@@ -94,6 +94,14 @@ internal class PocketRemoteException(failure: PocketGuestFailure) : RuntimeExcep
     }
 
     private fun parseFrame(raw: String): StackTraceElement? {
+        if (raw.startsWith("native: ")) {
+            return StackTraceElement(
+                "PocketGuestNative",
+                raw.removePrefix("native: ").take(360),
+                "native-tombstone",
+                -1
+            )
+        }
         if (raw.startsWith("Caused by:")) return null
         val open = raw.lastIndexOf('(')
         if (open <= 0 || !raw.endsWith(')')) return StackTraceElement("PocketGuest", raw.take(180), null, -1)

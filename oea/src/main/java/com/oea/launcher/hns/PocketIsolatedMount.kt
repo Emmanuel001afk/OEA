@@ -51,6 +51,10 @@ import com.oea.launcher.pocket.Stage
 import com.oea.launcher.pocket.mayForwardExternalIntent
 import com.oea.launcher.pocket.pocketGuestExitDetail
 import com.oea.launcher.pocket.pocketGuestExitMessage
+import com.oea.launcher.pocket.pocketGuestProcessOrigin
+import com.oea.launcher.pocket.pocketGuestStartupOrdinal
+import com.oea.launcher.pocket.pocketGuestStartupPhase
+import com.oea.launcher.pocket.pocketTerminalMountDiagnostics
 import com.oea.launcher.pocket.shouldForceKillPocketProcess
 import com.oea.launcher.pocket.shouldRetirePocketSlot
 import com.oea.launcher.ui.OeaPalette
@@ -107,6 +111,7 @@ internal class PocketIsolatedMount(
         val startedAtMs = System.currentTimeMillis()
         @Volatile var remotePid = 0
         @Volatile var reportedFailure: PocketGuestFailure? = null
+        val startupOrdinal = java.util.concurrent.atomic.AtomicInteger(-1)
         @Volatile var terminal = false
         var binding = false
         var released = false
@@ -323,6 +328,17 @@ internal class PocketIsolatedMount(
                 val pending = pendingProcessExit
                 if (pending?.owner === owner) completeProcessExit(pending, null)
                 else fail(owner, owner.reportedFailure ?: decoded)
+            }
+        }
+
+        override fun onStartupStage(stage: String?) {
+            // Binder thread only: lock-free bounded CAS, never disk/UI/IPC.
+            // Distinct Binder threads may dispatch one-way calls out of order.
+            val incoming = pocketGuestStartupOrdinal(stage)
+            if (incoming < 0) return
+            while (true) {
+                val current = owner.startupOrdinal.get()
+                if (incoming <= current || owner.startupOrdinal.compareAndSet(current, incoming)) return
             }
         }
     }
@@ -551,7 +567,7 @@ internal class PocketIsolatedMount(
     private fun processPhase(owner: Attempt): String = when {
         owner.frameReady -> "after-first-frame"
         owner.packageReady -> "surface-attached-awaiting-first-frame"
-        owner.service != null -> "guest-startup-after-bind"
+        owner.service != null -> "guest-${pocketGuestStartupPhase(owner.startupOrdinal.get())}"
         else -> "guest-bind-startup"
     }
 
@@ -563,13 +579,20 @@ internal class PocketIsolatedMount(
         }
         val process = PocketGuestSlots.processName(appCtx.packageName, owner.lease.slot)
         val phase = processPhase(owner)
-        val error = IllegalStateException(
-            "$reason during $phase. No guest JVM report reached Home and Android has not supplied " +
-                "a matching ApplicationExitInfo record; native crash, OEM/LMK kill and explicit process " +
-                "exit remain possible. Home stayed alive."
+        val initialOrigin = pocketGuestProcessOrigin(null)
+        // This is Home's lifecycle observation, not a guest exception/stack.
+        val baseReport = CrashReport(
+            recordId = record.id,
+            stage = Stage.PROCESS,
+            component = initialOrigin.component,
+            errorClass = "PocketGuestProcessExit",
+            message = "Home observed $reason during $phase before a guest fault report. Android has " +
+                "not supplied a matching ApplicationExitInfo record; native crash, OEM/LMK kill and " +
+                "explicit process exit remain possible. Home stayed alive.",
+            frames = initialOrigin.frames,
+            threadName = initialOrigin.threadName
         )
-        val base = PocketGuestFailure(CrashReport.of(record.id, Stage.PROCESS, error), process, owner.remotePid)
-            .sanitised(record.id)
+        val base = PocketGuestFailure(baseReport, process, owner.remotePid).sanitised(record.id)
         if (owner.remotePid <= 0) {
             fail(owner, base)
             return
@@ -607,11 +630,17 @@ internal class PocketIsolatedMount(
         val reported = owner.reportedFailure
         val failure = when {
             reported != null -> reported
-            evidence != null -> pending.baseFailure.copy(
-                report = pending.baseFailure.report.copy(
-                    message = pocketGuestExitMessage(evidence, pending.phase)
-                )
-            ).sanitised(record.id)
+            evidence != null -> {
+                val origin = pocketGuestProcessOrigin(evidence)
+                pending.baseFailure.copy(
+                    report = pending.baseFailure.report.copy(
+                        component = origin.component,
+                        message = pocketGuestExitMessage(evidence, pending.phase),
+                        threadName = origin.threadName,
+                        frames = origin.frames
+                    )
+                ).sanitised(record.id)
+            }
             else -> pending.baseFailure
         }
         val ownsUi = !closed && attempt === owner && generation == owner.id
@@ -643,10 +672,12 @@ internal class PocketIsolatedMount(
             originPid = located.pid
         )
         if (updateDiagnostics) {
-            val exitDetail = exitEvidence?.let { " " + pocketGuestExitDetail(it) }.orEmpty()
-            lastDiagnostics = (lastDiagnostics + exitDetail +
-                " fault=${located.report.stage}:${located.report.errorClass}: ${located.report.message}"
-            ).takeLast(6_000)
+            val fault = "fault=${located.report.stage}:${located.report.errorClass}: ${located.report.message}"
+            lastDiagnostics = if (exitEvidence != null) {
+                pocketTerminalMountDiagnostics(lastDiagnostics, pocketGuestExitDetail(exitEvidence), fault)
+            } else {
+                (lastDiagnostics + " " + fault).takeLast(6_000)
+            }
             PocketMountDiagnostics.note(
                 record.id, record.displayLabel, "isolated-failed:${located.report.stage}", lastDiagnostics
             )

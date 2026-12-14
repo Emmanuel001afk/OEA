@@ -118,7 +118,12 @@ guest Looper on Back, resize, lifecycle, heartbeat or Close.
   mounts. The hidden `getSubReason()` API is never called: its subtype is read
   only best-effort from Android's public diagnostic `toString()` and omitted if
   an OEM uses another format. If the OEM publishes no record, the report says so rather than
-  guessing. Native protobuf tombstones are never decoded as plain text.
+  guessing. For `CRASH_NATIVE`, the same off-main worker streams Android's API 33 protobuf
+  tombstone with an 8 MiB ceiling, exact-PID rejection and ten-frame cap. It retains the signal
+  and `SEGV_*` code, fault address, crashing TID/name, abort/GWP-ASan/Scudo causes and native
+  `.so!symbol` frames; registers, memory dumps, FD tables and mappings are skipped, never exported.
+  A missing or malformed tombstone says that the native thread/library is unknown. Home-synthesized
+  process reports never borrow `PocketIsolatedMount`'s stack or claim the guest crashed `on main`.
 - Guest delayed self-retirement uses a generation token. The final token check
   and kill signal hold one monitor, so an already-running 1.2 s timer cannot
   kill a service that a new `onBind`/`open` has just reactivated. `onUnbind`
@@ -152,8 +157,12 @@ guest Looper on Back, resize, lifecycle, heartbeat or Close.
   `android:isolatedProcess="true"` services.
 - Each process sets a deterministic per-record WebView data-directory suffix
   before guest startup.
-- The guest service reports its PID before running guest code. Home signals a
-  PID only when its same-UID Binder is alive and, when readable,
+- The guest service reports its PID synchronously before WebView storage/native setup or guest
+  code. Non-blocking one-way milestones then advance monotonically (lock-free against out-of-order
+  Binder dispatch) through WebView, sized WindowContext, SCVH creation, ATTACH/RESOLVE/LOAD,
+  APPLICATION, CREATE_VIEW, MOUNT, SCVH view attachment and SurfacePackage transfer; an unreported
+  death names the last exact pre-surface phase.
+  Home signals a PID only when its same-UID Binder is alive and, when readable,
   `/proc/<pid>/cmdline` matches the expected `:pocketN` name.
 - Uncaught guest faults synchronously flush a bounded report to Home's Binder
   thread and then kill only the guest PID. Native death/OOM without a JVM

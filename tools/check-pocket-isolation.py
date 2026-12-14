@@ -61,6 +61,8 @@ require("heartbeat(String sessionId, long nonce)" in service_aidl, "guest Looper
 require("rebindSurface(String sessionId, IBinder hostToken)" in service_aidl,
         "Split Swap/rotation must rebind a retained guest surface without resetting its stack")
 require("SurfacePackage" in callback_aidl, "SurfacePackage callback missing")
+require("oneway void onStartupStage(String stage);" in callback_aidl,
+        "guest startup milestones must never synchronously wait on Home's Binder pool")
 policy = text(POCKET / "PocketGuestPolicy.kt")
 require("POCKET_ISOLATED_SURFACE_MIN_SDK = 33" in policy and "@ChecksSdkIntAtLeast" in policy,
         "API 30–32 lack the complete public SurfacePackage ownership/configuration bridge")
@@ -113,6 +115,11 @@ for needle, message in (
     ("owner.service?.rebindSurface(owner.sessionId, token)", "retained guest surface rebind call missing"),
     ("mayForwardExternalIntent", "host self-package navigation guard missing"),
     ("PocketResultRouter.launch", "external Activity results must route through a real OEA Activity"),
+    ("owner.startupOrdinal.compareAndSet(current, incoming)", "guest startup stages must be monotonic across Binder threads"),
+    ("frames = origin.frames", "native process death must export the tombstone frames, not Home observer frames"),
+    ("frames = initialOrigin.frames", "an unknown guest thread must not inherit Home's processEnded stack"),
+    ("errorClass = \"PocketGuestProcessExit\"", "Home process observation must not masquerade as a guest IllegalStateException"),
+    ("pocketTerminalMountDiagnostics(", "terminal native exit evidence must precede older mount diagnostics"),
 ):
     require(needle in mount, message)
 
@@ -136,11 +143,21 @@ for needle, message in (
 require("if (!hasClient)" not in service, "unsynchronized guest retirement race has returned")
 require("main.post { sessions.values.toList()" not in service,
         "onUnbind must not close a later snapshot containing a newly rebound session")
+open_body = service[service.find("override fun open("):service.find("override fun relayout(")]
+require(0 <= open_body.find("callback.onAccepted(Process.myPid())") < open_body.find("prepareWebViewStorage(recordId)"),
+        "guest PID and WebView milestone must be published before optional WebView native initialization")
 exit_diagnostics = text(POCKET / "PocketGuestExitDiagnostics.kt")
 require("getHistoricalProcessExitReasons" in exit_diagnostics and "pocket-exit-info" in exit_diagnostics,
         "ApplicationExitInfo Binder reads must stay off Home's main thread")
 require("info.subReason" not in exit_diagnostics and "getSubReason(" not in exit_diagnostics,
         "exit diagnostics must not depend on hidden ApplicationExitInfo.getSubReason")
+require("REASON_CRASH_NATIVE" in exit_diagnostics and "PocketNativeTombstoneParser.parse(input, info.pid)" in exit_diagnostics,
+        "native exit diagnostics must decode Android's protobuf tombstone for the exact PID")
+tombstone = text(POCKET / "PocketNativeTombstone.kt")
+require("MAX_INPUT_BYTES = 8 * 1024 * 1024" in tombstone and "readBytes(" not in tombstone,
+        "native tombstone parsing must be streaming and strictly byte-bounded")
+require("if (pid != expectedPid) return null" in tombstone,
+        "a tombstone for another PID must never be attributed to this guest")
 require("selectPocketGuestExitEvidence" in policy and "retireIfCurrent" in policy,
         "pure exit matching and retirement generation policies missing")
 barrier = text(POCKET / "PocketCrashBarrier.kt")
@@ -152,6 +169,8 @@ require("Exclude the whole OEA process before expanding pkgList" in game_boost,
 
 stack = text(POCKET / "PocketActivityStack.kt")
 session = text(POCKET / "PocketSession.kt")
+require(session.count("advanceStage(Stage.") == 6 and "onStageChanged(next)" in session,
+        "all six PocketSession startup transitions must publish their existing stage observer")
 context = text(POCKET / "PocketContext.kt")
 require(
     "if (route(intent, target, requestCode, options)) return null" in stack,
