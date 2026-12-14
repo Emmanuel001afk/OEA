@@ -1,6 +1,7 @@
 package com.oea.launcher.fault
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -45,5 +46,28 @@ class OeaFaultRecordTest {
         assertEquals(record.message, restored!!.message)
         assertEquals(record.frames, restored.frames)
         assertTrue(restored.body().contains("Caused by: java.lang.IllegalStateException"))
+    }
+
+    @Test
+    fun pocketGuestRoundTripSeparatesOriginFromHomeObserver() {
+        val record = OeaFaultRecord.of(
+            kind = ThreadKind.POCKET_GUEST,
+            thread = Thread("guest-binder"),
+            subsystem = "pocket:r1:process",
+            error = IllegalStateException("[SIGNALED status=9 phase=after-first-frame] guest ended"),
+            action = FaultAction.CONTAIN,
+            reason = "guest origin; observed and contained by main (com.oea.launcher) with a fallback",
+            repeats = 1,
+            process = "com.oea.launcher:pocket0(pid 426)"
+        )
+        val line = record.toLine()
+        assertEquals(11, line.split('\t').size)
+        val restored = OeaFaultRecord.parse(line)!!
+        val header = restored.body().lineSequence().first()
+        assertTrue(header, header.contains("guest-binder"))
+        assertTrue(header, header.contains("pocket_guest"))
+        assertTrue(header, header.contains("com.oea.launcher:pocket0(pid 426)"))
+        assertFalse(header, header.contains("main_home"))
+        assertTrue(restored.body().contains("observed and contained by main"))
     }
 }

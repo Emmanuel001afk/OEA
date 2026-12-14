@@ -34,7 +34,9 @@ data class OeaFaultRecord(
     /** Long-form text for the detail sheet and for sharing a report. */
     fun body(): String = buildString {
         append(subsystem)
-        append(" on ").append(thread).append(" (").append(kind.name.lowercase()).append(")\n")
+        append(" on ").append(thread).append(" (").append(kind.name.lowercase())
+        if (kind == ThreadKind.POCKET_GUEST) append(" · ").append(process)
+        append(")\n")
         append(errorClass)
         if (message.isNotBlank()) append(": ").append(message)
         append('\n')

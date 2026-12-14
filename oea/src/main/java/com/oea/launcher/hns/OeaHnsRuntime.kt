@@ -348,7 +348,8 @@ internal fun buildPocketLoading(
     context: Context,
     palette: OeaPalette,
     label: String,
-    onCancel: () -> Unit
+    onCancel: () -> Unit,
+    status: String? = null
 ): View {
     val kit = OeaKit(context, palette)
     return LinearLayout(context).apply {
@@ -361,7 +362,7 @@ internal fun buildPocketLoading(
             LinearLayout.LayoutParams(kit.dp(36), kit.dp(36)).apply { bottomMargin = kit.dp(12) }
         )
         addView(
-            kit.text("Opening $label…", 13f, palette.textSecondary).apply { gravity = Gravity.CENTER },
+            kit.text(status ?: "Opening $label…", 13f, palette.textSecondary).apply { gravity = Gravity.CENTER },
             LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = kit.dp(14) }
         )
         addView(

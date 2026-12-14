@@ -254,6 +254,37 @@ object OeaFaultShield {
         publish(record)
     }
 
+    /**
+     * Records a contained guest fault with guest provenance. [OeaFaultRecord]'s
+     * process/thread/kind describe where the code failed; the reason names the
+     * Home thread/process that observed and contained it. Keeping those roles
+     * separate avoids presenting Home's observer as the crashing main thread.
+     */
+    fun noteGuest(
+        owner: String,
+        error: Throwable,
+        originProcess: String,
+        originPid: Int,
+        originThread: String
+    ) {
+        val observerProcess = processName()
+        val observerThread = Thread.currentThread()
+        val guestProcess = originProcess.ifBlank { observerProcess }.take(160) +
+            if (originPid > 0) "(pid $originPid)" else ""
+        val record = OeaFaultRecord.of(
+            kind = ThreadKind.POCKET_GUEST,
+            thread = observerThread,
+            subsystem = owner,
+            error = error,
+            action = FaultAction.CONTAIN,
+            reason = "guest origin; observed and contained by ${observerThread.name} ($observerProcess) with a fallback",
+            repeats = 1,
+            process = guestProcess
+        ).copy(thread = originThread.ifBlank { "unknown guest thread" }.take(120))
+        OeaFaultLog.record(record)
+        publish(record)
+    }
+
     /** Records an already-handled problem described by text only (no exception object). */
     fun note(owner: String, message: String) = note(owner, IllegalStateException(message))
 

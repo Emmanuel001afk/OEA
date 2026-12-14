@@ -109,6 +109,91 @@ class PocketGuestPolicyTest {
     }
 
     @Test
+    fun staleRetirementCannotKillAReboundGuestAndEachTokenWinsOnce() {
+        val retirement = PocketGuestRetirement()
+        val stale = retirement.retirementToken()!!
+        retirement.onClientConnected()
+        var kills = 0
+        assertFalse(retirement.retireIfCurrent(stale) { kills++ })
+        assertEquals(0, kills)
+        assertTrue(retirement.hasClient())
+        assertNull(retirement.retirementToken())
+
+        retirement.onClientDisconnected()
+        val current = retirement.retirementToken()!!
+        assertTrue(retirement.retireIfCurrent(current) { kills++ })
+        assertFalse(retirement.retireIfCurrent(current) { kills++ })
+        assertEquals(1, kills)
+    }
+
+    @Test
+    fun exitEvidenceMatchesExactPidSlotAndDisconnectWindow() {
+        val process = "com.oea.launcher:pocket0"
+        fun exit(pid: Int = 426, name: String = process, at: Long = 10_050L) = PocketGuestExitEvidence(
+            pid = pid,
+            processName = name,
+            kind = PocketGuestExitKind.CRASH_NATIVE,
+            rawReason = 5,
+            status = 11,
+            description = "native abort",
+            importance = 100,
+            pssKb = 120_000,
+            rssKb = 180_000,
+            timestampMs = at
+        )
+        val candidates = listOf(
+            exit(at = 1_000L),
+            exit(pid = 427, at = 10_060L),
+            exit(name = "com.oea.launcher:pocket1", at = 10_070L),
+            exit(at = 10_040L),
+            exit(at = 10_050L)
+        )
+        assertEquals(10_050L, selectPocketGuestExitEvidence(candidates, 426, process, 10_000L)?.timestampMs)
+        assertNull(selectPocketGuestExitEvidence(candidates, 999, process, 10_000L))
+        // Same PID and slot, but this record predates the current Attempt: a
+        // rapidly recycled PID must not turn its previous death into ours.
+        val recycled = listOf(exit(at = 5_000L))
+        assertNull(selectPocketGuestExitEvidence(recycled, 426, process, 10_000L, processStartedAtMs = 6_000L))
+        assertEquals(5_000L, selectPocketGuestExitEvidence(recycled, 426, process, 10_000L)?.timestampMs)
+    }
+
+    @Test
+    fun exitMessagesSayOnlyWhatAndroidRecorded() {
+        fun evidence(kind: PocketGuestExitKind, reason: Int, status: Int) = PocketGuestExitEvidence(
+            pid = 426,
+            processName = "com.oea.launcher:pocket0",
+            kind = kind,
+            rawReason = reason,
+            status = status,
+            description = "binder died\n details",
+            importance = 100,
+            pssKb = 1_000,
+            rssKb = 2_000,
+            timestampMs = 10_000L
+        )
+        val native = pocketGuestExitMessage(evidence(PocketGuestExitKind.CRASH_NATIVE, 5, 11))
+        assertTrue(native.contains("confirmed a native crash"))
+        assertTrue(native.contains("SIGSEGV"))
+        val killed = pocketGuestExitMessage(evidence(PocketGuestExitKind.SIGNALED, 2, 9))
+        assertTrue(killed.contains("SIGKILL"))
+        assertTrue(killed.contains("memory pressure"))
+        assertFalse(killed.contains("confirmed a native crash"))
+        val self = pocketGuestExitMessage(evidence(PocketGuestExitKind.EXIT_SELF, 1, 0))
+        assertTrue(self.contains("retirement/lifecycle"))
+        val detail = pocketGuestExitDetail(evidence(PocketGuestExitKind.LOW_MEMORY, 3, 9))
+        assertTrue(detail.contains("androidExit=LOW_MEMORY(3)"))
+        assertTrue(detail.contains("system=\"binder died details\""))
+        val killedByPid = pocketGuestExitMessage(
+            evidence(PocketGuestExitKind.OTHER, 13, 0).copy(subReason = 12),
+            "after-first-frame"
+        )
+        assertTrue(killedByPid, killedByPid.startsWith("[OTHER status=0 subreason=KILL_PID phase=after-first-frame]"))
+        assertTrue(killedByPid.contains("Android ended the guest process (KILL_PID)"))
+        assertTrue(pocketGuestExitDetail(evidence(PocketGuestExitKind.OTHER, 13, 0).copy(subReason = 6))
+            .contains("subReason=MEMORY_PRESSURE(6)"))
+    }
+
+    @Test
     fun resetWaitsForConfirmedReapingNotMerelyAKillRequest() {
         val process = "com.oea.launcher:pocket0"
         assertTrue(isPocketGuestReaped(0, false, process, null))
@@ -253,6 +338,26 @@ class PocketGuestPolicyTest {
         assertEquals(listOf("second"), drained.map { it.value })
         assertEquals(0, requests.size())
         assertNull(requests.take(8L))
+    }
+
+    @Test
+    fun exitMessageFrontLoadsReasonStatusAndPhaseForBoundedFaultRows() {
+        val evidence = PocketGuestExitEvidence(
+            pid = 426,
+            processName = "com.oea.launcher:pocket0",
+            kind = PocketGuestExitKind.SIGNALED,
+            rawReason = 3,
+            status = 9,
+            description = "x".repeat(400),
+            importance = 100,
+            pssKb = 120_000,
+            rssKb = 180_000,
+            timestampMs = 10_000L
+        )
+        val message = pocketGuestExitMessage(evidence, "surface-attached-awaiting-first-frame")
+        assertTrue(message, message.startsWith("[SIGNALED status=9 phase=surface-attached-awaiting-first-frame]"))
+        assertTrue(message.take(240).contains("SIGKILL"))
+        assertEquals("unknown", pocketGuestExitMessage(evidence, " \n ").substringAfter("phase=").substringBefore(']'))
     }
 
     @Test

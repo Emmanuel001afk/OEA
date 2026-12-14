@@ -102,6 +102,34 @@ guest Looper on Back, resize, lifecycle, heartbeat or Close.
 - A resumed guest receives a heartbeat every 4 seconds. One outstanding probe
   that goes unanswered for 20 seconds produces Home-owned recovery UI. Paused
   or minimised guests are not heartbeat-killed.
+- A guest fatal `onFailed` report is decoded and retained on its Home Attempt
+  on the Binder thread **before** posting to main. Android kills the guest as
+  soon as that call returns; retaining it first prevents the death callback
+  from winning the main-Looper race and mislabelling a JVM crash as an
+  unreported process exit.
+- An genuinely unreported disconnect releases/unbinds the dead Attempt
+  immediately, blocks automatic relaunch, and keeps Cancel responsive while a
+  daemon worker queries OEA's own `ApplicationExitInfo` at roughly 100/350/850
+  ms (1.3 s Home deadline). Exact PID + `:pocketN` process name + death-time
+  window plus the Attempt's start timestamp prevent a recycled PID from being
+  blamed. The report front-loads Android's reason/status/subreason (for example `CRASH_NATIVE`/`SIGSEGV`, `SIGNALED`/
+  `SIGKILL`, `LOW_MEMORY`, `EXIT_SELF` or `FREEZER`) and startup/frame phase;
+  PSS/RSS, system description and bounded ANR text go into Recent Pocket
+  mounts. If the OEM publishes no record, the report says so rather than
+  guessing. Native protobuf tombstones are never decoded as plain text.
+- Guest delayed self-retirement uses a generation token. The final token check
+  and kill signal hold one monitor, so an already-running 1.2 s timer cannot
+  kill a service that a new `onBind`/`open` has just reactivated. `onUnbind`
+  closes its current session snapshot synchronously on the service main thread
+  instead of posting a lambda that could close a newly rebound session.
+- Fault TSV remains 11 columns. `POCKET_GUEST` records render the actual guest
+  thread plus `:pocketN(pid)` in their header and name Home's observer only in
+  the containment line. Even a fatal guest VM error maps to Home `CONTAIN`.
+- Reset/delete remains fail-closed: it captures the original service Binder and
+  PID, force-stops only the record's host(s), then waits off-main for Binder
+  death plus a missing/changed `/proc` cmdline before erasing anything. Game
+  Boost excludes an entire OEA process before expanding `pkgList`, so Clean RAM
+  cannot target `:pocketN` through a secondary package entry.
 - Genuine external Intents and Activity results cross back to Home and launch
   through the real OEA host Activity. Home rejects any explicit self-package
   Intent that somehow reaches this boundary and catches parcel/launch/security
@@ -182,5 +210,11 @@ Physical API 33 Infinix acceptance must cover:
    external picker result/cancel, and reset/delete with a live guest.
 4. Confirm `adb shell pidof` / process names show distinct `:pocketN` PIDs and
    a fresh PID after Retry; export Stability diagnostics with the guest stack.
-5. Separately record whether Gallery/GMS and WhatsApp themselves remain
+5. For any `process` fallback, verify that the exported report names Android's
+   exit reason/status and phase. Cross-check with
+   `adb shell dumpsys activity exit-info com.oea.launcher`. `CRASH_NATIVE`
+   proves guest native failure + successful Home containment, not guest app
+   compatibility; `EXIT_SELF` or an unexplained `SIGKILL` while the host is
+   foreground must be investigated as OEA/OEM lifecycle behavior.
+6. Separately record whether Gallery/GMS and WhatsApp themselves remain
    incompatible; containment success must not be reported as app compatibility.

@@ -104,6 +104,11 @@ for needle, message in (
     ("BACK_REPLY_TIMEOUT_MS", "mount must expire ignored Back requests itself"),
     ("completeBacks(owner, PocketBackOutcome.RECOVERED)", "guest failure must not drain Back as host root navigation"),
     ("expired.value.callback(PocketBackOutcome.RECOVERED)", "Back watchdog must preserve its recovery UI and Split peer"),
+    ("owner.reportedFailure = decoded", "guest JVM report must be retained before death can overtake main"),
+    ("PocketGuestExitDiagnostics.lookup(", "unreported process death must query Android exit evidence"),
+    ("PROCESS_EXIT_TIMEOUT_MS", "exit-info lookup needs a bounded Home UI deadline"),
+    ("originProcess = guestProcess", "isolated fault export must supply guest process/PID provenance"),
+    ("keep startRequested=true", "process death must not auto-relaunch during exit diagnostics"),
     ("reconcileSurfaceAttachment", "detached SurfaceView must rebind after Swap/rotation"),
     ("owner.service?.rebindSurface(owner.sessionId, token)", "retained guest surface rebind call missing"),
     ("mayForwardExternalIntent", "host self-package navigation guard missing"),
@@ -125,8 +130,23 @@ for needle, message in (
     ("PocketGuestFatalReporter.install", "uncaught guest fault flush missing"),
     ("prepareWebViewStorage(recordId)", "per-process WebView data suffix missing"),
     ("Binder.getCallingUid() != Process.myUid()", "guest endpoint must remain same-UID"),
+    ("retirement.retireIfCurrent(token)", "guest self-retirement must reject stale rebind generations"),
 ):
     require(needle in service, message)
+require("if (!hasClient)" not in service, "unsynchronized guest retirement race has returned")
+require("main.post { sessions.values.toList()" not in service,
+        "onUnbind must not close a later snapshot containing a newly rebound session")
+exit_diagnostics = text(POCKET / "PocketGuestExitDiagnostics.kt")
+require("getHistoricalProcessExitReasons" in exit_diagnostics and "pocket-exit-info" in exit_diagnostics,
+        "ApplicationExitInfo Binder reads must stay off Home's main thread")
+require("selectPocketGuestExitEvidence" in policy and "retireIfCurrent" in policy,
+        "pure exit matching and retirement generation policies missing")
+barrier = text(POCKET / "PocketCrashBarrier.kt")
+require("OeaFaultShield.noteGuest(" in barrier and "originThread = report.threadName" in barrier,
+        "Pocket fault records must distinguish guest origin from Home observer")
+game_boost = text(ROOT / "oea/src/main/java/com/oea/launcher/gameboost/OeaGameBoostService.kt")
+require("Exclude the whole OEA process before expanding pkgList" in game_boost,
+        "GameBoost must not target an OEA :pocketN process through a secondary pkgList entry")
 
 stack = text(POCKET / "PocketActivityStack.kt")
 session = text(POCKET / "PocketSession.kt")
