@@ -565,9 +565,22 @@ internal class PocketIsolatedMount(
                 android.app.ApplicationExitInfo.REASON_EXIT_SELF -> "self exit"
                 else -> "Android exit"
             }
+            val summary = "$label (reason=${exit.reason}, status=${exit.status}, pid=$pid)"
+            val trace = if (exit.reason == android.app.ApplicationExitInfo.REASON_CRASH_NATIVE) {
+                // Keep the confirmed reason even if Android stalls opening the tombstone.
+                main.post {
+                    main.removeCallbacks(deadline)
+                    main.postDelayed({ finish("$summary; trace timed out") }, 1500L)
+                }
+                val frames = runCatching {
+                    exit.traceInputStream?.use { com.oea.launcher.pocket.PocketTombstone.frames(it) }
+                }.getOrNull()
+                if (frames.isNullOrEmpty()) "; native trace unavailable"
+                else frames.joinToString(" <- ", prefix = "; ")
+            } else ""
             main.post {
                 main.removeCallbacks(deadline)
-                finish("$label (reason=${exit.reason}, status=${exit.status}, pid=$pid)")
+                finish(summary + trace)
             }
         }
     }
