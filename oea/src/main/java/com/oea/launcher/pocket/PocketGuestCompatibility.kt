@@ -47,8 +47,12 @@ internal object PocketGuestCompatibility {
         // A death from a previous day is not "consecutive" in any sense a person
         // would recognise; the app may have been updated, or the phone rebooted
         // with different memory pressure.
-        val fresh = previous.lastDeathAt > 0L && nowMs - previous.lastDeathAt > MAX_HISTORY_AGE_MS
-        val count = if (fresh) 1 else previous.startupDeaths + 1
+        // No timestamp at all means there is no previous death to be consecutive
+        // with -- a default History, or one whose time was never set. Treating
+        // that as "very old" is the same answer and one rule instead of two.
+        val hasPrevious = previous.lastDeathAt > 0L &&
+            nowMs - previous.lastDeathAt <= MAX_HISTORY_AGE_MS
+        val count = if (hasPrevious) previous.startupDeaths + 1 else 1
         return History(
             startupDeaths = count.coerceAtMost(STARTUP_DEATHS_BEFORE_UNSUPPORTED + 3),
             lastDeathAt = nowMs,
