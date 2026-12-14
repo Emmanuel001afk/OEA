@@ -14,6 +14,7 @@ import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
 import android.view.SurfaceControlViewHost
+import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
 import android.widget.FrameLayout
@@ -212,6 +213,9 @@ internal class PocketIsolatedMount(
                     surfaceView.setChildSurfacePackage(surfacePackage)
                     transferred = true
                     owner.packageReady = true
+                    // Start the host surface now, not after guest pre-draw. The
+                    // translucent layer can render over the loading panel.
+                    surfaceView.visibility = View.VISIBLE
                     owner.startupTimeout?.let(main::removeCallbacks)
                     lastDiagnostics = "SurfacePackage attached; waiting for first guest frame"
                     PocketMountDiagnostics.note(record.id, record.displayLabel, "isolated-surface-attached", lastDiagnostics)
@@ -220,7 +224,9 @@ internal class PocketIsolatedMount(
                             owner,
                             localFailure(
                                 Stage.MOUNT,
-                                "${record.displayLabel} attached a surface but produced no frame within 8 seconds.",
+                                if (!surfaceView.holder.surface.isValid)
+                                    "${record.displayLabel}: Android did not create a valid host surface within 8 seconds."
+                                else "${record.displayLabel}: host surface ready but no guest frame within 8 seconds.",
                                 null
                             )
                         )
@@ -228,8 +234,8 @@ internal class PocketIsolatedMount(
                     owner.frameTimeout = timeout
                     val earlyFrame = owner.pendingFirstFrame
                     owner.pendingFirstFrame = null
+                    main.postDelayed(timeout, FRAME_TIMEOUT_MS)
                     if (earlyFrame != null) showFirstFrame(owner, earlyFrame)
-                    else main.postDelayed(timeout, FRAME_TIMEOUT_MS)
                 } catch (error: Throwable) {
                     if (!transferred) runCatching { surfacePackage.release() }
                     fail(owner, localFailure(Stage.MOUNT, "Home could not attach the guest SurfacePackage", error))
@@ -366,6 +372,19 @@ internal class PocketIsolatedMount(
     val view: View get() = container
 
     init {
+        surfaceView.holder.addCallback(object : SurfaceHolder.Callback {
+            override fun surfaceCreated(holder: SurfaceHolder) {
+                val owner = attempt ?: return
+                if (!active(owner) || owner.surfaceDetached || !owner.packageReady) return
+                owner.pendingFirstFrame?.let { showFirstFrame(owner, it) }
+            }
+
+            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                if (width > 0 && height > 0) surfaceView.post { reconcileSurfaceAttachment() }
+            }
+
+            override fun surfaceDestroyed(holder: SurfaceHolder) = Unit
+        })
         container.addView(surfaceView, FrameLayout.LayoutParams(-1, -1))
         container.addView(statePanel, FrameLayout.LayoutParams(-1, -1))
         showLoading()
@@ -733,12 +752,17 @@ internal class PocketIsolatedMount(
 
     private fun showFirstFrame(owner: Attempt, diagnostics: String?) {
         if (!active(owner) || owner.frameReady) return
+        // A guest pre-draw is not proof that Android has created the host layer.
+        if (!surfaceView.holder.surface.isValid) {
+            owner.pendingFirstFrame = diagnostics.orEmpty()
+            return
+        }
+        owner.pendingFirstFrame = null
         owner.frameReady = true
         owner.frameTimeout?.let(main::removeCallbacks)
         lastDiagnostics = diagnostics.orEmpty().take(1_500).ifBlank { "guest first frame drawn" }
         PocketMountDiagnostics.note(record.id, record.displayLabel, "isolated-first-frame", lastDiagnostics)
         statePanel.visibility = View.GONE
-        surfaceView.visibility = View.VISIBLE
         if (hostResumed) surfaceView.requestFocus()
         syncHeartbeat(owner)
     }
