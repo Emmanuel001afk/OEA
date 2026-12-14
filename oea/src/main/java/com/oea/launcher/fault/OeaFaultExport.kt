@@ -100,10 +100,24 @@ internal object OeaFaultExport {
         if (pockets.isNotEmpty()) {
             context1.appendLine("Recent Pocket mounts (diagnostic evidence, not additional faults):")
             pockets.forEach { (id, snapshot) ->
+                // The record id alone is opaque: the app it stands for is the one
+                // fact a reader needs to act on this report.
+                val sourcePackage = runCatching {
+                    com.oea.launcher.pocket.PocketStore.byId(context, id)?.sourcePackage
+                }.getOrNull()
                 context1.appendLine(
                     "  [${SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date(snapshot.at))}] " +
-                        "$id (${snapshot.label}) ${snapshot.state}"
+                        "$id (${snapshot.label}) ${snapshot.state}" +
+                        (sourcePackage?.let { " pkg=$it" } ?: "")
                 )
+                val compatibility = com.oea.launcher.pocket.PocketGuestCompatibilityRegistry.of(id)
+                if (compatibility.startupDeaths > 0) {
+                    context1.appendLine(
+                        "    pocket-startup-deaths=${compatibility.startupDeaths}" +
+                            " lastStage=${compatibility.lastStage.ifBlank { "unknown" }}" +
+                            (if (compatibility.isUnsupported()) " verdict=unsupported" else "")
+                    )
+                }
                 if (snapshot.detail.isNotBlank()) context1.appendLine("    " + snapshot.detail)
             }
         }
