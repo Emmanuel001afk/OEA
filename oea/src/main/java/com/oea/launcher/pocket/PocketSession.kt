@@ -186,6 +186,7 @@ internal object PocketSession {
         externalTransport: PocketExternalTransport? = null,
         onViewCreated: ((View) -> Unit)? = null,
         onFirstFrame: ((String) -> Unit)? = null,
+        onStageChanged: (Stage) -> Unit = {},
         onResult: (Outcome) -> Unit
     ): OpenHandle {
         val state = PocketSessionState()
@@ -213,6 +214,10 @@ internal object PocketSession {
                 main.post { runCatching { stack.get()?.close() } }
                 PocketMountDiagnostics.note(record.id, record.displayLabel, "closed", lastSurfaceDetail.get())
             }
+        }
+        fun advanceStage(next: Stage) {
+            stage.set(next)
+            if (!handle.isCancelled) runCatching { onStageChanged(next) }
         }
         if (!state.begin()) {
             val report = CrashReport.of(
@@ -285,7 +290,7 @@ internal object PocketSession {
         openExecutor.execute {
             try {
                 if (handle.isCancelled) return@execute
-                stage.set(Stage.ATTACH)
+                advanceStage(Stage.ATTACH)
                 PocketFrameworkAccess.requireReady()
                 if (!PocketClientBridge.install()) {
                     throw activityClientBridgeFailure(
@@ -293,10 +298,10 @@ internal object PocketSession {
                         PocketClientBridge.installError
                     )
                 }
-                stage.set(Stage.RESOLVE)
+                advanceStage(Stage.RESOLVE)
                 val resolved = resolveLauncher(appCtx, record)
                 val component = resolved.component
-                stage.set(Stage.LOAD)
+                advanceStage(Stage.LOAD)
                 val environment = environmentFor(appCtx, record)
                 // Verify the instantiable class (an activity-alias's target),
                 // without running static initialisers on this worker.
@@ -316,7 +321,7 @@ internal object PocketSession {
                 main.post {
                     if (handle.isCancelled || !state.isActive) return@post
                     val outcome: Outcome? = try {
-                        stage.set(Stage.APPLICATION)
+                        advanceStage(Stage.APPLICATION)
                         initialConfiguration?.let(environment::updateConfiguration)
                         val created = PocketActivityStack(
                             record = record,
@@ -340,12 +345,12 @@ internal object PocketSession {
                         if (handle.isCancelled || state.state != PocketSessionState.State.STARTING) {
                             return@post
                         }
-                        stage.set(Stage.CREATE_VIEW)
+                        advanceStage(Stage.CREATE_VIEW)
                         val launch = Intent(Intent.ACTION_MAIN)
                             .addCategory(Intent.CATEGORY_LAUNCHER)
                             .setComponent(component)
                         val raw = created.openInitial(launch)
-                        stage.set(Stage.MOUNT)
+                        advanceStage(Stage.MOUNT)
                         if (onViewCreated != null) onViewCreated(raw.view)
                         val earlierFailure = firstFailure.get()
                         if (earlierFailure != null || !state.ready()) {

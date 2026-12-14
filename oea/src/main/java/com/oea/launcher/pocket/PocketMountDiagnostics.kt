@@ -23,7 +23,10 @@ internal object PocketMountDiagnostics {
     private val snapshots = ConcurrentHashMap<String, Snapshot>()
 
     fun note(recordId: String, label: String, state: String, detail: String = "") {
-        snapshots[recordId] = Snapshot(label.take(80), state.take(80), detail.take(1_200), System.currentTimeMillis())
+        snapshots[recordId] = Snapshot(
+            label.take(80), state.take(80),
+            detail.take(POCKET_MOUNT_DIAGNOSTIC_LIMIT), System.currentTimeMillis()
+        )
         if (snapshots.size > MAX_RECORDS) {
             snapshots.entries.minByOrNull { it.value.at }?.key?.let(snapshots::remove)
         }

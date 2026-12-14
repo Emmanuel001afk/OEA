@@ -124,7 +124,6 @@ abstract class PocketGuestService : Service() {
                 ownerRecordId = recordId
             }
             noteClient()
-            prepareWebViewStorage(recordId)
             val record = PocketStore.PocketRecord(
                 id = recordId,
                 sourcePackage = sourcePackage,
@@ -152,6 +151,10 @@ abstract class PocketGuestService : Service() {
                 sessions.remove(sessionId)
                 throw error
             }
+            // Publish the PID and milestone before the first optional native
+            // framework touch so even a WebView-init SIGSEGV has exact evidence.
+            reportStartupStage(session, Stage.WEBVIEW)
+            prepareWebViewStorage(recordId)
             main.post { startSession(session, hostToken) }
         }
 
@@ -290,6 +293,7 @@ abstract class PocketGuestService : Service() {
     private fun startSession(session: GuestSession, hostToken: IBinder) {
         if (session.closed) return
         session.hostToken = hostToken
+        reportStartupStage(session, Stage.WINDOW_CONTEXT)
         try {
             val displayManager = getSystemService(DisplayManager::class.java)
             val display = displayManager?.getDisplay(session.displayId)
@@ -323,6 +327,7 @@ abstract class PocketGuestService : Service() {
                 displayContext.createConfigurationContext(sized)
             }
             session.windowContextOwner = windowOwner
+            reportStartupStage(session, Stage.SURFACE_HOST)
             val surface = SurfaceControlViewHost(viewContext, display, hostToken)
             session.surfaceHost = surface
             session.controlPackage = surface.surfacePackage
@@ -348,13 +353,16 @@ abstract class PocketGuestService : Service() {
                 },
                 onViewCreated = { view ->
                     if (session.closed) return@openAsync
+                    reportStartupStage(session, Stage.VIEW_ATTACH)
                     surface.setView(view, session.width, session.height)
                     session.viewAttached = true
+                    reportStartupStage(session, Stage.SURFACE_TRANSFER)
                     sendSurfacePackage(session)
                 },
                 onFirstFrame = { detail ->
                     if (!session.closed) runCatching { session.callback.onFirstFrame(detail) }
-                }
+                },
+                onStageChanged = { stage -> reportStartupStage(session, stage) }
             ) { outcome ->
                 if (session.closed) {
                     (outcome as? PocketSession.Outcome.Ready)?.mounted?.destroy()
@@ -467,6 +475,10 @@ abstract class PocketGuestService : Service() {
         session.windowContextOwner?.let(::releaseWindowContext)
         session.windowContextOwner = null
         if (!retirement.hasClient()) scheduleRetirement()
+    }
+
+    private fun reportStartupStage(session: GuestSession, stage: Stage) {
+        if (!session.closed) runCatching { session.callback.onStartupStage(stage.name) }
     }
 
     private fun reportFailure(session: GuestSession, stage: Stage, error: Throwable) =

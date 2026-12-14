@@ -198,6 +198,33 @@ class PocketGuestPolicyTest {
     }
 
     @Test
+    fun startupPhaseAcceptsOnlyBoundedProtocolStages() {
+        val webview = pocketGuestStartupOrdinal("WEBVIEW")
+        val window = pocketGuestStartupOrdinal("WINDOW_CONTEXT")
+        val surface = pocketGuestStartupOrdinal("SURFACE_HOST")
+        val attach = pocketGuestStartupOrdinal("ATTACH")
+        val load = pocketGuestStartupOrdinal("LOAD")
+        val application = pocketGuestStartupOrdinal("APPLICATION")
+        val createView = pocketGuestStartupOrdinal("CREATE_VIEW")
+        val mount = pocketGuestStartupOrdinal("MOUNT")
+        val viewAttach = pocketGuestStartupOrdinal("VIEW_ATTACH")
+        val transfer = pocketGuestStartupOrdinal("SURFACE_TRANSFER")
+        assertEquals("webview", pocketGuestStartupPhase(webview))
+        assertEquals("window-context", pocketGuestStartupPhase(window))
+        assertEquals("surface-host", pocketGuestStartupPhase(surface))
+        assertEquals("create-view", pocketGuestStartupPhase(createView))
+        assertEquals("view-attach", pocketGuestStartupPhase(viewAttach))
+        assertEquals("surface-transfer", pocketGuestStartupPhase(transfer))
+        assertTrue(webview < window && window < surface && surface < attach)
+        assertTrue(attach < load && load < application && application < createView)
+        assertTrue(createView < mount && mount < viewAttach && viewAttach < transfer)
+        assertEquals(-1, pocketGuestStartupOrdinal("MAIN"))
+        assertEquals(-1, pocketGuestStartupOrdinal(null))
+        assertEquals(-1, pocketGuestStartupOrdinal("A".repeat(41)))
+        assertEquals("startup-after-bind", pocketGuestStartupPhase(-1))
+    }
+
+    @Test
     fun resetWaitsForConfirmedReapingNotMerelyAKillRequest() {
         val process = "com.oea.launcher:pocket0"
         assertTrue(isPocketGuestReaped(0, false, process, null))

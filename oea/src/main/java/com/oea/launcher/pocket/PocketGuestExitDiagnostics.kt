@@ -91,7 +91,7 @@ internal object PocketGuestExitDiagnostics {
         val records = manager.getHistoricalProcessExitReasons(context.packageName, pid, 8)
         val candidates = records.map { info ->
             val systemSummary = runCatching { info.toString() }.getOrDefault("")
-            PocketGuestExitEvidence(
+            info to PocketGuestExitEvidence(
                 pid = info.pid,
                 processName = info.processName.orEmpty(),
                 kind = info.reason.toPocketExitKind(),
@@ -102,15 +102,29 @@ internal object PocketGuestExitDiagnostics {
                 pssKb = info.pss.coerceAtLeast(0L),
                 rssKb = info.rss.coerceAtLeast(0L),
                 timestampMs = info.timestamp,
-                traceSummary = if (info.reason == ApplicationExitInfo.REASON_ANR) anrTrace(info) else "",
                 subReason = pocketExitSubReasonFromSummary(systemSummary),
                 systemSummary = systemSummary
             )
         }
-        return selectPocketGuestExitEvidence(
-            candidates, pid, processName, disconnectedAtMs, processStartedAtMs
+        val selected = selectPocketGuestExitEvidence(
+            candidates.map { it.second }, pid, processName, disconnectedAtMs, processStartedAtMs
+        ) ?: return null
+        // Trace I/O is potentially expensive: open exactly one stream, and only
+        // after PID + process + death-window precedence has selected the record.
+        val info = candidates.firstOrNull { it.second === selected }?.first ?: return null
+        return selected.copy(
+            traceSummary = if (info.reason == ApplicationExitInfo.REASON_ANR) anrTrace(info) else "",
+            nativeCrash = if (info.reason == ApplicationExitInfo.REASON_CRASH_NATIVE) {
+                nativeTrace(info)
+            } else null
         )
     }
+
+    private fun nativeTrace(info: ApplicationExitInfo): PocketNativeCrashSummary? = runCatching {
+        info.traceInputStream?.use { input ->
+            PocketNativeTombstoneParser.parse(input, info.pid)
+        }
+    }.getOrNull()
 
     private fun anrTrace(info: ApplicationExitInfo): String = runCatching {
         info.traceInputStream?.use { input ->

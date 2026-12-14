@@ -27,7 +27,12 @@ internal enum class Stage {
     THREAD,
     WATCHDOG,
     PROCESS,
-    BRIDGE
+    BRIDGE,
+    WEBVIEW,
+    WINDOW_CONTEXT,
+    SURFACE_HOST,
+    VIEW_ATTACH,
+    SURFACE_TRANSFER
 }
 
 /** Keeps the real root cause visible beneath coroutine/framework wrapper errors. */

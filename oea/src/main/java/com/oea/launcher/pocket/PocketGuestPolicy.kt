@@ -246,7 +246,8 @@ internal data class PocketGuestExitEvidence(
     val traceSummary: String = "",
     /** Best-effort subtype from Android's public diagnostic string; 0 when unavailable. */
     val subReason: Int = 0,
-    val systemSummary: String = ""
+    val systemSummary: String = "",
+    val nativeCrash: PocketNativeCrashSummary? = null
 )
 
 /** Reject recycled PIDs, another slot's death and stale/future exit records. */
@@ -336,6 +337,10 @@ internal fun pocketGuestExitDetail(evidence: PocketGuestExitEvidence): String = 
     append(" importance=").append(evidence.importance)
     append(" pssKb=").append(evidence.pssKb).append(" rssKb=").append(evidence.rssKb)
     append(" exitedAt=").append(evidence.timestampMs)
+    evidence.nativeCrash?.let { append(pocketNativeCrashDetail(it)) }
+    if (evidence.kind == PocketGuestExitKind.CRASH_NATIVE && evidence.nativeCrash == null) {
+        append(" nativeTrace=\"unavailable or unreadable; faulting thread/library unknown\"")
+    }
     if (evidence.description.isNotBlank()) {
         append(" system=\"").append(cleanExitText(evidence.description, 220)).append('"')
     }
@@ -345,7 +350,17 @@ internal fun pocketGuestExitDetail(evidence: PocketGuestExitEvidence): String = 
     if (evidence.traceSummary.isNotBlank()) {
         append(" trace=\"").append(cleanExitText(evidence.traceSummary, 360)).append('"')
     }
-}.take(1_100)
+}.take(3_600)
+
+internal const val POCKET_MOUNT_DIAGNOSTIC_LIMIT = 5_200
+
+/** Terminal exit evidence must win the snapshot budget over older startup chatter. */
+internal fun pocketTerminalMountDiagnostics(prior: String, exitDetail: String, fault: String): String {
+    val terminal = listOf(exitDetail.trim(), fault.trim()).filter { it.isNotEmpty() }.joinToString(" ")
+    val history = prior.trim().takeLast(1_200)
+    return (terminal + if (history.isEmpty()) "" else " prior=$history")
+        .take(POCKET_MOUNT_DIAGNOSTIC_LIMIT)
+}
 
 /** Human wording follows Android's evidence; it never guesses native vs LMK vs self-kill. */
 internal fun pocketGuestExitMessage(evidence: PocketGuestExitEvidence, phase: String = "unknown"): String {
@@ -357,9 +372,11 @@ internal fun pocketGuestExitMessage(evidence: PocketGuestExitEvidence, phase: St
         "status ${evidence.status}"
     }
     val core = when (evidence.kind) {
-        PocketGuestExitKind.CRASH_NATIVE ->
-            "Android confirmed a native crash in the guest process ($status). Home stayed alive; " +
-                "process isolation contains the crash but does not make the guest app compatible."
+        PocketGuestExitKind.CRASH_NATIVE -> evidence.nativeCrash?.let {
+            pocketNativeCrashMessage(it, evidence.status)
+        } ?: ("Android confirmed a native crash in the guest process ($status), but no readable native " +
+            "tombstone was available; the faulting thread/library is unknown. Home stayed alive; " +
+            "process isolation contains the crash but does not make the guest app compatible.")
         PocketGuestExitKind.CRASH ->
             "Android confirmed an uncaught JVM crash in the guest process, but its detailed report " +
                 "did not reach Home before disconnection."
@@ -403,6 +420,32 @@ internal fun pocketGuestExitMessage(evidence: PocketGuestExitEvidence, phase: St
     return "[${evidence.kind.name} status=${evidence.status}$sub phase=$safePhase] " + core +
         (if (system.isEmpty()) "" else " Android detail: $system")
 }
+
+// Explicit protocol order: Stage's enum order is diagnostic taxonomy, not a timeline.
+private val POCKET_GUEST_STARTUP_STAGES = listOf(
+    Stage.WEBVIEW,
+    Stage.WINDOW_CONTEXT,
+    Stage.SURFACE_HOST,
+    Stage.ATTACH,
+    Stage.RESOLVE,
+    Stage.LOAD,
+    Stage.APPLICATION,
+    Stage.CREATE_VIEW,
+    Stage.MOUNT,
+    Stage.VIEW_ATTACH,
+    Stage.SURFACE_TRANSFER
+)
+
+/** Only protocol-known stages may advance Home's monotonic guest startup observation. */
+internal fun pocketGuestStartupOrdinal(raw: String?): Int {
+    if (raw == null || raw.length > 40) return -1
+    val stage = Stage.entries.firstOrNull { it.name == raw } ?: return -1
+    return POCKET_GUEST_STARTUP_STAGES.indexOf(stage)
+}
+
+internal fun pocketGuestStartupPhase(ordinal: Int): String =
+    POCKET_GUEST_STARTUP_STAGES.getOrNull(ordinal)
+        ?.name?.lowercase()?.replace('_', '-') ?: "startup-after-bind"
 
 internal fun pocketWebViewSuffix(recordId: String): String {
     val safe = buildString {

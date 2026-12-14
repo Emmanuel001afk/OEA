@@ -70,4 +70,27 @@ class OeaFaultRecordTest {
         assertFalse(header, header.contains("main_home"))
         assertTrue(restored.body().contains("observed and contained by main"))
     }
+
+    @Test
+    fun nativeTombstoneFrameRendersAsNativeEvidenceWithoutFakeJavaLineNumber() {
+        val nativeLine = "#00 pc 00001234 /data/app/example/libvendor.so (vendor_entry+0x18)"
+        val error = RuntimeException("native guest death").apply {
+            stackTrace = arrayOf(
+                StackTraceElement("PocketGuestNative", nativeLine, "native-tombstone", -1)
+            )
+        }
+        val record = OeaFaultRecord.of(
+            kind = ThreadKind.POCKET_GUEST,
+            thread = Thread("vendor.native"),
+            subsystem = "pocket:r1:process",
+            error = error,
+            action = FaultAction.CONTAIN,
+            reason = "guest origin",
+            repeats = 1,
+            process = "com.oea.launcher:pocket0(pid 20981)"
+        )
+        assertTrue(record.body(), record.body().contains(nativeLine))
+        assertFalse(record.body().contains("PocketGuestNative.#00"))
+        assertFalse(record.body().contains("vendor_entry+0x18)(-1)"))
+    }
 }
