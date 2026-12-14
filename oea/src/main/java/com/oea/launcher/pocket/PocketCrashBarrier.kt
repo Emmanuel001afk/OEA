@@ -70,6 +70,12 @@ internal data class CrashReport(
     companion object {
         fun of(recordId: String, stage: Stage, error: Throwable, threadName: String? = null): CrashReport {
             val frames = diagnosticFrames(error)
+            val detail = pocketFaultMessage(error)
+            val notificationCall = frames.firstOrNull { it.contains("INotificationManager") }
+                ?.substringBefore('(')?.substringAfterLast('.')
+            val diagnosis = if (notificationCall != null && detail.contains("cannot post for pkg")) {
+                "[Android API ${android.os.Build.VERSION.SDK_INT} · ${stage.name} · notification UID/package mismatch · $notificationCall] "
+            } else ""
             val top = frames.firstOrNull()?.let { " at $it" } ?: ""
             val where = stage.name.lowercase()
             return CrashReport(
@@ -77,7 +83,7 @@ internal data class CrashReport(
                 stage = stage,
                 component = (threadName?.let { "thread $it · " } ?: "") + where + top,
                 errorClass = error.javaClass.name,
-                message = pocketFaultMessage(error),
+                message = diagnosis + detail,
                 frames = frames
             )
         }

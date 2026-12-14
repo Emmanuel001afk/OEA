@@ -1,0 +1,37 @@
+name: Pocket Android notification regression
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'oea/src/main/java/com/oea/launcher/pocket/**'
+      - 'oea/src/androidTest/**'
+      - '.github/workflows/pocket-emulator.yml'
+permissions:
+  contents: read
+jobs:
+  notification:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [33, 35]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Allow emulator acceleration
+        run: sudo chmod 666 /dev/kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          arch: x86_64
+          script: bash gradlew -PextraAbi=x86_64 :oea:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.oea.launcher.pocket.PocketNotificationTest
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pocket-api-${{ matrix.api }}
+          path: oea/build/reports/androidTests/
