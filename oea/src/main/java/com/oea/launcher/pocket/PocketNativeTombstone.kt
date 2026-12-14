@@ -16,7 +16,7 @@ internal data class PocketNativeFrame(
 
     fun diagnosticLine(index: Int): String {
         val address = unsignedHex(if (relativePc != 0L) relativePc else pc).padStart(8, '0')
-        val library = nativeClean(fileName, 180).ifBlank { "unknown-library" }
+        val library = nativeClean(libraryName, 180).ifBlank { "unknown-library" }
         val function = nativeClean(functionName, 140).ifBlank { "<unknown>" } +
             if (functionOffset != 0L) "+0x" + unsignedHex(functionOffset) else ""
         return "#${index.toString().padStart(2, '0')} pc $address $library ($function)"

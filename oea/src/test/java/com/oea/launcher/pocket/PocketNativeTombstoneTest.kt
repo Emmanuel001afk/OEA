@@ -30,6 +30,8 @@ class PocketNativeTombstoneTest {
         assertEquals(listOf("GWP-ASan buffer overflow"), summary.causes)
         assertEquals(2, summary.frames.size)
         assertEquals("libvendor.so", summary.frames[0].libraryName)
+        assertFalse(summary.frames[0].exportLine(0).contains("/data/app/"))
+        assertTrue(summary.frames[0].exportLine(0).contains("libvendor.so"))
         assertTrue(summary.frames[0].diagnosticLine(0).contains("#00 pc 00001234"))
         assertTrue(summary.frames[0].diagnosticLine(0).contains("vendor_entry+0x18"))
         assertTrue(summary.warning, summary.warning.isEmpty())
