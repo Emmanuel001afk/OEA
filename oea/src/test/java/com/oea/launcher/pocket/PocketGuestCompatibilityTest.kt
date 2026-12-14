@@ -16,7 +16,10 @@ import org.junit.Test
  */
 class PocketGuestCompatibilityTest {
 
-    private val now = 1_000_000L
+    // A realistic wall clock: the age window is six hours, so a small counter
+    // here would put "six hours ago" before the epoch and trip the
+    // no-history-yet guard instead of the staleness rule being tested.
+    private val now = 1_767_000_000_000L
 
     @After
     fun cleanUp() = PocketGuestCompatibilityRegistry.resetForTests()
@@ -68,6 +71,30 @@ class PocketGuestCompatibilityTest {
         val next = PocketGuestCompatibility.afterStartupDeath(stale, "guest-bind-startup", now)
         assertEquals(1, next.startupDeaths)
         assertFalse(next.isUnsupported())
+    }
+
+    @Test
+    fun exactlyAtTheWindowBoundaryIsStillConsecutive() {
+        // Strictly greater than the window is stale; equal is not. An off-by-one
+        // here would silently drop the second death of a user who retried just
+        // under six hours later.
+        val edge = PocketGuestCompatibility.History(
+            startupDeaths = 1,
+            lastDeathAt = now - PocketGuestCompatibility.MAX_HISTORY_AGE_MS
+        )
+        val next = PocketGuestCompatibility.afterStartupDeath(edge, "guest-bind-startup", now)
+        assertEquals(2, next.startupDeaths)
+        assertTrue(next.isUnsupported())
+    }
+
+    @Test
+    fun aHistoryWithNoTimestampIsTreatedAsAFreshStart() {
+        // Default History has lastDeathAt = 0: there is no previous death to be
+        // consecutive with, whatever the clock says.
+        val next = PocketGuestCompatibility.afterStartupDeath(
+            PocketGuestCompatibility.History(startupDeaths = 1), "guest-bind-startup", now
+        )
+        assertEquals(1, next.startupDeaths)
     }
 
     @Test
