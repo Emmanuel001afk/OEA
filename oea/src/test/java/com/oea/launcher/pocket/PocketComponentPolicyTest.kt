@@ -73,7 +73,8 @@ class PocketComponentPolicyTest {
             PocketGuestFailureGuidance.isAppInternalCrash(
                 "com.transsion.deskclock",
                 "java.lang.NullPointerException",
-                "Attempt to invoke virtual method 'e1.i$a e1.g.b()' on a null object reference",
+                // The $ is escaped: 'e1.i$a' would start a template reference.
+                "Attempt to invoke virtual method 'e1.i\$a e1.g.b()' on a null object reference",
                 clockFrames
             )
         )
