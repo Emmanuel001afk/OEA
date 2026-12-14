@@ -90,6 +90,7 @@ internal object PocketGuestExitDiagnostics {
         val manager = context.getSystemService(ActivityManager::class.java) ?: return null
         val records = manager.getHistoricalProcessExitReasons(context.packageName, pid, 8)
         val candidates = records.map { info ->
+            val systemSummary = runCatching { info.toString() }.getOrDefault("")
             PocketGuestExitEvidence(
                 pid = info.pid,
                 processName = info.processName.orEmpty(),
@@ -102,7 +103,8 @@ internal object PocketGuestExitDiagnostics {
                 rssKb = info.rss.coerceAtLeast(0L),
                 timestampMs = info.timestamp,
                 traceSummary = if (info.reason == ApplicationExitInfo.REASON_ANR) anrTrace(info) else "",
-                subReason = info.subReason
+                subReason = pocketExitSubReasonFromSummary(systemSummary),
+                systemSummary = systemSummary
             )
         }
         return selectPocketGuestExitEvidence(

@@ -139,6 +139,8 @@ require("main.post { sessions.values.toList()" not in service,
 exit_diagnostics = text(POCKET / "PocketGuestExitDiagnostics.kt")
 require("getHistoricalProcessExitReasons" in exit_diagnostics and "pocket-exit-info" in exit_diagnostics,
         "ApplicationExitInfo Binder reads must stay off Home's main thread")
+require("info.subReason" not in exit_diagnostics and "getSubReason(" not in exit_diagnostics,
+        "exit diagnostics must not depend on hidden ApplicationExitInfo.getSubReason")
 require("selectPocketGuestExitEvidence" in policy and "retireIfCurrent" in policy,
         "pure exit matching and retirement generation policies missing")
 barrier = text(POCKET / "PocketCrashBarrier.kt")

@@ -191,6 +191,10 @@ class PocketGuestPolicyTest {
         assertTrue(killedByPid.contains("Android ended the guest process (KILL_PID)"))
         assertTrue(pocketGuestExitDetail(evidence(PocketGuestExitKind.OTHER, 13, 0).copy(subReason = 6))
             .contains("subReason=MEMORY_PRESSURE(6)"))
+        val aospSummary = "ApplicationExitInfo(timestamp=now pid=426 reason=13 (OTHER) " +
+            "subreason=12 (KILL PID) status=0)"
+        assertEquals(12, pocketExitSubReasonFromSummary(aospSummary))
+        assertEquals(0, pocketExitSubReasonFromSummary("OEM exit record without a subtype"))
     }
 
     @Test

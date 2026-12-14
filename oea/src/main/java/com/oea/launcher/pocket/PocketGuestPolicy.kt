@@ -244,7 +244,9 @@ internal data class PocketGuestExitEvidence(
     val rssKb: Long,
     val timestampMs: Long,
     val traceSummary: String = "",
-    val subReason: Int = 0
+    /** Best-effort subtype from Android's public diagnostic string; 0 when unavailable. */
+    val subReason: Int = 0,
+    val systemSummary: String = ""
 )
 
 /** Reject recycled PIDs, another slot's death and stale/future exit records. */
@@ -276,6 +278,15 @@ internal fun pocketExitSignalName(status: Int): String = when (status) {
     31 -> "SIGSYS"
     else -> "signal $status"
 }
+
+/**
+ * getSubReason() is @hide, but ApplicationExitInfo.toString() publicly includes
+ * `subreason=N (...)` on AOSP. Like getDescription(), that text has no stable
+ * cross-OEM format contract, so this is supplemental best-effort evidence only.
+ */
+internal fun pocketExitSubReasonFromSummary(summary: String): Int =
+    Regex("(?:^|\\s)subreason=(\\d+)(?:\\s|\\()").find(summary)
+        ?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
 
 /** Stable API 33 ApplicationExitInfo subreason numbers, kept JVM-testable. */
 internal fun pocketExitSubReasonName(subReason: Int): String = when (subReason) {
@@ -326,10 +337,13 @@ internal fun pocketGuestExitDetail(evidence: PocketGuestExitEvidence): String = 
     append(" pssKb=").append(evidence.pssKb).append(" rssKb=").append(evidence.rssKb)
     append(" exitedAt=").append(evidence.timestampMs)
     if (evidence.description.isNotBlank()) {
-        append(" system=\"").append(cleanExitText(evidence.description, 240)).append('"')
+        append(" system=\"").append(cleanExitText(evidence.description, 220)).append('"')
+    }
+    if (evidence.systemSummary.isNotBlank()) {
+        append(" record=\"").append(cleanExitText(evidence.systemSummary, 320)).append('"')
     }
     if (evidence.traceSummary.isNotBlank()) {
-        append(" trace=\"").append(cleanExitText(evidence.traceSummary, 500)).append('"')
+        append(" trace=\"").append(cleanExitText(evidence.traceSummary, 360)).append('"')
     }
 }.take(1_100)
 

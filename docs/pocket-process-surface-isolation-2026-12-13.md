@@ -115,7 +115,9 @@ guest Looper on Back, resize, lifecycle, heartbeat or Close.
   blamed. The report front-loads Android's reason/status/subreason (for example `CRASH_NATIVE`/`SIGSEGV`, `SIGNALED`/
   `SIGKILL`, `LOW_MEMORY`, `EXIT_SELF` or `FREEZER`) and startup/frame phase;
   PSS/RSS, system description and bounded ANR text go into Recent Pocket
-  mounts. If the OEM publishes no record, the report says so rather than
+  mounts. The hidden `getSubReason()` API is never called: its subtype is read
+  only best-effort from Android's public diagnostic `toString()` and omitted if
+  an OEM uses another format. If the OEM publishes no record, the report says so rather than
   guessing. Native protobuf tombstones are never decoded as plain text.
 - Guest delayed self-retirement uses a generation token. The final token check
   and kill signal hold one monitor, so an already-running 1.2 s timer cannot
