@@ -1263,8 +1263,16 @@ class OeaGameBoostService : Service() {
         val targets = runCatching {
             am.runningAppProcesses.orEmpty()
                 .filter { it.importance >= ActivityManager.RunningAppProcessInfo.IMPORTANCE_BACKGROUND }
+                // Exclude the whole OEA process before expanding pkgList: a
+                // multi-package :pocketN entry must never be killed through a
+                // secondary package name.
+                .filter { process ->
+                    packageName !in process.pkgList.orEmpty() &&
+                        process.processName != packageName &&
+                        process.processName?.startsWith("$packageName:") != true
+                }
                 .flatMap { it.pkgList.orEmpty().asList() }
-                .filter { it != packageName && it != active }
+                .filter { it != active }
                 .distinct()
                 .take(24)
         }.getOrDefault(emptyList())
