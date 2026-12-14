@@ -222,9 +222,14 @@ class OeaHnsCloneInstallActivity : Activity() {
                 if (cancelled) return
                 OeaFaultShield.note("hns.clone.build", error)
                 val reason = if (error is OutOfMemoryError) {
-                    "The isolated clone builder reached Android's memory limit while parsing this APK. " +
-                        "Home and the original app stayed running, and nothing was installed. " +
-                        (error.message ?: "ARSCLib could not index the resource/DEX table.")
+                    // Same sentence the pre-flight refusal uses, so an OOM the
+                    // budget did not predict reads as an explanation and not as
+                    // a crash dump. Retrying cannot help: the heap ceiling is the
+                    // device's, not a transient condition.
+                    OeaCloneMemoryBudget.explainOutOfMemory(
+                        error,
+                        OeaCloneMemoryBudget.plan(OeaCloneMemoryBudget.runtimeMaxBytes())
+                    )
                 } else {
                     error.message ?: error.javaClass.simpleName
                 }
