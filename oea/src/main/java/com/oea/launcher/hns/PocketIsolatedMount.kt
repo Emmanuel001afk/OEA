@@ -28,11 +28,15 @@ import com.oea.launcher.pocket.POCKET_HOST_PAUSED
 import com.oea.launcher.pocket.POCKET_HOST_RESUMED
 import com.oea.launcher.pocket.POCKET_HOST_STARTED
 import com.oea.launcher.pocket.POCKET_HOST_STOPPED
+import com.oea.launcher.pocket.PocketBackCompletion
 import com.oea.launcher.pocket.PocketBackOutcome
 import com.oea.launcher.pocket.PocketBackRequests
+import com.oea.launcher.pocket.PocketGuestCompatibilityRegistry
 import com.oea.launcher.pocket.PocketGuestDeathWitness
 import com.oea.launcher.pocket.PocketCrashBarrier
 import com.oea.launcher.pocket.PocketGuestFailure
+import com.oea.launcher.pocket.PocketGuestExitDiagnostics
+import com.oea.launcher.pocket.PocketGuestExitEvidence
 import com.oea.launcher.pocket.PocketGuestFailureCodec
 import com.oea.launcher.pocket.PocketGuestHeartbeat
 import com.oea.launcher.pocket.PocketHeartbeatDecision
@@ -46,6 +50,12 @@ import com.oea.launcher.pocket.PocketResultRouter
 import com.oea.launcher.pocket.PocketStore
 import com.oea.launcher.pocket.Stage
 import com.oea.launcher.pocket.mayForwardExternalIntent
+import com.oea.launcher.pocket.pocketGuestExitDetail
+import com.oea.launcher.pocket.pocketGuestExitMessage
+import com.oea.launcher.pocket.pocketGuestProcessOrigin
+import com.oea.launcher.pocket.pocketGuestStartupOrdinal
+import com.oea.launcher.pocket.pocketGuestStartupPhase
+import com.oea.launcher.pocket.pocketTerminalMountDiagnostics
 import com.oea.launcher.pocket.shouldForceKillPocketProcess
 import com.oea.launcher.pocket.shouldRetirePocketSlot
 import com.oea.launcher.ui.OeaPalette
@@ -80,6 +90,7 @@ internal class PocketIsolatedMount(
     private var generation = 0
     private var startRequested = false
     private var attempt: Attempt? = null
+    private var pendingProcessExit: PendingProcessExit? = null
     private var hostStarted = true
     private var hostResumed = true
     private var latestConfiguration = Configuration(themedCtx.resources.configuration)
@@ -98,9 +109,10 @@ internal class PocketIsolatedMount(
         val lease: PocketGuestSlotAllocator.Lease,
         val hostToken: IBinder
     ) {
-        val startedWallMs = System.currentTimeMillis()
-        var checkingExit = false
+        val startedAtMs = System.currentTimeMillis()
         @Volatile var remotePid = 0
+        @Volatile var reportedFailure: PocketGuestFailure? = null
+        val startupOrdinal = java.util.concurrent.atomic.AtomicInteger(-1)
         @Volatile var terminal = false
         var binding = false
         var released = false
@@ -186,6 +198,16 @@ internal class PocketIsolatedMount(
                 )
             }
         }
+    }
+
+    private inner class PendingProcessExit(
+        val owner: Attempt,
+        val baseFailure: PocketGuestFailure,
+        val phase: String,
+        val completion: PocketBackCompletion = PocketBackCompletion()
+    ) {
+        var cancelLookup: (() -> Unit)? = null
+        var timeout: Runnable? = null
     }
 
     private inner class GuestCallback(private val owner: Attempt) : IPocketGuestCallback.Stub() {
@@ -298,7 +320,27 @@ internal class PocketIsolatedMount(
         override fun onFailed(failure: Bundle?) {
             val decoded = runCatching { PocketGuestFailureCodec.decode(failure, record.id) }
                 .getOrElse { error -> localFailure(Stage.BRIDGE, "Guest failure report was unreadable", error) }
-            main.post { fail(owner, decoded) }
+                .sanitised(record.id)
+            // The guest's fatal handler delegates to Android immediately after
+            // this synchronous Binder call. Retain the report BEFORE posting to
+            // main so a death callback can never erase a pending JVM root cause.
+            owner.reportedFailure = decoded
+            main.post {
+                val pending = pendingProcessExit
+                if (pending?.owner === owner) completeProcessExit(pending, null)
+                else fail(owner, owner.reportedFailure ?: decoded)
+            }
+        }
+
+        override fun onStartupStage(stage: String?) {
+            // Binder thread only: lock-free bounded CAS, never disk/UI/IPC.
+            // Distinct Binder threads may dispatch one-way calls out of order.
+            val incoming = pocketGuestStartupOrdinal(stage)
+            if (incoming < 0) return
+            while (true) {
+                val current = owner.startupOrdinal.get()
+                if (incoming <= current || owner.startupOrdinal.compareAndSet(current, incoming)) return
+            }
         }
     }
 
@@ -514,6 +556,8 @@ internal class PocketIsolatedMount(
 
     private fun retry() {
         if (closed) return
+        generation++
+        pendingProcessExit?.let { completeProcessExit(it, null) }
         attempt?.let { release(it, sendClose = false, killImmediately = true, forceEvenIfShared = true) }
         attempt = null
         startRequested = false
@@ -521,78 +565,113 @@ internal class PocketIsolatedMount(
         maybeStart()
     }
 
-    private fun processEnded(owner: Attempt, reason: String) {
-        // ServiceDispatcher and Binder death can both report the same disconnect.
-        if (!active(owner) || owner.checkingExit) return
-        owner.checkingExit = true
-        val process = PocketGuestSlots.processName(appCtx.packageName, owner.lease.slot)
-        val pid = owner.remotePid
-        val phase = when {
-            owner.frameReady -> "after first frame"
-            owner.packageReady -> "waiting for first frame"
-            else -> "before surface delivery"
-        }
-        fun finish(detail: String) {
-            if (!active(owner)) return
-            val error = IllegalStateException("$detail; $phase. $reason. Home stayed alive.")
-            val report = CrashReport.of(record.id, Stage.PROCESS, error)
-            fail(owner, PocketGuestFailure(report, process, pid).sanitised(record.id))
-        }
-        val unknown = "No matching Android exit record; cause unknown"
-        if (pid <= 0) return finish(unknown)
-        // Exit history can lag Binder death. Never block Home or delay recovery
-        // indefinitely, and let a queued guest exception win over this fallback.
-        val deadline = Runnable { finish(unknown) }
-        main.postDelayed(deadline, 1500L)
-        kotlin.concurrent.thread(name = "PocketExitHistory", isDaemon = true) {
-            val exit = runCatching {
-                val manager = appCtx.getSystemService(android.app.ActivityManager::class.java)!!
-                var match: android.app.ApplicationExitInfo? = null
-                for (delay in listOf(0L, 200L, 600L)) {
-                    if (delay > 0) Thread.sleep(delay)
-                    match = manager.getHistoricalProcessExitReasons(appCtx.packageName, pid, 4)
-                        .firstOrNull { it.pid == pid && it.processName == process && it.timestamp >= owner.startedWallMs }
-                    if (match != null) break
-                }
-                match
-            }.getOrNull() ?: return@thread
-            val label = when (exit.reason) {
-                android.app.ApplicationExitInfo.REASON_CRASH_NATIVE -> "native crash"
-                android.app.ApplicationExitInfo.REASON_CRASH -> "JVM crash"
-                android.app.ApplicationExitInfo.REASON_LOW_MEMORY -> "low memory"
-                android.app.ApplicationExitInfo.REASON_ANR -> "ANR"
-                android.app.ApplicationExitInfo.REASON_SIGNALED -> "signal"
-                android.app.ApplicationExitInfo.REASON_EXIT_SELF -> "self exit"
-                else -> "Android exit"
-            }
-            val summary = "$label (reason=${exit.reason}, status=${exit.status}, pid=$pid)"
-            val trace = if (exit.reason == android.app.ApplicationExitInfo.REASON_CRASH_NATIVE) {
-                // Keep the confirmed reason even if Android stalls opening the tombstone.
-                main.post {
-                    main.removeCallbacks(deadline)
-                    main.postDelayed({ finish("$summary; trace timed out") }, 1500L)
-                }
-                val frames = runCatching {
-                    exit.traceInputStream?.use { com.oea.launcher.pocket.PocketTombstone.frames(it) }
-                }.getOrNull()
-                if (frames.isNullOrEmpty()) "; native trace unavailable"
-                else frames.joinToString(" <- ", prefix = "; ")
-            } else ""
-            main.post {
-                main.removeCallbacks(deadline)
-                finish(summary + trace)
-            }
-        }
+    /**
+     * A guest that ended before its first frame never proved it can run here.
+     * Two of those in a row for one record is the pattern this panel stops
+     * calling "try again" (see PocketGuestCompatibility).
+     */
+    private fun noteStartupDeath(owner: Attempt) {
+        if (owner.frameReady) return
+        PocketGuestCompatibilityRegistry.recordStartupDeath(
+            record.id, stage = processPhase(owner)
+        )
     }
 
-    private fun fail(owner: Attempt, failure: PocketGuestFailure) {
+    private fun processPhase(owner: Attempt): String = when {
+        owner.frameReady -> "after-first-frame"
+        owner.packageReady -> "surface-attached-awaiting-first-frame"
+        owner.service != null -> "guest-${pocketGuestStartupPhase(owner.startupOrdinal.get())}"
+        else -> "guest-bind-startup"
+    }
+
+    private fun processEnded(owner: Attempt, reason: String) {
         if (!active(owner)) return
+        noteStartupDeath(owner)
+        owner.reportedFailure?.let { reported ->
+            fail(owner, reported)
+            return
+        }
+        val process = PocketGuestSlots.processName(appCtx.packageName, owner.lease.slot)
+        val phase = processPhase(owner)
+        val initialOrigin = pocketGuestProcessOrigin(null)
+        // This is Home's lifecycle observation, not a guest exception/stack.
+        val baseReport = CrashReport(
+            recordId = record.id,
+            stage = Stage.PROCESS,
+            component = initialOrigin.component,
+            errorClass = "PocketGuestProcessExit",
+            message = "Home observed $reason during $phase before a guest fault report. Android has " +
+                "not supplied a matching ApplicationExitInfo record; native crash, OEM/LMK kill and " +
+                "explicit process exit remain possible. Home stayed alive.",
+            frames = initialOrigin.frames,
+            threadName = initialOrigin.threadName
+        )
+        val base = PocketGuestFailure(baseReport, process, owner.remotePid).sanitised(record.id)
+        if (owner.remotePid <= 0) {
+            fail(owner, base)
+            return
+        }
+
+        // Stop and unbind the dead attempt now, but keep startRequested=true
+        // until the terminal report is shown so relayout cannot auto-relaunch.
         owner.terminal = true
         stopHeartbeat(owner)
         owner.startupTimeout?.let(main::removeCallbacks)
         owner.frameTimeout?.let(main::removeCallbacks)
-        main.removeCallbacks(owner.livenessCheck)
         completeBacks(owner, PocketBackOutcome.RECOVERED)
+        release(owner, sendClose = false, killImmediately = true, forceEvenIfShared = true)
+        surfaceView.visibility = View.INVISIBLE
+        statePanel.visibility = View.VISIBLE
+        showLoading("${record.displayLabel}'s guest process ended. Reading Android's exit reason…")
+
+        val pending = PendingProcessExit(owner, base, phase)
+        pendingProcessExit = pending
+        lastDiagnostics = "guest disconnected pid=${owner.remotePid} phase=$phase; querying ApplicationExitInfo"
+        PocketMountDiagnostics.note(record.id, record.displayLabel, "isolated-process-exit", lastDiagnostics)
+        pending.cancelLookup = PocketGuestExitDiagnostics.lookup(
+            appCtx, owner.remotePid, process, System.currentTimeMillis(), owner.startedAtMs
+        ) { evidence -> completeProcessExit(pending, evidence) }
+        pending.timeout = Runnable { completeProcessExit(pending, null) }
+        main.postDelayed(pending.timeout!!, PROCESS_EXIT_TIMEOUT_MS)
+    }
+
+    private fun completeProcessExit(pending: PendingProcessExit, evidence: PocketGuestExitEvidence?) {
+        if (!pending.completion.complete()) return
+        pending.timeout?.let(main::removeCallbacks)
+        pending.cancelLookup?.invoke()
+        if (pendingProcessExit === pending) pendingProcessExit = null
+        val owner = pending.owner
+        val reported = owner.reportedFailure
+        val failure = when {
+            reported != null -> reported
+            evidence != null -> {
+                val origin = pocketGuestProcessOrigin(evidence)
+                pending.baseFailure.copy(
+                    report = pending.baseFailure.report.copy(
+                        component = origin.component,
+                        message = pocketGuestExitMessage(evidence, pending.phase),
+                        threadName = origin.threadName,
+                        frames = origin.frames
+                    )
+                ).sanitised(record.id)
+            }
+            else -> pending.baseFailure
+        }
+        val ownsUi = !closed && attempt === owner && generation == owner.id
+        val located = publishFailure(owner, failure, updateDiagnostics = ownsUi, exitEvidence = evidence)
+        if (ownsUi) {
+            attempt = null
+            startRequested = false
+            showFailure(located)
+        }
+    }
+
+    private fun publishFailure(
+        owner: Attempt,
+        failure: PocketGuestFailure,
+        updateDiagnostics: Boolean = true,
+        exitEvidence: PocketGuestExitEvidence? = null
+    ): PocketGuestFailure {
         val safe = failure.sanitised(record.id)
         val guestProcess = safe.processName.ifBlank {
             PocketGuestSlots.processName(appCtx.packageName, owner.lease.slot)
@@ -600,13 +679,36 @@ internal class PocketIsolatedMount(
         val located = safe.copy(
             report = safe.report.copy(component = "$guestProcess(${safe.pid}) · ${safe.report.component}")
         )
-        PocketCrashBarrier.publish(located.report, PocketRemoteException(located))
-        lastDiagnostics = (lastDiagnostics +
-            " fault=${located.report.stage}:${located.report.errorClass}: ${located.report.message}"
-        ).takeLast(6_000)
-        PocketMountDiagnostics.note(
-            record.id, record.displayLabel, "isolated-failed:${located.report.stage}", lastDiagnostics
+        PocketCrashBarrier.publish(
+            located.report,
+            PocketRemoteException(located),
+            originProcess = guestProcess,
+            originPid = located.pid
         )
+        if (updateDiagnostics) {
+            val fault = "fault=${located.report.stage}:${located.report.errorClass}: ${located.report.message}"
+            lastDiagnostics = if (exitEvidence != null) {
+                pocketTerminalMountDiagnostics(lastDiagnostics, pocketGuestExitDetail(exitEvidence), fault)
+            } else {
+                (lastDiagnostics + " " + fault).takeLast(6_000)
+            }
+            PocketMountDiagnostics.note(
+                record.id, record.displayLabel, "isolated-failed:${located.report.stage}", lastDiagnostics
+            )
+        }
+        return located
+    }
+
+    private fun fail(owner: Attempt, failure: PocketGuestFailure) {
+        if (!active(owner)) return
+        noteStartupDeath(owner)
+        owner.terminal = true
+        stopHeartbeat(owner)
+        owner.startupTimeout?.let(main::removeCallbacks)
+        owner.frameTimeout?.let(main::removeCallbacks)
+        main.removeCallbacks(owner.livenessCheck)
+        completeBacks(owner, PocketBackOutcome.RECOVERED)
+        val located = publishFailure(owner, failure)
         release(owner, sendClose = false, killImmediately = true, forceEvenIfShared = true)
         attempt = null
         startRequested = false
@@ -618,10 +720,10 @@ internal class PocketIsolatedMount(
         return PocketGuestFailure(CrashReport.of(record.id, stage, error), "", 0).sanitised(record.id)
     }
 
-    private fun showLoading() {
+    private fun showLoading(status: String? = null) {
         statePanel.removeAllViews()
         statePanel.addView(
-            buildPocketLoading(themedCtx, palette, record.displayLabel, onRequestClose),
+            buildPocketLoading(themedCtx, palette, record.displayLabel, onRequestClose, status),
             FrameLayout.LayoutParams(-1, -1)
         )
     }
@@ -732,6 +834,9 @@ internal class PocketIsolatedMount(
     fun destroy() {
         if (closed) return
         closed = true
+        // Preserve one fault record, but a cancelled lookup cannot touch UI or
+        // diagnostics belonging to a later mount of the same record.
+        pendingProcessExit?.let { completeProcessExit(it, null) }
         generation++
         main.removeCallbacks(heartbeatTick)
         attempt?.let { release(it, sendClose = true, killImmediately = false, forceEvenIfShared = false) }
@@ -744,6 +849,11 @@ internal class PocketIsolatedMount(
         check(Looper.myLooper() == Looper.getMainLooper()) {
             "Pocket data reset must close its UI hosts on Home's main thread"
         }
+        // Resolve an earlier death once for history, with ownership already
+        // revoked so its fallback cannot show UI or overwrite diagnostics for
+        // a subsequent mount. The reset kill itself is not reported as a crash.
+        generation++
+        pendingProcessExit?.let { completeProcessExit(it, null) }
         val pid = owner.remotePid
         val binder = owner.serviceBinder
         val witness = if (pid > 0 && binder != null) {
@@ -814,6 +924,7 @@ internal class PocketIsolatedMount(
         }
         owner.pendingFirstFrame = null
         owner.frameReady = true
+        PocketGuestCompatibilityRegistry.recordFrameDrawn(record.id)
         owner.frameTimeout?.let(main::removeCallbacks)
         lastDiagnostics = diagnostics.orEmpty().take(1_500).ifBlank { "guest first frame drawn" }
         PocketMountDiagnostics.note(record.id, record.displayLabel, "isolated-first-frame", lastDiagnostics)
@@ -945,6 +1056,7 @@ internal class PocketIsolatedMount(
         const val FRAME_TIMEOUT_MS = 8_000L
         const val HEARTBEAT_INTERVAL_MS = 4_000L
         const val BACK_REPLY_TIMEOUT_MS = 1_000L
+        const val PROCESS_EXIT_TIMEOUT_MS = 1_300L
         const val GRACEFUL_CLOSE_MS = 650L
         /** How long a connected guest binder has to report its PID before it is dead. */
         const val LIVENESS_CHECK_MS = 1_500L

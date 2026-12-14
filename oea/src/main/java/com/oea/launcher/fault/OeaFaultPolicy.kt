@@ -22,6 +22,9 @@ enum class ThreadKind {
     /** A Binder call into one of OEA's services (accessibility, notification listener). */
     BINDER,
 
+    /** Code running for a Pocket guest, observed/contained by OEA (possibly in another process). */
+    POCKET_GUEST,
+
     /** Anything else, including threads owned by a third-party widget provider. */
     UNKNOWN,
 }
@@ -89,6 +92,9 @@ object OeaFaultPolicy {
     const val WINDOW_MS = 20_000L
 
     fun decide(input: FaultInput): FaultDecision = when {
+        input.kind == ThreadKind.POCKET_GUEST ->
+            FaultDecision(FaultAction.CONTAIN, "Pocket guest fault contained; Home was the observer")
+
         input.fatalError && input.kind == ThreadKind.WORKER ->
             FaultDecision(FaultAction.CONTAIN, "worker thread ran out of memory; its subsystem stopped")
 

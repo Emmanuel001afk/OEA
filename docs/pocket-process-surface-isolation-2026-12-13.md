@@ -102,6 +102,41 @@ guest Looper on Back, resize, lifecycle, heartbeat or Close.
 - A resumed guest receives a heartbeat every 4 seconds. One outstanding probe
   that goes unanswered for 20 seconds produces Home-owned recovery UI. Paused
   or minimised guests are not heartbeat-killed.
+- A guest fatal `onFailed` report is decoded and retained on its Home Attempt
+  on the Binder thread **before** posting to main. Android kills the guest as
+  soon as that call returns; retaining it first prevents the death callback
+  from winning the main-Looper race and mislabelling a JVM crash as an
+  unreported process exit.
+- A genuinely unreported disconnect releases/unbinds the dead Attempt
+  immediately, blocks automatic relaunch, and keeps Cancel responsive while a
+  daemon worker queries OEA's own `ApplicationExitInfo` at roughly 100/350/850
+  ms (1.3 s Home deadline). Exact PID + `:pocketN` process name + death-time
+  window plus the Attempt's start timestamp prevent a recycled PID from being
+  blamed. The report front-loads Android's reason/status/subreason (for example `CRASH_NATIVE`/`SIGSEGV`, `SIGNALED`/
+  `SIGKILL`, `LOW_MEMORY`, `EXIT_SELF` or `FREEZER`) and startup/frame phase;
+  PSS/RSS, system description and bounded ANR text go into Recent Pocket
+  mounts. The hidden `getSubReason()` API is never called: its subtype is read
+  only best-effort from Android's public diagnostic `toString()` and omitted if
+  an OEM uses another format. If the OEM publishes no record, the report says so rather than
+  guessing. For `CRASH_NATIVE`, the same off-main worker streams Android's API 33 protobuf
+  tombstone with an 8 MiB ceiling, exact-PID rejection and ten-frame cap. It retains the signal
+  and `SEGV_*` code, fault address, crashing TID/name, abort/GWP-ASan/Scudo causes and native
+  `.so!symbol` frames; registers, memory dumps, FD tables and mappings are skipped, never exported.
+  A missing or malformed tombstone says that the native thread/library is unknown. Home-synthesized
+  process reports never borrow `PocketIsolatedMount`'s stack or claim the guest crashed `on main`.
+- Guest delayed self-retirement uses a generation token. The final token check
+  and kill signal hold one monitor, so an already-running 1.2 s timer cannot
+  kill a service that a new `onBind`/`open` has just reactivated. `onUnbind`
+  closes its current session snapshot synchronously on the service main thread
+  instead of posting a lambda that could close a newly rebound session.
+- Fault TSV remains 11 columns. `POCKET_GUEST` records render the actual guest
+  thread plus `:pocketN(pid)` in their header and name Home's observer only in
+  the containment line. Even a fatal guest VM error maps to Home `CONTAIN`.
+- Reset/delete remains fail-closed: it captures the original service Binder and
+  PID, force-stops only the record's host(s), then waits off-main for Binder
+  death plus a missing/changed `/proc` cmdline before erasing anything. Game
+  Boost excludes an entire OEA process before expanding `pkgList`, so Clean RAM
+  cannot target `:pocketN` through a secondary package entry.
 - Genuine external Intents and Activity results cross back to Home and launch
   through the real OEA host Activity. Home rejects any explicit self-package
   Intent that somehow reaches this boundary and catches parcel/launch/security
@@ -122,8 +157,12 @@ guest Looper on Back, resize, lifecycle, heartbeat or Close.
   `android:isolatedProcess="true"` services.
 - Each process sets a deterministic per-record WebView data-directory suffix
   before guest startup.
-- The guest service reports its PID before running guest code. Home signals a
-  PID only when its same-UID Binder is alive and, when readable,
+- The guest service reports its PID synchronously before WebView storage/native setup or guest
+  code. Non-blocking one-way milestones then advance monotonically (lock-free against out-of-order
+  Binder dispatch) through WebView, sized WindowContext, SCVH creation, ATTACH/RESOLVE/LOAD,
+  APPLICATION, CREATE_VIEW, MOUNT, SCVH view attachment and SurfacePackage transfer; an unreported
+  death names the last exact pre-surface phase.
+  Home signals a PID only when its same-UID Binder is alive and, when readable,
   `/proc/<pid>/cmdline` matches the expected `:pocketN` name.
 - Uncaught guest faults synchronously flush a bounded report to Home's Binder
   thread and then kill only the guest PID. Native death/OOM without a JVM
@@ -182,5 +221,11 @@ Physical API 33 Infinix acceptance must cover:
    external picker result/cancel, and reset/delete with a live guest.
 4. Confirm `adb shell pidof` / process names show distinct `:pocketN` PIDs and
    a fresh PID after Retry; export Stability diagnostics with the guest stack.
-5. Separately record whether Gallery/GMS and WhatsApp themselves remain
+5. For any `process` fallback, verify that the exported report names Android's
+   exit reason/status and phase. Cross-check with
+   `adb shell dumpsys activity exit-info com.oea.launcher`. `CRASH_NATIVE`
+   proves guest native failure + successful Home containment, not guest app
+   compatibility; `EXIT_SELF` or an unexplained `SIGKILL` while the host is
+   foreground must be investigated as OEA/OEM lifecycle behavior.
+6. Separately record whether Gallery/GMS and WhatsApp themselves remain
    incompatible; containment success must not be reported as app compatibility.

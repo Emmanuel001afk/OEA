@@ -25,7 +25,8 @@ internal data class PocketGuestFailure(
                 component = safeReport.component.take(600),
                 errorClass = safeReport.errorClass.take(300),
                 message = safeReport.message.take(1_500),
-                frames = safeReport.frames.take(24).map { it.take(400) }
+                frames = safeReport.frames.take(24).map { it.take(400) },
+                threadName = safeReport.threadName.take(120)
             ),
             processName = processName.take(160),
             pid = pid.coerceAtLeast(0)
@@ -40,6 +41,7 @@ internal object PocketGuestFailureCodec {
     private const val ERROR = "error"
     private const val MESSAGE = "message"
     private const val FRAMES = "frames"
+    private const val THREAD = "thread"
     private const val PROCESS = "process"
     private const val PID = "pid"
 
@@ -52,6 +54,7 @@ internal object PocketGuestFailureCodec {
             putString(ERROR, safe.report.errorClass)
             putString(MESSAGE, safe.report.message)
             putStringArrayList(FRAMES, ArrayList(safe.report.frames))
+            putString(THREAD, safe.report.threadName)
             putString(PROCESS, safe.processName)
             putInt(PID, safe.pid)
         }
@@ -68,7 +71,8 @@ internal object PocketGuestFailureCodec {
             errorClass = bundle?.getString(ERROR)?.takeIf { it.isNotBlank() }
                 ?: "PocketGuestProcessException",
             message = bundle?.getString(MESSAGE).orEmpty().ifBlank { "The isolated Pocket process stopped." },
-            frames = bundle?.getStringArrayList(FRAMES)?.filterIsInstance<String>().orEmpty()
+            frames = bundle?.getStringArrayList(FRAMES)?.filterIsInstance<String>().orEmpty(),
+            threadName = bundle?.getString(THREAD).orEmpty()
         )
         return PocketGuestFailure(
             report = report,
@@ -90,6 +94,14 @@ internal class PocketRemoteException(failure: PocketGuestFailure) : RuntimeExcep
     }
 
     private fun parseFrame(raw: String): StackTraceElement? {
+        if (raw.startsWith("native: ")) {
+            return StackTraceElement(
+                "PocketGuestNative",
+                raw.removePrefix("native: ").take(360),
+                "native-tombstone",
+                -1
+            )
+        }
         if (raw.startsWith("Caused by:")) return null
         val open = raw.lastIndexOf('(')
         if (open <= 0 || !raw.endsWith(')')) return StackTraceElement("PocketGuest", raw.take(180), null, -1)

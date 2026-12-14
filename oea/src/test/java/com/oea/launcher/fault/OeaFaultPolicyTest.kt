@@ -80,6 +80,16 @@ class OeaFaultPolicyTest {
     }
 
     @Test
+    fun `a fatal Pocket guest VM error never escalates its Home observer`() {
+        val decision = OeaFaultPolicy.decide(
+            input(ThreadKind.POCKET_GUEST, subsystem = "pocket:r1:thread", fatalError = true)
+        )
+        assertEquals(FaultAction.CONTAIN, decision.action)
+        assertTrue(decision.keepsLauncherAlive)
+        assertTrue(decision.reason.contains("observer"))
+    }
+
+    @Test
     fun `an out of memory error on the main thread escalates`() {
         val decision = OeaFaultPolicy.decide(input(ThreadKind.MAIN_HOME, subsystem = "home", fatalError = true))
         assertEquals(FaultAction.ESCALATE, decision.action)

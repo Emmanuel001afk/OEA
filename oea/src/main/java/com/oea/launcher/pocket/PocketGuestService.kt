@@ -43,7 +43,7 @@ abstract class PocketGuestService : Service() {
     }
 
     @Volatile private var ownerRecordId: String? = null
-    @Volatile private var hasClient = false
+    private val retirement = PocketGuestRetirement()
     @Volatile private var exitScheduled: ScheduledFuture<*>? = null
     @Volatile private var webViewPrepared = false
 
@@ -123,9 +123,7 @@ abstract class PocketGuestService : Service() {
                 }
                 ownerRecordId = recordId
             }
-            cancelRetirement()
-            hasClient = true
-            prepareWebViewStorage(recordId)
+            noteClient()
             val record = PocketStore.PocketRecord(
                 id = recordId,
                 sourcePackage = sourcePackage,
@@ -153,6 +151,10 @@ abstract class PocketGuestService : Service() {
                 sessions.remove(sessionId)
                 throw error
             }
+            // Publish the PID and milestone before the first optional native
+            // framework touch so even a WebView-init SIGSEGV has exact evidence.
+            reportStartupStage(session, Stage.WEBVIEW)
+            prepareWebViewStorage(recordId)
             main.post { startSession(session, hostToken) }
         }
 
@@ -262,20 +264,21 @@ abstract class PocketGuestService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder {
-        hasClient = true
-        cancelRetirement()
+        noteClient()
         return endpoint
     }
 
     override fun onRebind(intent: Intent?) {
-        hasClient = true
-        cancelRetirement()
+        noteClient()
         super.onRebind(intent)
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
-        hasClient = false
-        main.post { sessions.values.toList().forEach(::closeSession) }
+        retirement.onClientDisconnected()
+        // Service callbacks already run on this process's main thread. Closing
+        // a later snapshot from a posted lambda could erase a NEW session that
+        // a Binder open() added after this unbind.
+        sessions.values.toList().forEach(::closeSession)
         scheduleRetirement()
         return true
     }
@@ -290,6 +293,7 @@ abstract class PocketGuestService : Service() {
     private fun startSession(session: GuestSession, hostToken: IBinder) {
         if (session.closed) return
         session.hostToken = hostToken
+        reportStartupStage(session, Stage.WINDOW_CONTEXT)
         try {
             val displayManager = getSystemService(DisplayManager::class.java)
             val display = displayManager?.getDisplay(session.displayId)
@@ -323,6 +327,7 @@ abstract class PocketGuestService : Service() {
                 displayContext.createConfigurationContext(sized)
             }
             session.windowContextOwner = windowOwner
+            reportStartupStage(session, Stage.SURFACE_HOST)
             val surface = SurfaceControlViewHost(viewContext, display, hostToken)
             session.surfaceHost = surface
             session.controlPackage = surface.surfacePackage
@@ -348,13 +353,16 @@ abstract class PocketGuestService : Service() {
                 },
                 onViewCreated = { view ->
                     if (session.closed) return@openAsync
+                    reportStartupStage(session, Stage.VIEW_ATTACH)
                     surface.setView(view, session.width, session.height)
                     session.viewAttached = true
+                    reportStartupStage(session, Stage.SURFACE_TRANSFER)
                     sendSurfacePackage(session)
                 },
                 onFirstFrame = { detail ->
                     if (!session.closed) runCatching { session.callback.onFirstFrame(detail) }
-                }
+                },
+                onStageChanged = { stage -> reportStartupStage(session, stage) }
             ) { outcome ->
                 if (session.closed) {
                     (outcome as? PocketSession.Outcome.Ready)?.mounted?.destroy()
@@ -466,7 +474,11 @@ abstract class PocketGuestService : Service() {
         session.surfaceHost = null
         session.windowContextOwner?.let(::releaseWindowContext)
         session.windowContextOwner = null
-        if (!hasClient) scheduleRetirement()
+        if (!retirement.hasClient()) scheduleRetirement()
+    }
+
+    private fun reportStartupStage(session: GuestSession, stage: Stage) {
+        if (!session.closed) runCatching { session.callback.onStartupStage(stage.name) }
     }
 
     private fun reportFailure(session: GuestSession, stage: Stage, error: Throwable) =
@@ -474,15 +486,15 @@ abstract class PocketGuestService : Service() {
 
     private fun reportFailure(session: GuestSession, report: CrashReport) {
         if (session.closed) return
-        PocketCrashBarrier.publish(report, PocketRemoteException(
-            PocketGuestFailure(report, PocketGuestFailureCodec.currentProcessName(), Process.myPid())
-        ))
+        val failure = PocketGuestFailure(report, PocketGuestFailureCodec.currentProcessName(), Process.myPid())
+        PocketCrashBarrier.publish(
+            report,
+            PocketRemoteException(failure),
+            originProcess = failure.processName,
+            originPid = failure.pid
+        )
         runCatching {
-            session.callback.onFailed(
-                PocketGuestFailureCodec.encode(
-                    PocketGuestFailure(report, PocketGuestFailureCodec.currentProcessName(), Process.myPid())
-                )
-            )
+            session.callback.onFailed(PocketGuestFailureCodec.encode(failure))
         }
         closeSession(session)
     }
@@ -506,6 +518,13 @@ abstract class PocketGuestService : Service() {
         }.onFailure { Log.w(tag, "WebView Pocket data suffix was not available", it) }
     }
 
+    private fun noteClient() {
+        // Invalidate a timer BEFORE cancelling it: an already-running task must
+        // lose the generation check even if Future.cancel(false) is too late.
+        retirement.onClientConnected()
+        cancelRetirement()
+    }
+
     @Synchronized
     private fun cancelRetirement() {
         exitScheduled?.cancel(false)
@@ -514,18 +533,12 @@ abstract class PocketGuestService : Service() {
 
     @Synchronized
     private fun scheduleRetirement() {
-        if (hasClient || exitScheduled?.isDone == false) return
+        if (exitScheduled?.isDone == false) return
+        val token = retirement.retirementToken() ?: return
         exitScheduled = exitExecutor.schedule({
-            if (!hasClient) {
-                // Home still has the lease until it hears this slot died. A
-                // bound-but-dead Service keeps its connection entry, so without
-                // this report the next open in the same slot would wait out a
-                // 40 s startup deadline instead of starting a fresh process.
-                PocketGuestProcessRegistry.guestProcessEnded(
-                    sessionId = sessions.values.lastOrNull()?.id.orEmpty(),
-                    pid = Process.myPid(),
-                    nowMs = android.os.SystemClock.elapsedRealtime()
-                )
+            retirement.retireIfCurrent(token) {
+                // The retirement monitor covers the check AND the signal, so a
+                // concurrent onBind/open cannot reactivate a doomed process.
                 Process.killProcess(Process.myPid())
                 exitProcess(0)
             }

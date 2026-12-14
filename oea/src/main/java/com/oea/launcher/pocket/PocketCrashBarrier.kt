@@ -27,7 +27,12 @@ internal enum class Stage {
     THREAD,
     WATCHDOG,
     PROCESS,
-    BRIDGE
+    BRIDGE,
+    WEBVIEW,
+    WINDOW_CONTEXT,
+    SURFACE_HOST,
+    VIEW_ATTACH,
+    SURFACE_TRANSFER
 }
 
 /** Keeps the real root cause visible beneath coroutine/framework wrapper errors. */
@@ -65,7 +70,9 @@ internal data class CrashReport(
     val component: String,
     val errorClass: String,
     val message: String,
-    val frames: List<String>
+    val frames: List<String>,
+    /** Thread that actually executed the guest code, not Home's observing thread. */
+    val threadName: String = ""
 ) {
     companion object {
         fun of(recordId: String, stage: Stage, error: Throwable, threadName: String? = null): CrashReport {
@@ -84,7 +91,8 @@ internal data class CrashReport(
                 component = (threadName?.let { "thread $it · " } ?: "") + where + top,
                 errorClass = error.javaClass.name,
                 message = diagnosis + detail,
-                frames = frames
+                frames = frames,
+                threadName = (threadName ?: Thread.currentThread().name).take(120)
             )
         }
 
@@ -225,7 +233,7 @@ internal object PocketCrashBarrier {
     }
 
     /** Logcat + fault shield, neither of which may take the launcher down. */
-    fun publish(report: CrashReport, error: Throwable) {
+    fun publish(report: CrashReport, error: Throwable, originProcess: String = "", originPid: Int = 0) {
         runCatching {
             Log.w(
                 TAG,
@@ -235,7 +243,13 @@ internal object PocketCrashBarrier {
             )
         }
         runCatching {
-            OeaFaultShield.note("pocket:${report.recordId}:${report.stage.name.lowercase()}", error)
+            OeaFaultShield.noteGuest(
+                owner = "pocket:${report.recordId}:${report.stage.name.lowercase()}",
+                error = error,
+                originProcess = originProcess,
+                originPid = originPid,
+                originThread = report.threadName
+            )
         }
     }
 

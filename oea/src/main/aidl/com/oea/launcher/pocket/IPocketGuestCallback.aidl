@@ -18,4 +18,6 @@ interface IPocketGuestCallback {
     void onRequestClose();
     void onRequestBackground();
     void onFailed(in Bundle failure);
+    /** Last guest startup milestone; implementation performs a lock-free ordinal CAS. */
+    oneway void onStartupStage(String stage);
 }

@@ -34,7 +34,9 @@ data class OeaFaultRecord(
     /** Long-form text for the detail sheet and for sharing a report. */
     fun body(): String = buildString {
         append(subsystem)
-        append(" on ").append(thread).append(" (").append(kind.name.lowercase()).append(")\n")
+        append(" on ").append(thread).append(" (").append(kind.name.lowercase())
+        if (kind == ThreadKind.POCKET_GUEST) append(" · ").append(process)
+        append(")\n")
         append(errorClass)
         if (message.isNotBlank()) append(": ").append(message)
         append('\n')
@@ -61,6 +63,7 @@ data class OeaFaultRecord(
         private const val FIELDS = 11
         private const val MAX_MESSAGE = 240
         private const val MAX_FRAMES = 5
+        private const val MAX_NATIVE_FRAMES = 10
         private const val MAX_TRACE_ENTRIES = 24
         private const val MAX_TRACE_CHARS = 3_000
 
@@ -129,10 +132,17 @@ data class OeaFaultRecord(
                     val detail = current.message?.lineSequence()?.firstOrNull()?.trim().orEmpty()
                     out += "Caused by: ${current.javaClass.name}" + if (detail.isEmpty()) "" else ": $detail"
                 }
-                val limit = if (depth == 0) MAX_FRAMES else 6
+                val nativeTrace = current.stackTrace.firstOrNull()?.fileName == "native-tombstone"
+                val limit = if (depth == 0) {
+                    if (nativeTrace) MAX_NATIVE_FRAMES else MAX_FRAMES
+                } else 6
                 current.stackTrace.take(limit).forEach { frame ->
                     if (out.size < MAX_TRACE_ENTRIES) {
-                        out += "${frame.className}.${frame.methodName}(${frame.lineNumber})"
+                        out += if (frame.fileName == "native-tombstone") {
+                            frame.methodName
+                        } else {
+                            "${frame.className}.${frame.methodName}(${frame.lineNumber})"
+                        }
                     }
                 }
                 current = current.cause
