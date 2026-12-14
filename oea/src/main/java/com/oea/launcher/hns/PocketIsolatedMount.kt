@@ -98,6 +98,8 @@ internal class PocketIsolatedMount(
         val lease: PocketGuestSlotAllocator.Lease,
         val hostToken: IBinder
     ) {
+        val startedWallMs = System.currentTimeMillis()
+        var checkingExit = false
         @Volatile var remotePid = 0
         @Volatile var terminal = false
         var binding = false
@@ -520,14 +522,54 @@ internal class PocketIsolatedMount(
     }
 
     private fun processEnded(owner: Attempt, reason: String) {
-        if (!active(owner)) return
+        // ServiceDispatcher and Binder death can both report the same disconnect.
+        if (!active(owner) || owner.checkingExit) return
+        owner.checkingExit = true
         val process = PocketGuestSlots.processName(appCtx.packageName, owner.lease.slot)
-        val error = IllegalStateException(
-            "$reason. The guest process ended without a JVM report (native crash, memory pressure or Android kill); " +
-                "the Home process stayed alive."
-        )
-        val report = CrashReport.of(record.id, Stage.PROCESS, error)
-        fail(owner, PocketGuestFailure(report, process, owner.remotePid).sanitised(record.id))
+        val pid = owner.remotePid
+        val phase = when {
+            owner.frameReady -> "after first frame"
+            owner.packageReady -> "waiting for first frame"
+            else -> "before surface delivery"
+        }
+        fun finish(detail: String) {
+            if (!active(owner)) return
+            val error = IllegalStateException("$detail; $phase. $reason. Home stayed alive.")
+            val report = CrashReport.of(record.id, Stage.PROCESS, error)
+            fail(owner, PocketGuestFailure(report, process, pid).sanitised(record.id))
+        }
+        val unknown = "No matching Android exit record; cause unknown"
+        if (pid <= 0) return finish(unknown)
+        // Exit history can lag Binder death. Never block Home or delay recovery
+        // indefinitely, and let a queued guest exception win over this fallback.
+        val deadline = Runnable { finish(unknown) }
+        main.postDelayed(deadline, 1500L)
+        kotlin.concurrent.thread(name = "PocketExitHistory", isDaemon = true) {
+            val exit = runCatching {
+                val manager = appCtx.getSystemService(android.app.ActivityManager::class.java)!!
+                var match: android.app.ApplicationExitInfo? = null
+                for (delay in listOf(0L, 200L, 600L)) {
+                    if (delay > 0) Thread.sleep(delay)
+                    match = manager.getHistoricalProcessExitReasons(appCtx.packageName, pid, 4)
+                        .firstOrNull { it.pid == pid && it.processName == process && it.timestamp >= owner.startedWallMs }
+                    if (match != null) break
+                }
+                match
+            }.getOrNull() ?: return@thread
+            val label = when (exit.reason) {
+                android.app.ApplicationExitInfo.REASON_CRASH_NATIVE -> "native crash"
+                android.app.ApplicationExitInfo.REASON_CRASH -> "JVM crash"
+                android.app.ApplicationExitInfo.REASON_LOW_MEMORY -> "low memory"
+                android.app.ApplicationExitInfo.REASON_ANR -> "ANR"
+                android.app.ApplicationExitInfo.REASON_SIGNALED -> "signal"
+                android.app.ApplicationExitInfo.REASON_EXIT_SELF -> "self exit"
+                else -> "Android exit"
+            }
+            main.post {
+                main.removeCallbacks(deadline)
+                finish("$label (reason=${exit.reason}, status=${exit.status}, pid=$pid)")
+            }
+        }
     }
 
     private fun fail(owner: Attempt, failure: PocketGuestFailure) {
