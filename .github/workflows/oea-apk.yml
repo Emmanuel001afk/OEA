@@ -1840,7 +1840,10 @@ jobs:
           # when the activity was reclaimed while it waited, so the views have to
           # exist before a result is handled.
           CIA=oea/src/main/java/com/oea/launcher/hns/OeaHnsCloneInstallActivity.kt
-          grep -Fq 'private fun fail(message: String, allowRetry: Boolean = true)' "$CIA"
+          grep -Fq 'private fun fail(message: String, allowRetry: Boolean = true, installSetting: Boolean = false)' "$CIA"
+          # A pre-flight refusal that names a Settings switch offers that switch,
+          # rather than sending the user to find it by hand.
+          grep -Fq 'if (installSetting) actionButton("Open Install unknown apps"' "$CIA"
           grep -Fq 'window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)' "$CIA"
           grep -Fq 'actionButton("Try again", 0)' "$CIA"
           grep -Fq 'actionButton("Copy diagnostics", 1)' "$CIA"
@@ -1893,7 +1896,20 @@ jobs:
           grep -Fq 'OeaResourceTableVerifier.packageNames(output)' "$CBR"
           ! grep -Fq 'verify.readBytes(output)' "$CBR"
           ! grep -Fq 'DexFile.read(input)' "$CBR"
-          grep -Fq 'rewriteDex(input, transformed, entry.size, plan)' oea/src/main/java/com/oea/launcher/hns/OeaApkCloner.kt
+          # The guard above forbids reading the ZIP STREAM into ARSCLib. It used
+          # to also match the safe exact-array read, because that string contains
+          # the forbidden one as a substring; anchoring on the receiver keeps the
+          # ban on the stream while allowing DexFile.read(BlockReader(bytes)).
+          grep -Eq 'DexFile\.read\(BlockReader\(bytes\)\)' "$CBR"
+          # The build passes its heap plan down, so a request that cannot fit is
+          # refused with a sentence instead of dying at the end of the graph.
+          grep -Fq 'rewriteDex(' oea/src/main/java/com/oea/launcher/hns/OeaApkCloner.kt
+          grep -Fq 'input, transformed, entry.size, plan, budget' oea/src/main/java/com/oea/launcher/hns/OeaApkCloner.kt
+          grep -Fq 'OeaCloneMemoryBudget.refuseIfTooLarge' "$CBR"
+          grep -Fq 'budget: OeaCloneMemoryBudget.Plan' "$CBR"
+          grep -Fq 'OeaCloneMemoryBudget.largestEntryBytes' "$HCI"
+          grep -Fq 'budget = budget' "$HCI"
+          grep -Fq 'largeHeap' oea/src/main/AndroidManifest.xml
           grep -Fq 'android:name="com.oea.launcher.hns.OeaCloneBuildService"' oea/src/main/AndroidManifest.xml
           grep -Fq 'android:process=":clone"' oea/src/main/AndroidManifest.xml
           grep -Fq 'class OeaCloneBuildService : Service()' "$CBS"

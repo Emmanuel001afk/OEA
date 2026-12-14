@@ -93,7 +93,15 @@
         android:theme="@style/OeaTheme"
         android:label="OEA Launcher"
         android:allowBackup="false"
+        android:largeHeap="true"
         android:supportsRtl="true">
+        <!-- largeHeap is for the clone builder, not for Home. OeaCloneBuildService
+             runs in :clone and rewrites a multi-megabyte resources.arsc; at the
+             default 128 MiB heap AEM Store ran out of memory with a 56-byte
+             allocation left (see OeaCloneMemoryBudget). Android raises the limit
+             for every process of the app, so Home's own ceiling rises too, but
+             Home does not plan against it: the builder reads Runtime.maxMemory()
+             of the process actually doing the work. -->
         <!-- Share OEA's private recordings/photos safely with players, editors
              and other apps; never expose a file:// URI on Android 7+. -->
         <provider

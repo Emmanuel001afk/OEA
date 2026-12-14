@@ -66,7 +66,7 @@ class OeaCloneBuildService : Service() {
                 // graphs in this 128 MiB process, and never share their files.
                 val built = synchronized(BUILD_LOCK) {
                     if (Thread.currentThread().isInterrupted) throw InterruptedException("Clone build cancelled")
-                    OeaHnsCloneInstall.gather(applicationContext, record, workDir)
+                    OeaHnsCloneInstall.gather(applicationContext, record, workDir, budget())
                 }
                 prepared = built
                 replyTo.send(Message.obtain(null, OeaCloneBuildProtocol.MSG_SUCCESS).apply {
@@ -100,6 +100,10 @@ class OeaCloneBuildService : Service() {
         executor.shutdownNow()
         super.onDestroy()
     }
+
+    /** The heap THIS process was actually given, which largeHeap is meant to raise. */
+    private fun budget(): OeaCloneMemoryBudget.Plan =
+        OeaCloneMemoryBudget.plan(OeaCloneMemoryBudget.runtimeMaxBytes())
 
     companion object {
         private val BUILD_LOCK = Any()

@@ -214,6 +214,18 @@ internal class PocketEnvironment private constructor(
      * exported provider. Startup providers initialize against PocketContext;
      * explicit resolver calls continue to Android's real installed provider.
      */
+    /**
+     * A startup provider that refuses to attach must not take the whole window
+     * with it.
+     *
+     * Providers are bookkeeping: androidx Startup, WorkManager and crash
+     * reporters hook their first run here, and a Pocket that loses one loses a
+     * feature. The app itself is still startable, so a failing provider is
+     * reported to Stability and skipped -- the same trade Android makes when a
+     * process's provider is not needed by the component being launched. Losing
+     * the Application instead turns a degraded app into a window that never
+     * opens.
+     */
     private fun installStartupProviders(appContext: PocketContext) {
         val attach = PocketFrameworkAccess.declaredMethods(ContentProvider::class.java)
             .firstOrNull {
@@ -225,11 +237,30 @@ internal class PocketEnvironment private constructor(
         startupProviders.forEach { raw ->
             val info = ProviderInfo(raw).apply {
                 name = PocketComponentPolicy.className(packageName, raw.name)
+                // A ProviderInfo built without this is not the same object the
+                // system would hand the provider: androidx's FileProvider does
+                // `info.authority.split(";")[0]` in attachInfo and throws a
+                // NullPointerException on null, which killed AEM Store before
+                // its Application.onCreate ever ran.
+                authority = PocketProviderAuthority.forProvider(raw.authority, packageName, name)
                 applicationInfo = this@PocketEnvironment.applicationInfo
             }
-            val provider = instantiateProvider(info.name)
-            liveProviders += provider
-            invokeReflectively(attach, provider, appContext, info)
+            runCatching {
+                val provider = instantiateProvider(info.name)
+                liveProviders += provider
+                invokeReflectively(attach, provider, appContext, info)
+            }.onFailure { error ->
+                val reason = unwrap(error)
+                PocketMountDiagnostics.note(
+                    recordId, packageName, "provider-skipped:${info.authority}",
+                    "error=${reason.javaClass.name}: ${reason.message.orEmpty().take(400)}"
+                )
+                android.util.Log.w(
+                    "PocketEnvironment",
+                    "Startup provider ${info.name} (${info.authority}) did not attach in $packageName",
+                    reason
+                )
+            }
         }
     }
 

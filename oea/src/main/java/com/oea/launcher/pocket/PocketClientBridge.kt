@@ -67,6 +67,28 @@ internal fun pocketFinishClosesStack(finishTask: Int, affinity: Boolean): Boolea
         finishTask == 2 /* FINISH_TASK_WITH_ACTIVITY */
 
 /**
+ * Calls an emulated app makes during startup, before any Activity token exists.
+ *
+ * `ActivityManager.getHistoricalProcessExitReasons(packageName, …)` is how
+ * AndroidX Startup, WorkManager and most crash reporters ask "did I die last
+ * time?" in `Application.onCreate`. The system checks `DUMP` against the
+ * *caller's* package, and the caller is a guest Activity the platform does not
+ * know by that name — so the call is denied and the app's own bootstrap throws:
+ *
+ * ```
+ * PocketRemoteException: SecurityException: Permission Denial:
+ *   getHistoricalProcessExitReasons from pid=… requires android.permission.DUMP
+ * ```
+ *
+ * There is no token to filter on here, so the proxy answered it by delegating —
+ * which is exactly what cannot work. OEA already records every guest death in
+ * Stability, and the process exit history is system bookkeeping about a package
+ * the guest is not installed as, so the honest answer is an empty history.
+ */
+internal fun isTokenlessProcessHistoryQuery(methodName: String): Boolean =
+    methodName == "getHistoricalProcessExitReasons"
+
+/**
  * Framework activity-service boundary, wrapped once and filtered by Pocket token.
  * API 31+ uses ActivityClient (plus direct ActivityTaskManager calls); API 29–30
  * uses ActivityTaskManager; API 28 and 26–27 use their IActivityManager singleton.
@@ -230,6 +252,11 @@ internal object PocketClientBridge {
     }
 
     private fun dispatch(original: Any, method: Method, args: Array<Any?>): Any? {
+        // Answered before the token check: this call has no token by design
+        // (it arrives from Application.onCreate). Delegating it to the real
+        // system is what crashed apps in Pocket with a SecurityException —
+        // see [isTokenlessProcessHistoryQuery].
+        if (isTokenlessProcessHistoryQuery(method.name)) return emptyList<Any>()
         val token = args.firstOrNull() as? PocketActivityToken
             ?: return invoke(method, original, *args)
         val state = states[token]?.invoke()

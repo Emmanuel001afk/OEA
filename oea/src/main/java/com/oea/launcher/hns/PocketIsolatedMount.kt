@@ -14,6 +14,7 @@ import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
 import android.view.SurfaceControlViewHost
+import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
 import android.widget.FrameLayout
@@ -103,8 +104,8 @@ internal class PocketIsolatedMount(
         val lease: PocketGuestSlotAllocator.Lease,
         val hostToken: IBinder
     ) {
-        val startedAtMs: Long = System.currentTimeMillis(),
-        @Volatile var remotePid: Int = 0,
+        val startedAtMs = System.currentTimeMillis()
+        @Volatile var remotePid = 0
         @Volatile var reportedFailure: PocketGuestFailure? = null
         @Volatile var terminal = false
         var binding = false
@@ -120,6 +121,21 @@ internal class PocketIsolatedMount(
         var frameTimeout: Runnable? = null
         val heartbeat = PocketGuestHeartbeat()
         val backs = PocketBackRequests<BackRequest>()
+
+        /** Fires only when a connected binder never reported a guest PID. */
+        val livenessCheck = Runnable {
+            if (!active(this@Attempt) || remotePid > 0) return@Runnable
+            fail(
+                this@Attempt,
+                localFailure(
+                    Stage.PROCESS,
+                    "Android returned the Pocket process without running it (the previous window in " +
+                        "this slot ended, or Android stopped it to reclaim memory). Try again starts a " +
+                        "fresh process.",
+                    null
+                )
+            )
+        }
 
         val death = IBinder.DeathRecipient {
             main.post { processEnded(this@Attempt, "Binder connection to the guest process ended") }
@@ -151,6 +167,8 @@ internal class PocketIsolatedMount(
                     )
                     sendHostState(this@Attempt)
                     sendRelayout(this@Attempt)
+                    main.removeCallbacks(livenessCheck)
+                    main.postDelayed(livenessCheck, LIVENESS_CHECK_MS)
                 } catch (error: Throwable) {
                     fail(
                         this@Attempt,
@@ -189,6 +207,8 @@ internal class PocketIsolatedMount(
     private inner class GuestCallback(private val owner: Attempt) : IPocketGuestCallback.Stub() {
         override fun onAccepted(pid: Int) {
             // Runs on Home's Binder thread before guest Application code starts.
+            // Recorded first: the liveness check reads it.
+            PocketGuestProcessRegistry.noteGuestPid(owner.sessionId, pid)
             if (pid > 0) owner.remotePid = pid
         }
 
@@ -211,6 +231,9 @@ internal class PocketIsolatedMount(
                     surfaceView.setChildSurfacePackage(surfacePackage)
                     transferred = true
                     owner.packageReady = true
+                    // Start the host surface now, not after guest pre-draw. The
+                    // translucent layer can render over the loading panel.
+                    surfaceView.visibility = View.VISIBLE
                     owner.startupTimeout?.let(main::removeCallbacks)
                     lastDiagnostics = "SurfacePackage attached; waiting for first guest frame"
                     PocketMountDiagnostics.note(record.id, record.displayLabel, "isolated-surface-attached", lastDiagnostics)
@@ -219,7 +242,9 @@ internal class PocketIsolatedMount(
                             owner,
                             localFailure(
                                 Stage.MOUNT,
-                                "${record.displayLabel} attached a surface but produced no frame within 8 seconds.",
+                                if (!surfaceView.holder.surface.isValid)
+                                    "${record.displayLabel}: Android did not create a valid host surface within 8 seconds."
+                                else "${record.displayLabel}: host surface ready but no guest frame within 8 seconds.",
                                 null
                             )
                         )
@@ -227,8 +252,8 @@ internal class PocketIsolatedMount(
                     owner.frameTimeout = timeout
                     val earlyFrame = owner.pendingFirstFrame
                     owner.pendingFirstFrame = null
+                    main.postDelayed(timeout, FRAME_TIMEOUT_MS)
                     if (earlyFrame != null) showFirstFrame(owner, earlyFrame)
-                    else main.postDelayed(timeout, FRAME_TIMEOUT_MS)
                 } catch (error: Throwable) {
                     if (!transferred) runCatching { surfacePackage.release() }
                     fail(owner, localFailure(Stage.MOUNT, "Home could not attach the guest SurfacePackage", error))
@@ -374,6 +399,19 @@ internal class PocketIsolatedMount(
     val view: View get() = container
 
     init {
+        surfaceView.holder.addCallback(object : SurfaceHolder.Callback {
+            override fun surfaceCreated(holder: SurfaceHolder) {
+                val owner = attempt ?: return
+                if (!active(owner) || owner.surfaceDetached || !owner.packageReady) return
+                owner.pendingFirstFrame?.let { showFirstFrame(owner, it) }
+            }
+
+            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                if (width > 0 && height > 0) surfaceView.post { reconcileSurfaceAttachment() }
+            }
+
+            override fun surfaceDestroyed(holder: SurfaceHolder) = Unit
+        })
         container.addView(surfaceView, FrameLayout.LayoutParams(-1, -1))
         container.addView(statePanel, FrameLayout.LayoutParams(-1, -1))
         showLoading()
@@ -622,6 +660,7 @@ internal class PocketIsolatedMount(
         stopHeartbeat(owner)
         owner.startupTimeout?.let(main::removeCallbacks)
         owner.frameTimeout?.let(main::removeCallbacks)
+        main.removeCallbacks(owner.livenessCheck)
         completeBacks(owner, PocketBackOutcome.RECOVERED)
         val located = publishFailure(owner, failure)
         release(owner, sendClose = false, killImmediately = true, forceEvenIfShared = true)
@@ -832,12 +871,17 @@ internal class PocketIsolatedMount(
 
     private fun showFirstFrame(owner: Attempt, diagnostics: String?) {
         if (!active(owner) || owner.frameReady) return
+        // A guest pre-draw is not proof that Android has created the host layer.
+        if (!surfaceView.holder.surface.isValid) {
+            owner.pendingFirstFrame = diagnostics.orEmpty()
+            return
+        }
+        owner.pendingFirstFrame = null
         owner.frameReady = true
         owner.frameTimeout?.let(main::removeCallbacks)
         lastDiagnostics = diagnostics.orEmpty().take(1_500).ifBlank { "guest first frame drawn" }
         PocketMountDiagnostics.note(record.id, record.displayLabel, "isolated-first-frame", lastDiagnostics)
         statePanel.visibility = View.GONE
-        surfaceView.visibility = View.VISIBLE
         if (hostResumed) surfaceView.requestFocus()
         syncHeartbeat(owner)
     }
@@ -910,6 +954,7 @@ internal class PocketIsolatedMount(
         stopHeartbeat(owner)
         owner.startupTimeout?.let(main::removeCallbacks)
         owner.frameTimeout?.let(main::removeCallbacks)
+        main.removeCallbacks(owner.livenessCheck)
         completeBacks(owner)
         if (sendClose) runCatching { owner.service?.close(owner.sessionId) }
         PocketResultRouter.cancelOwner(this)
@@ -966,5 +1011,7 @@ internal class PocketIsolatedMount(
         const val BACK_REPLY_TIMEOUT_MS = 1_000L
         const val PROCESS_EXIT_TIMEOUT_MS = 1_300L
         const val GRACEFUL_CLOSE_MS = 650L
+        /** How long a connected guest binder has to report its PID before it is dead. */
+        const val LIVENESS_CHECK_MS = 1_500L
     }
 }

@@ -107,7 +107,7 @@ guest Looper on Back, resize, lifecycle, heartbeat or Close.
   soon as that call returns; retaining it first prevents the death callback
   from winning the main-Looper race and mislabelling a JVM crash as an
   unreported process exit.
-- An genuinely unreported disconnect releases/unbinds the dead Attempt
+- A genuinely unreported disconnect releases/unbinds the dead Attempt
   immediately, blocks automatic relaunch, and keeps Cancel responsive while a
   daemon worker queries OEA's own `ApplicationExitInfo` at roughly 100/350/850
   ms (1.3 s Home deadline). Exact PID + `:pocketN` process name + death-time

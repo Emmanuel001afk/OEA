@@ -31,6 +31,82 @@ class PocketComponentPolicyTest {
     }
 
     @Test
+    fun aStartupProviderAlwaysCarriesANonEmptyAuthority() {
+        // androidx's FileProvider does `info.authority.split(";")[0]` in
+        // attachInfo. A ProviderInfo built without an authority threw
+        // NullPointerException and killed AEM Store before its
+        // Application.onCreate ran, so the fallback must never be null or blank.
+        assertEquals(
+            "com.example.app.files",
+            PocketProviderAuthority.forProvider(
+                "com.example.app.files", "com.example.app", "com.example.app.Files"
+            )
+        )
+        // A manifest may declare several; Android uses the first.
+        assertEquals(
+            "com.example.app.files",
+            PocketProviderAuthority.forProvider(
+                "com.example.app.files;com.example.app.legacy", "com.example.app", "com.example.app.Files"
+            )
+        )
+        // Missing or blank: the class name is the last resort, and never blank
+        // because a provider with a blank class never starts.
+        listOf(null, "", "   ").forEach { missing ->
+            assertEquals(
+                "com.example.app.Files",
+                PocketProviderAuthority.forProvider(missing, "com.example.app", "com.example.app.Files")
+            )
+        }
+    }
+
+    @Test
+    fun aVendorAppThatThrowsInItsOwnOnCreateIsNotReportedAsAPocketFault() {
+        // Infinite's Clock: NPE inside com.transsion.deskclock.DeskClock.onCreate,
+        // no OEA frame anywhere in the trace.
+        val clockFrames = listOf(
+            "e1.i.j",
+            "com.transsion.deskclock.DeskClock.Z",
+            "com.transsion.deskclock.DeskClock.onCreate",
+            "android.app.Activity.performCreate"
+        )
+        assertTrue(
+            PocketGuestFailureGuidance.isAppInternalCrash(
+                "com.transsion.deskclock",
+                "java.lang.NullPointerException",
+                // The $ is escaped: 'e1.i$a' would start a template reference.
+                "Attempt to invoke virtual method 'e1.i\$a e1.g.b()' on a null object reference",
+                clockFrames
+            )
+        )
+        val said = PocketGuestFailureGuidance.sentence("Clock", "com.transsion.deskclock")
+        assertTrue(said.contains("inside the app"))
+        assertTrue(said.contains("not a Pocket startup fault"))
+    }
+
+    @Test
+    fun anOeaFaultOrANonVendorAppKeepsTheDiagnosticMessage() {
+        val ours = listOf("com.oea.launcher.pocket.PocketActivityStack.attach", "android.app.Activity.performCreate")
+        assertFalse(
+            PocketGuestFailureGuidance.isAppInternalCrash(
+                "com.transsion.deskclock", "java.lang.NullPointerException", "x is null", ours
+            )
+        )
+        // A Play Store crash is still worth diagnosing, not excusing.
+        assertFalse(
+            PocketGuestFailureGuidance.isAppInternalCrash(
+                "com.android.vending", "java.lang.NullPointerException", "x is null",
+                listOf("com.android.vending.Foo.bar")
+            )
+        )
+        assertFalse(
+            PocketGuestFailureGuidance.isAppInternalCrash(
+                "com.transsion.deskclock", "java.lang.IllegalStateException", "boom",
+                listOf("com.transsion.deskclock.DeskClock.onCreate")
+            )
+        )
+    }
+
+    @Test
     fun onlyEnabledMainProcessProvidersRunInsideThePocket() {
         val main = PocketStartupPolicy.ProviderContract(
             packageName = "com.example.app",

@@ -22,8 +22,14 @@ internal object OeaCloneBinaryRewriter {
         input: InputStream,
         output: File,
         declaredBytes: Long,
-        originalPlan: OeaCloneRewritePlan
+        originalPlan: OeaCloneRewritePlan,
+        budget: OeaCloneMemoryBudget.Plan? = null
     ): ResourceResult {
+        budget?.let { plan ->
+            OeaCloneMemoryBudget.refuseIfTooLarge("resources.arsc", declaredBytes, plan)?.let {
+                throw OeaHnsCloneInstall.Failure(it)
+            }
+        }
         output.delete()
         val table = readTable(input, declaredBytes)
         val packages = table.listPackages().toList()
@@ -87,11 +93,14 @@ internal object OeaCloneBinaryRewriter {
         input: InputStream,
         output: File,
         declaredBytes: Long,
-        plan: OeaCloneRewritePlan
+        plan: OeaCloneRewritePlan,
+        budget: OeaCloneMemoryBudget.Plan? = null
     ): DexResult {
-        require(declaredBytes in 1..MAX_DEX_BYTES) {
+        val ceiling = budget?.maxDexBytes?.coerceAtMost(MAX_DEX_BYTES) ?: MAX_DEX_BYTES
+        require(declaredBytes in 1..ceiling) {
             "DEX is ${if (declaredBytes < 0) "of unknown size" else "${declaredBytes / 1024 / 1024} MB"}; " +
-                "OEA's safe per-file rewrite limit is ${MAX_DEX_BYTES / 1024 / 1024} MB"
+                "OEA's safe per-file rewrite limit on this phone is ${ceiling / 1024 / 1024} MB " +
+                "(of ${MAX_DEX_BYTES / 1024 / 1024} MB it will attempt anywhere)"
         }
         output.delete()
         val dex = readDexIfNeeded(input, declaredBytes, plan)

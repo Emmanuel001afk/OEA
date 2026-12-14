@@ -20,6 +20,7 @@ import com.oea.launcher.multitask.OeaMultitaskTarget
 import com.oea.launcher.pocket.CrashReport
 import com.oea.launcher.pocket.PocketBackCompletion
 import com.oea.launcher.pocket.PocketBackOutcome
+import com.oea.launcher.pocket.PocketGuestFailureGuidance
 import com.oea.launcher.pocket.PocketMounted
 import com.oea.launcher.pocket.PocketSession
 import com.oea.launcher.pocket.PocketStore
@@ -401,8 +402,20 @@ internal fun buildPocketFailure(
         LinearLayout.LayoutParams(-1, -2)
     )
     val stage = report.stage.name.lowercase().replace('_', ' ')
-    val reason = report.message.lineSequence().firstOrNull()?.trim().orEmpty().take(220)
+    val rawReason = report.message.lineSequence().firstOrNull()?.trim().orEmpty().take(220)
         .ifBlank { report.errorClass.substringAfterLast('.') }
+    // A vendor app that throws inside its own window creation is not a Pocket
+    // startup fault, and the raw NPE invites retrying something that cannot
+    // change. Name the fact and keep the frame count in Stability.
+    val appInternal = PocketGuestFailureGuidance.isAppInternalCrash(
+        record.sourcePackage,
+        report.errorClass,
+        report.message,
+        report.frames.map { it.substringBefore('(') }
+    )
+    val reason = if (appInternal) {
+        PocketGuestFailureGuidance.sentence(record.displayLabel, record.sourcePackage)
+    } else rawReason
     val assurance = if (isolated) {
         "The isolated guest window was stopped without closing OEA Home. Your Pocket data was kept."
     } else {
