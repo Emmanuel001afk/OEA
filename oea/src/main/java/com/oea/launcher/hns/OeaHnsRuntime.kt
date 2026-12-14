@@ -20,6 +20,8 @@ import com.oea.launcher.multitask.OeaMultitaskTarget
 import com.oea.launcher.pocket.CrashReport
 import com.oea.launcher.pocket.PocketBackCompletion
 import com.oea.launcher.pocket.PocketBackOutcome
+import com.oea.launcher.pocket.PocketGuestCompatibility
+import com.oea.launcher.pocket.PocketGuestCompatibilityRegistry
 import com.oea.launcher.pocket.PocketGuestFailureGuidance
 import com.oea.launcher.pocket.PocketMounted
 import com.oea.launcher.pocket.PocketSession
@@ -427,19 +429,37 @@ internal fun buildPocketFailure(
         },
         LinearLayout.LayoutParams(-1, -2)
     )
+    // Once this record has died at startup twice without ever drawing a frame,
+    // "Try again" is the button that cannot work. Say so, and put the action
+    // that does work first.
+    val compatibility = PocketGuestCompatibilityRegistry.of(record.id)
+    val verdict = PocketGuestCompatibility.verdictLine(compatibility, record.displayLabel)
+    if (verdict != null) {
+        content.addView(
+            kit.text(verdict, 12.5f, palette.text, OeaType.medium).apply {
+                setPadding(0, 0, 0, kit.dp(14))
+            },
+            LinearLayout.LayoutParams(-1, -2)
+        )
+    }
+    val retryIsPrimary = PocketGuestCompatibility.retryIsPrimary(compatibility)
+    // Explicit user choice, never an automatic stand-in for Pocket.
+    val openInstalled = {
+        val launch = runCatching {
+            appCtx.packageManager.getLaunchIntentForPackage(record.sourcePackage)
+        }.getOrNull()
+        val opened = launch != null && runCatching {
+            appCtx.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.isSuccess
+        if (!opened) {
+            Toast.makeText(appCtx, "Android could not open the installed ${record.displayLabel}.", Toast.LENGTH_LONG).show()
+        }
+    }
     content.addView(
-        kit.tonalButton("Open installed app", R.drawable.oic_open_in_new) {
-            // Explicit user choice, never an automatic stand-in for Pocket.
-            val launch = runCatching {
-                appCtx.packageManager.getLaunchIntentForPackage(record.sourcePackage)
-            }.getOrNull()
-            val opened = launch != null && runCatching {
-                appCtx.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            }.isSuccess
-            if (!opened) {
-                Toast.makeText(appCtx, "Android could not open the installed ${record.displayLabel}.", Toast.LENGTH_LONG).show()
-            }
-        },
+        // The one action that works once Pocket is known not to run this app, so
+        // it leads.
+        if (retryIsPrimary) kit.tonalButton("Open installed app", R.drawable.oic_open_in_new, openInstalled)
+        else kit.primaryButton("Open installed app", R.drawable.oic_open_in_new, openInstalled),
         LinearLayout.LayoutParams(-1, kit.dp(42)).apply { bottomMargin = kit.dp(8) }
     )
     content.addView(
@@ -461,7 +481,10 @@ internal fun buildPocketFailure(
         setPadding(0, kit.dp(10), 0, 0)
     }
     actions.addView(
-        kit.primaryButton("Try again", R.drawable.oic_refresh, onRetry),
+        if (retryIsPrimary) kit.primaryButton("Try again", R.drawable.oic_refresh, onRetry)
+        // Kept, not removed: the user may have updated the app or freed memory
+        // since the last attempt, and neither is visible from here.
+        else kit.tonalButton("Try again anyway", R.drawable.oic_refresh, onRetry),
         LinearLayout.LayoutParams(0, kit.dp(44), 1f).apply { marginEnd = kit.dp(8) }
     )
     actions.addView(

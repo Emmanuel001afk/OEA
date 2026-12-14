@@ -31,6 +31,7 @@ import com.oea.launcher.pocket.POCKET_HOST_STOPPED
 import com.oea.launcher.pocket.PocketBackCompletion
 import com.oea.launcher.pocket.PocketBackOutcome
 import com.oea.launcher.pocket.PocketBackRequests
+import com.oea.launcher.pocket.PocketGuestCompatibilityRegistry
 import com.oea.launcher.pocket.PocketGuestDeathWitness
 import com.oea.launcher.pocket.PocketCrashBarrier
 import com.oea.launcher.pocket.PocketGuestFailure
@@ -564,6 +565,18 @@ internal class PocketIsolatedMount(
         maybeStart()
     }
 
+    /**
+     * A guest that ended before its first frame never proved it can run here.
+     * Two of those in a row for one record is the pattern this panel stops
+     * calling "try again" (see PocketGuestCompatibility).
+     */
+    private fun noteStartupDeath(owner: Attempt) {
+        if (owner.frameReady) return
+        PocketGuestCompatibilityRegistry.recordStartupDeath(
+            record.id, stage = processPhase(owner)
+        )
+    }
+
     private fun processPhase(owner: Attempt): String = when {
         owner.frameReady -> "after-first-frame"
         owner.packageReady -> "surface-attached-awaiting-first-frame"
@@ -573,6 +586,7 @@ internal class PocketIsolatedMount(
 
     private fun processEnded(owner: Attempt, reason: String) {
         if (!active(owner)) return
+        noteStartupDeath(owner)
         owner.reportedFailure?.let { reported ->
             fail(owner, reported)
             return
@@ -687,6 +701,7 @@ internal class PocketIsolatedMount(
 
     private fun fail(owner: Attempt, failure: PocketGuestFailure) {
         if (!active(owner)) return
+        noteStartupDeath(owner)
         owner.terminal = true
         stopHeartbeat(owner)
         owner.startupTimeout?.let(main::removeCallbacks)
@@ -909,6 +924,7 @@ internal class PocketIsolatedMount(
         }
         owner.pendingFirstFrame = null
         owner.frameReady = true
+        PocketGuestCompatibilityRegistry.recordFrameDrawn(record.id)
         owner.frameTimeout?.let(main::removeCallbacks)
         lastDiagnostics = diagnostics.orEmpty().take(1_500).ifBlank { "guest first frame drawn" }
         PocketMountDiagnostics.note(record.id, record.displayLabel, "isolated-first-frame", lastDiagnostics)
