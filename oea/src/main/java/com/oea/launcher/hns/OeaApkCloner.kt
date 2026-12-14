@@ -112,7 +112,8 @@ internal object OeaApkCloner {
         identity: OeaApkV2Signer.Identity,
         workDir: File,
         requestedClonePackage: String? = null,
-        secret: Boolean = false
+        secret: Boolean = false,
+        budget: OeaCloneMemoryBudget.Plan = OeaCloneMemoryBudget.plan(OeaCloneMemoryBudget.runtimeMaxBytes())
     ): Pair<List<Product>, Report> {
         require(splits.isNotEmpty()) { "no APKs to clone" }
         workDir.mkdirs()
@@ -156,7 +157,7 @@ internal object OeaApkCloner {
         for ((split, manifest) in patched) {
             notes += "[${split.name}] " + manifest.notes.joinToString("; ")
             val rebuilt = File(workDir, "${split.name}.unsigned.apk")
-            val binaryNotes = rebuild(split.file, manifest.bytes, plan, rebuilt, workDir)
+            val binaryNotes = rebuild(split.file, manifest.bytes, plan, rebuilt, workDir, budget)
             notes += binaryNotes.map { "[${split.name}] $it" }
             val signed = File(workDir, "${split.name}.apk")
             OeaApkV2Signer.signFile(rebuilt, signed, identity)
@@ -194,7 +195,8 @@ internal object OeaApkCloner {
         manifest: ByteArray,
         plan: OeaCloneRewritePlan,
         out: File,
-        workDir: File
+        workDir: File,
+        budget: OeaCloneMemoryBudget.Plan
     ): List<String> {
         val notes = ArrayList<String>()
         ZipFile(source).use { zip ->
@@ -224,14 +226,16 @@ internal object OeaApkCloner {
                                 when {
                                     isTable -> {
                                         val result = OeaCloneBinaryRewriter.rewriteResources(
-                                            input, transformed, entry.size, plan
+                                            input, transformed, entry.size, plan, budget
                                         )
                                         notes += "resources.arsc: ${result.renamedPackages} package block(s) renamed, " +
                                             "${result.changedStrings} package/authority string(s) updated"
                                         useTransformed = true
                                     }
                                     rootDex -> {
-                                        val result = OeaCloneBinaryRewriter.rewriteDex(input, transformed, entry.size, plan)
+                                        val result = OeaCloneBinaryRewriter.rewriteDex(
+                                            input, transformed, entry.size, plan, budget
+                                        )
                                         if (result.changedStrings > 0) {
                                             notes += "${entry.name}: ${result.changedStrings} package/authority literal(s) updated; " +
                                                 "${result.protectedClassNames} real class descriptor(s) protected"

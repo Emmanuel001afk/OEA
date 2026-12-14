@@ -30,6 +30,39 @@ internal object PocketComponentPolicy {
     }
 }
 
+/**
+ * Which authority an emulated provider is attached under.
+ *
+ * Android hands every provider the authority its manifest declares. The
+ * providers OEA starts at Pocket startup are deliberately NOT registered in the
+ * resolver (registering them would let a Pocket replace the original app's
+ * exported provider), so the authority only has to be the app's own and
+ * non-empty -- but it does have to be present.
+ *
+ * androidx's `FileProvider` reads it unconditionally:
+ *
+ * ```
+ * final String authority = info.authority.split(";")[0];
+ * ```
+ *
+ * and a Pocket whose `ProviderInfo` carried no authority therefore died in
+ * `FileProvider.attachInfo` with
+ * `NullPointerException: Attempt to invoke virtual method 'java.lang.String[]
+ * java.lang.String.split(java.lang.String)' on a null object reference`
+ * before `Application.onCreate` ran. AEM Store is the app that found it.
+ */
+internal object PocketProviderAuthority {
+    fun forProvider(declared: String?, packageName: String, className: String): String {
+        declared?.split(';')?.firstOrNull()?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { return it }
+        // Android's own default when a manifest omits it is the class name
+        // itself (ContentProvider's constructor derives it that way); a class
+        // name is always non-empty here because blank classes never start.
+        return className
+    }
+}
+
 /** Which manifest providers Android would create in the app's main process. */
 internal object PocketStartupPolicy {
     data class ProviderContract(
@@ -53,4 +86,58 @@ internal object PocketStartupPolicy {
         // push/sync services that Android already owns in the original app.
         return ownerProcess == applicationProcessName
     }
+}
+
+/**
+ * What a Pocket failure should say when the failure is inside the app's own code.
+ *
+ * Infinix's bundled Clock (`com.transsion.deskclock`) crashes in Pocket on
+ * `DeskClock.onCreate` with
+ *
+ * ```
+ * NullPointerException: Attempt to invoke virtual method 'e1.i$a e1.g.b()'
+ *   on a null object reference
+ * ```
+ *
+ * The frame is the app's own: `e1.g.b()` returns a settings object that the
+ * vendor's DeskClock expects somebody — its own process bootstrap, its launcher
+ * activity, or a `:remote` service — to have created. A Pocket runs the activity
+ * in a process it did not bootstrap, so the object is null and the app throws.
+ * Nothing in OEA can supply that object, and a retry changes nothing.
+ *
+ * Saying so is the difference between a user retrying forever and a user
+ * opening the installed app. OEA still opens the app itself when it can — the
+ * UI keeps "Open installed app" as the first action — this only stops the
+ * message from implying that the launcher broke.
+ */
+internal object PocketGuestFailureGuidance {
+    private val VENDOR_DESKCLOCK = Regex(
+        """^com\.(transsion|mediatek|oplus|miui|vivo|oppo|huawei|honor|samsung|sec)\.""",
+        RegexOption.IGNORE_CASE
+    )
+
+    /**
+     * True for the crash shape the vendor Clock shows: a NullPointerException
+     * whose only frames belong to the app and the framework, at application or
+     * view creation — i.e. the app threw before Pocket handed it a window.
+     */
+    fun isAppInternalCrash(packageName: String, errorClass: String, message: String, frameClasses: List<String>): Boolean {
+        if (!VENDOR_DESKCLOCK.containsMatchIn(packageName)) return false
+        if (!errorClass.endsWith("NullPointerException")) return false
+        if (frameClasses.isEmpty()) return false
+        // The thrown frame must be the app's or the framework's; an OEA/Pocket
+        // frame in the trace would mean the fault really is ours.
+        val foreign = frameClasses.any {
+            it.startsWith("com.oea.launcher.pocket.") || it.startsWith("com.oea.launcher.hns.")
+        }
+        if (foreign) return false
+        if (message.isBlank()) return false
+        return frameClasses.any { it.startsWith(packageName) }
+    }
+
+    /** The one sentence that turns this failure into a decision. */
+    fun sentence(displayLabel: String, packageName: String): String =
+        "$displayLabel's own code throws before its window is created; that happens inside the app " +
+            "and cannot be fixed from OEA. It starts normally as the installed app. " +
+            "(This is a $packageName bug, not a Pocket startup fault.)"
 }

@@ -101,7 +101,8 @@ internal object OeaHnsCloneInstall {
     fun gather(
         context: Context,
         record: OeaHnsStore.CloneRecord,
-        buildDir: File? = null
+        buildDir: File? = null,
+        budget: OeaCloneMemoryBudget.Plan = OeaCloneMemoryBudget.plan(OeaCloneMemoryBudget.runtimeMaxBytes())
     ): Prepared {
         val app = context.applicationContext
         val splits = ArrayList<OeaApkCloner.Split>()
@@ -136,6 +137,16 @@ internal object OeaHnsCloneInstall {
         val updatedRecord = if (sourceUpdatedAt != record.sourceLastUpdateTime) {
             record.copy(sourceLastUpdateTime = sourceUpdatedAt)
         } else record
+        // Refuse an entry that cannot fit the builder's heap BEFORE the heap is
+        // gone. AEM Store died at 128 MiB with a 56-byte allocation after the
+        // graph was already full; the same request can be answered in a
+        // sentence, without touching the original app or Home.
+        splits.forEach { split ->
+            val largest = OeaCloneMemoryBudget.largestEntryBytes(split.file)
+            OeaCloneMemoryBudget.refuseIfTooLarge(
+                "${record.displayLabel} (${split.name})", largest, budget
+            )?.let { throw Failure(it) }
+        }
         val workDir = buildDir ?: File(File(app.cacheDir, "hns_clone_work"), record.id)
         OeaApkCloner.cleanUp(workDir)
         val (products, report) = OeaApkCloner.clone(
@@ -143,7 +154,8 @@ internal object OeaHnsCloneInstall {
             identity = identity,
             workDir = workDir,
             requestedClonePackage = clonePackageOf(record),
-            secret = record.secret
+            secret = record.secret,
+            budget = budget
         )
         val signed = OeaApkV2Signer.sha1(identity.certificate.encoded)
         return Prepared(updatedRecord, products, report, signed)
