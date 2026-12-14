@@ -31,6 +31,7 @@ import com.oea.launcher.pocket.POCKET_HOST_STOPPED
 import com.oea.launcher.pocket.PocketBackCompletion
 import com.oea.launcher.pocket.PocketBackOutcome
 import com.oea.launcher.pocket.PocketBackRequests
+import com.oea.launcher.pocket.PocketGuestCompatibilityRegistry
 import com.oea.launcher.pocket.PocketGuestDeathWitness
 import com.oea.launcher.pocket.PocketCrashBarrier
 import com.oea.launcher.pocket.PocketGuestFailure
