@@ -25,6 +25,7 @@ import com.oea.launcher.fault.OeaFaultShield
 import com.oea.launcher.icons.OeaIconController
 import com.oea.launcher.multitask.OeaFloatingWindowService
 import com.oea.launcher.multitask.OeaMultitaskTarget
+import com.oea.launcher.pocket.supportsIsolatedPocketSurface
 import kotlin.math.abs
 
 /**
@@ -169,6 +170,9 @@ object OeaHnsFloatManager {
         if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) show() else main.post { show() }
     }
 
+    private fun requiresActivityHost(record: OeaMultitaskTarget): Boolean =
+        OeaHnsFloatWindowPolicy.requiresActivityHost(record.pocket, supportsIsolatedPocketSurface())
+
     /**
      * Hand-off variant for an existing full-screen/Split host. Its single callback
      * fires only after the overlay is attached (or has genuinely failed), so the
@@ -190,7 +194,7 @@ object OeaHnsFloatManager {
             deliver(overlayPermissionOutcome(record))
             return
         }
-        if (OeaHnsFloatHostActivity.alive()) {
+        if (!requiresActivityHost(record) || OeaHnsFloatHostActivity.alive()) {
             deliver(openFloatingSafely(context, record))
             return
         }
@@ -222,10 +226,14 @@ object OeaHnsFloatManager {
 
         if (!canDrawFloating(context)) return overlayPermissionOutcome(record)
 
-        // OEA's own apps are Views and need an Activity to be built in. Without one
-        // the only thing that could be drawn is a stand-in, and a stand-in is not the
-        // app — so bring a host up first and mount into it when it is ready.
-        if (!OeaHnsFloatHostActivity.alive()) {
+        // OEA's own apps are real Views and the API 26–32 Pocket compatibility
+        // renderer needs an Activity result door, so those paths obtain the
+        // transparent host first. API 33+ isolated Pocket mounts in its guest
+        // process without that Activity; creating it here adds a transparent
+        // top Activity/task transition that can disturb the screen underneath.
+        // Its result host is opened lazily when a guest asks Android to launch an
+        // Activity for a result.
+        if (requiresActivityHost(record) && !OeaHnsFloatHostActivity.alive()) {
             var calling = true
             var immediate: FloatOutcome? = null
             OeaHnsFloatHostActivity.obtain(
@@ -276,13 +284,12 @@ object OeaHnsFloatManager {
         fun dp(v: Int): Int = (v * density + 0.5f).toInt()
 
         val slotIndex = synchronized(sessions) { sessions.size }
-        val widthFraction = if (record.pocket) 0.88f else 0.80f
-        val heightFraction = if (record.pocket) 0.64f else 0.58f
+        val defaultSize = OeaHnsFloatWindowPolicy.defaultSize(record.pocket)
         val maxInitW = (metrics.widthPixels - dp(12)).coerceAtLeast(1)
         val maxInitH = (metrics.heightPixels - dp(48)).coerceAtLeast(1)
-        val initW = (metrics.widthPixels * widthFraction).toInt()
+        val initW = (metrics.widthPixels * defaultSize.widthFraction).toInt()
             .coerceIn(dp(260).coerceAtMost(maxInitW), maxInitW)
-        val initH = (metrics.heightPixels * heightFraction).toInt()
+        val initH = (metrics.heightPixels * defaultSize.heightFraction).toInt()
             .coerceIn(dp(320).coerceAtMost(maxInitH), maxInitH)
         val cascade = dp(18) * slotIndex
         val initX = ((metrics.widthPixels - initW) / 2 + cascade).coerceIn(0, (metrics.widthPixels - initW).coerceAtLeast(0))
@@ -678,11 +685,7 @@ object OeaHnsFloatManager {
         if (session.focusedForTyping == focusable) return
         session.focusedForTyping = focusable
         val p = session.windowParams
-        p.flags = if (focusable) {
-            p.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
-        } else {
-            p.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-        }
+        p.flags = OeaHnsFloatWindowPolicy.keyboardFocusFlags(p.flags, focusable)
         runCatching { session.wm.updateViewLayout(session.windowView, p) }
     }
 

@@ -110,6 +110,8 @@ internal class PocketIsolatedMount(
         val hostToken: IBinder
     ) {
         val startedAtMs = System.currentTimeMillis()
+        val startedElapsedMs = SystemClock.elapsedRealtime()
+        var firstFrameLatencyMs: Long? = null
         @Volatile var remotePid = 0
         @Volatile var reportedFailure: PocketGuestFailure? = null
         val startupOrdinal = java.util.concurrent.atomic.AtomicInteger(-1)
@@ -926,7 +928,14 @@ internal class PocketIsolatedMount(
         owner.frameReady = true
         PocketGuestCompatibilityRegistry.recordFrameDrawn(record.id)
         owner.frameTimeout?.let(main::removeCallbacks)
-        lastDiagnostics = diagnostics.orEmpty().take(1_500).ifBlank { "guest first frame drawn" }
+        val bindToFrameMs = owner.firstFrameLatencyMs ?: run {
+            (SystemClock.elapsedRealtime() - owner.startedElapsedMs).coerceAtLeast(0L)
+                .also { owner.firstFrameLatencyMs = it }
+        }
+        val frameDetail = diagnostics.orEmpty().take(1_400).ifBlank { "guest first frame drawn" }
+        // This starts when Home requests the guest bind and stops at guest pre-draw.
+        // It excludes later WebView/network work and is retained across surface rebinds.
+        lastDiagnostics = "$frameDetail guestBindToFirstPreDrawMs=$bindToFrameMs".take(1_500)
         PocketMountDiagnostics.note(record.id, record.displayLabel, "isolated-first-frame", lastDiagnostics)
         statePanel.visibility = View.GONE
         if (hostResumed) surfaceView.requestFocus()
@@ -948,18 +957,43 @@ internal class PocketIsolatedMount(
             val host = (hostActivityProvider?.invoke() ?: hostActivity)
                 ?.takeIf { !it.isFinishing && !it.isDestroyed }
             if (forResult) {
-                if (host == null) {
-                    externalFailure(owner, navigationId, "OEA's Activity host is unavailable for this app result")
-                    return
-                }
-                val launched = PocketResultRouter.launch(this, host, incoming, options) { resultCode, data ->
-                    if (active(owner)) {
-                        runCatching {
-                            owner.service?.deliverExternalResult(owner.sessionId, navigationId, resultCode, data)
+                fun launchWithHost(resultHost: Activity) {
+                    if (!active(owner)) {
+                        OeaHnsFloatHostActivity.releaseIfUnused()
+                        return
+                    }
+                    val liveHost = resultHost.takeIf { !it.isFinishing && !it.isDestroyed }
+                    if (liveHost == null) {
+                        externalFailure(owner, navigationId, "OEA's Activity host is unavailable for this app result")
+                        return
+                    }
+                    val launched = PocketResultRouter.launch(this, liveHost, incoming, options) { resultCode, data ->
+                        if (active(owner)) {
+                            runCatching {
+                                owner.service?.deliverExternalResult(owner.sessionId, navigationId, resultCode, data)
+                            }
                         }
                     }
+                    if (!launched) externalFailure(owner, navigationId, "Android could not launch the requested app result")
                 }
-                if (!launched) externalFailure(owner, navigationId, "Android could not launch the requested app result")
+                if (host != null) {
+                    launchWithHost(host)
+                } else {
+                    // API 33+ isolated Pocket needs no transparent Activity just
+                    // to draw. Create the result host only when the guest actually
+                    // asks Android to launch an Activity for a result.
+                    OeaHnsFloatHostActivity.obtain(
+                        appCtx,
+                        then = ::launchWithHost,
+                        onUnavailable = {
+                            externalFailure(
+                                owner,
+                                navigationId,
+                                "Android could not start OEA's Activity host for this app result"
+                            )
+                        }
+                    )
+                }
                 return
             }
             val launchContext: Context = host ?: appCtx
