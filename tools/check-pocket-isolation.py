@@ -209,6 +209,10 @@ require("awaitReaped(witnesses," in store and "Pocket data was NOT erased" in st
 require("PocketStore.reconcileLauncherAsync(appCtx, it)" in runtime and
         "launcherReconcileExecutor" in store,
         "launcher reconciliation must stay off Float's main/first-frame path")
+reconcile_body = store[store.index("private fun reconcileLauncher("):store.index("private fun installedLauncherClass(")]
+require("@Synchronized" not in reconcile_body and
+        reconcile_body.index("installedLauncherClass(") < reconcile_body.index("synchronized(this)"),
+        "launcher PackageManager IPC must not hold the store monitor needed by Float's main thread")
 floating = text(HNS / "OeaHnsFloatManager.kt")
 require("controller.setOverlayInputMode(true)" in floating and
         "session.controller.queryTextInput(deliver)" in floating and

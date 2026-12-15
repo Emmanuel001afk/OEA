@@ -163,17 +163,21 @@ object PocketStore {
     }
 
     /** Home process only: guest processes never write this SharedPreferences store. */
-    @Synchronized
     private fun reconcileLauncher(context: Context, record: PocketRecord): PocketRecord {
+        // Never hold PocketStore's monitor across a PackageManager Binder call:
+        // Float's main thread takes that same monitor in byId()/touchOpened().
         val installed = installedLauncherClass(context, record.sourcePackage) ?: return record
         val resolved = PocketComponentPolicy.reconciledClassName(
             record.sourcePackage, record.sourceClass, installed
         )
         if (resolved == record.sourceClass) return record
-        val current = byId(context, record.id) ?: return record
-        if (current.sourcePackage != record.sourcePackage) return record
-        if (current.sourceClass == resolved) return current
-        return current.copy(sourceClass = resolved).also { update(context, it) }
+        return synchronized(this) {
+            if (isMutationPending(record.id)) return@synchronized record
+            val current = byId(context, record.id) ?: return@synchronized record
+            if (current.sourcePackage != record.sourcePackage) return@synchronized record
+            if (current.sourceClass == resolved) return@synchronized current
+            current.copy(sourceClass = resolved).also { update(context, it) }
+        }
     }
 
     private fun installedLauncherClass(context: Context, packageName: String): String? =
