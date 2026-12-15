@@ -299,13 +299,24 @@ internal object PocketSession {
                     )
                 }
                 advanceStage(Stage.RESOLVE)
-                val resolved = resolveLauncher(appCtx, record)
-                val component = resolved.component
+                var resolved = resolveLauncher(appCtx, record)
                 advanceStage(Stage.LOAD)
                 val environment = environmentFor(appCtx, record)
                 // Verify the instantiable class (an activity-alias's target),
-                // without running static initialisers on this worker.
-                Class.forName(resolved.instanceClassName, false, environment.loader)
+                // without running static initialisers on this worker. If Play
+                // replaced the launcher between resolution and dex loading,
+                // retry only a genuinely different installed component once.
+                try {
+                    Class.forName(resolved.instanceClassName, false, environment.loader)
+                } catch (missing: ClassNotFoundException) {
+                    val refreshed = runCatching {
+                        resolveLauncher(appCtx, record.copy(sourceClass = ""))
+                    }.getOrNull() ?: throw missing
+                    if (refreshed == resolved) throw missing
+                    resolved = refreshed
+                    Class.forName(resolved.instanceClassName, false, environment.loader)
+                }
+                val component = resolved.component
                 environment.prepareProvidersOffMain()
                 if (handle.isCancelled || !state.isActive) return@execute
                 faultRegistration.set(
@@ -520,17 +531,19 @@ internal object PocketSession {
         appCtx: Context,
         record: PocketStore.PocketRecord
     ): ResolvedLauncher {
-        val requested = if (record.sourceClass.isNotBlank()) {
-            ComponentName(
-                record.sourcePackage,
-                PocketComponentPolicy.className(record.sourcePackage, record.sourceClass)
-            )
-        } else {
-            val launch = appCtx.packageManager.getLaunchIntentForPackage(record.sourcePackage)
-                ?: throw IllegalArgumentException("${record.displayLabel} has no launchable Activity")
-            launch.component
-                ?: throw IllegalArgumentException("${record.displayLabel} has no launcher component")
+        val installed = runCatching {
+            appCtx.packageManager.getLaunchIntentForPackage(record.sourcePackage)?.component?.className
+        }.getOrNull()
+        val resolvedClass = PocketComponentPolicy.reconciledClassName(
+            record.sourcePackage, record.sourceClass, installed
+        )
+        if (resolvedClass.isBlank()) {
+            throw IllegalArgumentException("${record.displayLabel} has no launchable Activity")
         }
+        val requested = ComponentName(
+            record.sourcePackage,
+            PocketComponentPolicy.className(record.sourcePackage, resolvedClass)
+        )
         val info = appCtx.packageManager.getActivityInfo(requested, 0)
         val target = PocketComponentPolicy.launchTarget(
             requested.packageName, requested.className, info.targetActivity

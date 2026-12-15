@@ -35,24 +35,47 @@ internal enum class Stage {
     SURFACE_TRANSFER
 }
 
+private val pocketInstalledApkPath = Regex(
+    """/(?:data/app|mnt/expand/[^/\s]+/app)/[^\s"'\[\](),;<>]+"""
+)
+
+/** Keeps split/library/cause text ahead of Android's noisy random install directories. */
+internal fun compactPocketInstallPaths(raw: String): String =
+    pocketInstalledApkPath.replace(raw) { match ->
+        val value = match.value
+        val archive = value.substringBefore("!/")
+        val owner = archive.substringBeforeLast('/').substringAfterLast('/').substringBefore('-')
+        val leaf = archive.substringAfterLast('/')
+        val embedded = value.substringAfter("!/", "").takeIf { "!/" in value }
+        buildString {
+            append("…/")
+            if (owner.isNotBlank()) append(owner).append('/')
+            append(leaf)
+            if (!embedded.isNullOrBlank()) append("!/").append(embedded)
+        }
+    }
+
 /** Keeps the real root cause visible beneath coroutine/framework wrapper errors. */
 internal fun pocketFaultMessage(error: Throwable): String {
-    val base = error.message.orEmpty()
+    val base = compactPocketInstallPaths(error.message.orEmpty())
     val seen = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Throwable, Boolean>())
     seen += error
     val causes = ArrayList<String>()
     var current = error.cause
     while (current != null && current !in seen && causes.size < 6) {
         seen += current
-        val detail = current.message?.lineSequence()?.firstOrNull()?.trim().orEmpty()
+        val detail = compactPocketInstallPaths(
+            current.message?.lineSequence()?.firstOrNull()?.trim().orEmpty()
+        )
         causes += current.javaClass.name + if (detail.isEmpty()) "" else ": $detail"
         current = current.cause
     }
-    return if (causes.isEmpty()) base else {
+    val message = if (causes.isEmpty()) base else {
         val root = "caused by " + causes.last()
         val chain = if (causes.size > 1) " (" + causes.dropLast(1).joinToString(" <- ") + ")" else ""
         root + chain + (if (base.isBlank()) "" else " | $base")
-    }.take(1_500)
+    }
+    return message.take(1_500)
 }
 
 /**

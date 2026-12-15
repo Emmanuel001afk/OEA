@@ -60,14 +60,29 @@ object OeaHnsFloatManager {
     ) {
         var minimised: Boolean = false
             internal set
+        /** True for PROBING as well as TYPING: both temporarily clear NOT_FOCUSABLE. */
         var focusedForTyping: Boolean = false
             internal set
         var expanding: Boolean = false
             internal set
+        internal val focusLease = OeaFloatFocusLease()
+        internal var focusProbe: Runnable? = null
+        internal var focusDeadline: Runnable? = null
+        internal var focusStartedAt = 0L
+        internal var contentGesture = false
+        internal var contentDownX = 0f
+        internal var contentDownY = 0f
+        internal var releasingFocus = false
     }
 
     private val sessions = mutableListOf<FloatingSession>()
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
+    private const val CONTENT_FOCUS_TIMEOUT_MS = 900L
+    private const val POST_TAP_PROBE_MS = 80L
+    private const val FOCUS_RETRY_DELAY_MS = 110L
+    private const val MAX_TEXT_PROBES = 3
+    private const val FOCUS_REVALIDATE_MS = 1_200L
+    private const val REVALIDATION_TIMEOUT_MS = 360L
 
     fun activeSessions(): List<FloatingSession> = synchronized(sessions) { sessions.toList() }
 
@@ -310,6 +325,19 @@ object OeaHnsFloatManager {
             },
             onRequestBackground = { sessionRef?.let(::minimiseSession) }
         )
+        controller.setOverlayInputMode(true)
+        controller.setContentTouchListener { action ->
+            sessionRef?.let { session ->
+                if (isActive(session) && !session.minimised) {
+                    when (action) {
+                        MotionEvent.ACTION_DOWN -> beginContentFocusGesture(session, 0f, 0f)
+                        MotionEvent.ACTION_MOVE -> releaseTextFocus(session)
+                        MotionEvent.ACTION_UP -> finishContentFocusGesture(session)
+                        MotionEvent.ACTION_CANCEL -> releaseTextFocus(session)
+                    }
+                }
+            }
+        }
 
         val windowRoot = object : FrameLayout(overlayCtx) {
             private var backDown = false
@@ -331,18 +359,55 @@ object OeaHnsFloatManager {
                 }
             }
 
+            override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+                super.onWindowFocusChanged(hasWindowFocus)
+                // WATCH_OUTSIDE_TOUCH is an optimisation, not the sole cleanup
+                // path: some OEMs deliver task/window focus loss without an
+                // ACTION_OUTSIDE that Home can observe.
+                val s = sessionRef
+                if (!hasWindowFocus) s?.let(::releaseTextFocus)
+                else if (s?.focusLease?.state?.borrowsFocus == true) s.controller.onOverlayWindowFocus()
+            }
+
             override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
                 val s = sessionRef
                 if (s != null) {
                     if (ev.actionMasked == MotionEvent.ACTION_OUTSIDE) {
-                        setWindowKeyboardFocus(s, false)
+                        releaseTextFocus(s)
                         return false
                     }
-                    if (ev.actionMasked == MotionEvent.ACTION_DOWN && !s.focusedForTyping) {
-                        // Take focus on an actual tap on this window, never on the
-                        // outside touch that follows an open — that touch is the
-                        // user's and belongs to the app underneath.
-                        setWindowKeyboardFocus(s, true)
+                    if (s.controller.reportsGuestTouches) {
+                        // Embedded SCVH touches arrive through onGuestTouch;
+                        // only Home-owned title/footer touches are handled here.
+                        if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+                            val content = android.graphics.Rect()
+                            s.controller.rootView.getHitRect(content)
+                            if (!content.contains(ev.x.toInt(), ev.y.toInt())) releaseTextFocus(s)
+                        }
+                        return super.dispatchTouchEvent(ev)
+                    }
+                    when (ev.actionMasked) {
+                        MotionEvent.ACTION_DOWN -> {
+                            val content = android.graphics.Rect()
+                            s.controller.rootView.getHitRect(content)
+                            if (content.contains(ev.x.toInt(), ev.y.toInt())) {
+                                beginContentFocusGesture(s, ev.x, ev.y)
+                            } else {
+                                // Drag, resize and title controls never borrow focus.
+                                releaseTextFocus(s)
+                            }
+                        }
+                        MotionEvent.ACTION_MOVE -> if (s.contentGesture) {
+                            val slop = ViewConfiguration.get(s.windowView.context).scaledTouchSlop
+                            if (abs(ev.x - s.contentDownX) > slop ||
+                                abs(ev.y - s.contentDownY) > slop
+                            ) {
+                                // A WebView/page scroll is not a text-entry lease.
+                                releaseTextFocus(s)
+                            }
+                        }
+                        MotionEvent.ACTION_UP -> finishContentFocusGesture(s)
+                        MotionEvent.ACTION_CANCEL -> releaseTextFocus(s)
                     }
                 }
                 return super.dispatchTouchEvent(ev)
@@ -493,9 +558,11 @@ object OeaHnsFloatManager {
         // beneath it, and an overlay never registers itself with the input system
         // as the focused app the way an Activity does — so the phone underneath
         // stops receiving keys, the screen looks switched off, and Back, Home and
-        // the keyboard all appear to do nothing until the window is closed. Focus
-        // is taken only when the user taps *inside* the window (a tap on text
-        // fields then shows the keyboard), and given back on the first outside tap.
+        // the keyboard all appear to do nothing until the window is closed. Only
+        // a content tap may provisionally borrow focus; a bounded guest editor
+        // probe keeps it solely while a real text input is active. Title/footer
+        // touches, scrolling, bubble restore and outside/task-focus loss all
+        // return focus to the phone.
         val winParams = WindowManager.LayoutParams(
             initW,
             initH,
@@ -616,6 +683,7 @@ object OeaHnsFloatManager {
     /** Keeps overlays reachable after rotation and relays the change into Pocket. */
     fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         activeSessions().forEach { session ->
+            releaseTextFocus(session)
             session.controller.onConfigurationChanged(newConfig)
             val ctx = session.windowView.context
             val metrics = ctx.resources.displayMetrics
@@ -650,6 +718,7 @@ object OeaHnsFloatManager {
     /** Float root Back preserves the session as a bubble; Close remains explicit. */
     private fun navigateSessionBack(session: FloatingSession) {
         if (!isActive(session)) return
+        releaseTextFocus(session)
         val atRoot = { if (isActive(session)) minimiseSession(session) }
         OeaHnsRuntime.navigateBack(session.controller, onUnhandled = atRoot, onTimeout = atRoot)
     }
@@ -674,22 +743,175 @@ object OeaHnsFloatManager {
         session.unregisterBack = null
     }
 
+    private fun beginContentFocusGesture(session: FloatingSession, x: Float, y: Float) {
+        if (!isActive(session) || session.minimised) return
+        cancelFocusCallbacks(session)
+        session.contentGesture = true
+        session.contentDownX = x
+        session.contentDownY = y
+        session.focusStartedAt = android.os.SystemClock.uptimeMillis()
+        val token = session.focusLease.onContentTouch()
+        setWindowKeyboardFocus(session, true)
+        val deadline = Runnable {
+            if (session.focusLease.expire(token) != null) releaseTextFocus(session)
+        }
+        session.focusDeadline = deadline
+        main.postDelayed(deadline, CONTENT_FOCUS_TIMEOUT_MS)
+    }
+
+    private fun finishContentFocusGesture(session: FloatingSession) {
+        if (!session.contentGesture) return
+        session.contentGesture = false
+        val token = session.focusLease.generation
+        if (session.focusLease.isCurrent(token)) {
+            scheduleTextProbe(session, token, attempt = 1, revalidating = false, delayMs = POST_TAP_PROBE_MS)
+        }
+    }
+
+    private fun scheduleTextProbe(
+        session: FloatingSession,
+        token: Long,
+        attempt: Int,
+        revalidating: Boolean,
+        delayMs: Long
+    ) {
+        session.focusProbe?.let(main::removeCallbacks)
+        val probe = Runnable {
+            session.focusProbe = null
+            if (!isActive(session) || session.minimised || !session.focusLease.isCurrent(token)) {
+                return@Runnable
+            }
+            if (revalidating) {
+                val deadline = Runnable {
+                    if (session.focusLease.expire(token) != null) releaseTextFocus(session)
+                }
+                session.focusDeadline = deadline
+                main.postDelayed(deadline, REVALIDATION_TIMEOUT_MS)
+            }
+            val deliver: (Boolean) -> Unit = { editorActive ->
+                val onMain = {
+                    onTextProbeResult(session, token, attempt, revalidating, editorActive)
+                }
+                if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) onMain()
+                else main.post(onMain)
+            }
+            try {
+                session.controller.queryTextInput(deliver)
+            } catch (error: Throwable) {
+                OeaFaultShield.note("hns.float-input-probe", error)
+                deliver(false)
+            }
+        }
+        session.focusProbe = probe
+        if (delayMs <= 0L) main.post(probe) else main.postDelayed(probe, delayMs)
+    }
+
+    private fun onTextProbeResult(
+        session: FloatingSession,
+        token: Long,
+        attempt: Int,
+        revalidating: Boolean,
+        editorActive: Boolean
+    ) {
+        if (!isActive(session) || session.minimised || !session.focusLease.isCurrent(token)) return
+        val elapsed = android.os.SystemClock.uptimeMillis() - session.focusStartedAt
+        if (!editorActive && !revalidating && attempt < MAX_TEXT_PROBES &&
+            elapsed + FOCUS_RETRY_DELAY_MS < CONTENT_FOCUS_TIMEOUT_MS
+        ) {
+            // Window focus and a WebView input connection can land a frame or
+            // two after ACTION_UP. Retry inside the original absolute deadline.
+            scheduleTextProbe(
+                session, token, attempt + 1, revalidating = false, delayMs = FOCUS_RETRY_DELAY_MS
+            )
+            return
+        }
+        when (session.focusLease.complete(token, editorActive)) {
+            OeaFloatFocusLease.State.TYPING -> {
+                session.focusDeadline?.let(main::removeCallbacks)
+                session.focusDeadline = null
+                scheduleFocusRevalidation(session)
+            }
+            OeaFloatFocusLease.State.PHONE -> releaseTextFocus(session)
+            else -> Unit
+        }
+    }
+
+    private fun scheduleFocusRevalidation(session: FloatingSession) {
+        session.focusProbe?.let(main::removeCallbacks)
+        val probe = Runnable {
+            session.focusProbe = null
+            if (!isActive(session) || session.minimised) return@Runnable
+            val token = session.focusLease.beginRevalidation() ?: return@Runnable
+            scheduleTextProbe(session, token, attempt = 1, revalidating = true, delayMs = 0L)
+        }
+        session.focusProbe = probe
+        main.postDelayed(probe, FOCUS_REVALIDATE_MS)
+    }
+
+    private fun cancelFocusCallbacks(session: FloatingSession) {
+        session.focusProbe?.let(main::removeCallbacks)
+        session.focusDeadline?.let(main::removeCallbacks)
+        session.focusProbe = null
+        session.focusDeadline = null
+    }
+
+    private fun releaseTextFocus(session: FloatingSession) {
+        if (session.releasingFocus) return
+        session.releasingFocus = true
+        try {
+            session.contentGesture = false
+            cancelFocusCallbacks(session)
+            val leased = session.focusLease.release()
+            val borrowed = leased || session.focusedForTyping
+            if (!borrowed) return
+            setWindowKeyboardFocus(session, false)
+            runCatching { session.controller.releaseTextInput() }
+            session.windowView.windowToken?.let { token ->
+                val imm = session.windowView.context.getSystemService(
+                    android.view.inputmethod.InputMethodManager::class.java
+                )
+                runCatching { imm?.hideSoftInputFromWindow(token, 0) }
+            }
+        } finally {
+            session.releasingFocus = false
+        }
+    }
+
+    /** Called by the transparent companion when its task is no longer in front. */
+    fun onHostTaskFocusLost() {
+        activeSessions().forEach(::releaseTextFocus)
+    }
+
     private fun setWindowKeyboardFocus(session: FloatingSession, focusable: Boolean) {
         if (session.focusedForTyping == focusable) return
-        session.focusedForTyping = focusable
-        val p = session.windowParams
-        p.flags = if (focusable) {
-            p.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
-        } else {
-            p.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        if (focusable) {
+            activeSessions().filter { it !== session }.forEach(::releaseTextFocus)
         }
-        runCatching { session.wm.updateViewLayout(session.windowView, p) }
+        val p = session.windowParams
+        val previousFlags = p.flags
+        p.flags = if (focusable) {
+            // Keep NOT_TOUCH_MODAL: outside pointers still belong to the app below.
+            (p.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()) or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+        } else {
+            p.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+        }
+        val wasFocused = session.focusedForTyping
+        session.focusedForTyping = focusable
+        try {
+            session.wm.updateViewLayout(session.windowView, p)
+        } catch (error: Throwable) {
+            p.flags = previousFlags
+            session.focusedForTyping = wasFocused
+            OeaFaultShield.note("hns.float-focus", error)
+        }
     }
 
     fun minimiseSession(session: FloatingSession) {
         if (session.minimised) return
         session.minimised = true
-        setWindowKeyboardFocus(session, false)
+        releaseTextFocus(session)
         session.bubbleParams.x =
             (session.windowParams.x + session.windowParams.width - session.bubbleParams.width)
                 .coerceAtLeast(0)
@@ -712,12 +934,14 @@ object OeaHnsFloatManager {
         session.windowView.visibility = View.VISIBLE
         session.controller.onHostStart()
         session.controller.onHostResume()
-        setWindowKeyboardFocus(session, true)
+        // Restoring a bubble reveals UI; it is not a request to type.
+        releaseTextFocus(session)
     }
 
     fun closeSession(context: Context, session: FloatingSession) {
         val removed = synchronized(sessions) { sessions.remove(session) }
         if (!removed) return
+        releaseTextFocus(session)
         releaseOverlayBack(session)
         runCatching { session.wm.removeView(session.windowView) }
         runCatching { session.wm.removeView(session.bubbleView) }
@@ -737,6 +961,7 @@ object OeaHnsFloatManager {
             copy
         }
         snapshot.forEach { s ->
+            releaseTextFocus(s)
             releaseOverlayBack(s)
             runCatching { s.wm.removeView(s.windowView) }
             runCatching { s.wm.removeView(s.bubbleView) }
@@ -757,6 +982,7 @@ object OeaHnsFloatManager {
         handle.setOnTouchListener { _, ev ->
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    releaseTextFocus(session)
                     downX = ev.rawX
                     downY = ev.rawY
                     origX = session.windowParams.x
@@ -805,6 +1031,7 @@ object OeaHnsFloatManager {
         grip.setOnTouchListener { _, ev ->
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    releaseTextFocus(session)
                     downX = ev.rawX
                     downY = ev.rawY
                     origW = session.windowParams.width

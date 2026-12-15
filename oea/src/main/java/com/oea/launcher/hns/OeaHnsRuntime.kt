@@ -9,6 +9,8 @@ import android.os.Looper
 import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.View
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -53,6 +55,15 @@ object OeaHnsRuntime {
                 callback(if (handled) PocketBackOutcome.HANDLED else PocketBackOutcome.UNHANDLED)
             }
         }
+        /** Asynchronous for isolated guests; local Views may answer immediately. */
+        fun queryTextInput(callback: (Boolean) -> Unit) {
+            callback(localTextInputActive(rootView))
+        }
+        fun releaseTextInput() { rootView.clearFocus() }
+        val reportsGuestTouches: Boolean get() = false
+        fun setContentTouchListener(listener: ((Int) -> Unit)?) {}
+        fun setOverlayInputMode(enabled: Boolean) {}
+        fun onOverlayWindowFocus() {}
         fun onHostPause() {}
         fun onHostStop() {}
         fun onHostStart() {}
@@ -70,12 +81,28 @@ object OeaHnsRuntime {
                 callback(if (handled) PocketBackOutcome.HANDLED else PocketBackOutcome.UNHANDLED)
             }
         }
+        fun queryTextInput(callback: (Boolean) -> Unit) {
+            callback(localTextInputActive(view))
+        }
+        fun releaseTextInput() { view.clearFocus() }
+        val reportsGuestTouches: Boolean get() = false
+        fun setContentTouchListener(listener: ((Int) -> Unit)?) {}
+        fun setOverlayInputMode(enabled: Boolean) {}
+        fun onOverlayWindowFocus() {}
         fun onHostPause() {}
         fun onHostStop() {}
         fun onHostStart() {}
         fun onHostResume() {}
         fun onConfigurationChanged(newConfig: Configuration) {}
         fun destroy() {}
+    }
+
+    private fun localTextInputActive(root: View): Boolean {
+        val focused = root.findFocus() ?: return false
+        if (!focused.hasFocus() || !focused.isEnabled) return false
+        val imm = focused.context.getSystemService(InputMethodManager::class.java)
+        if (runCatching { imm?.isActive(focused) == true }.getOrDefault(false)) return true
+        return focused is EditText && focused.onCheckIsTextEditor()
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -147,6 +174,7 @@ object OeaHnsRuntime {
             OeaMultitaskTarget.Kind.OEA_VIEW -> mountOea(themedCtx, palette, target, hostActivity)
             OeaMultitaskTarget.Kind.POCKET -> {
                 val record = PocketStore.byId(appCtx, target.id.removePrefix("pocket:"))
+                    ?.also { PocketStore.reconcileLauncherAsync(appCtx, it) }
                 if (record == null) {
                     simpleNotice(themedCtx, palette, "This Pocket entry no longer exists.")
                 } else if (PocketStore.isMutationPending(record.id)) {
@@ -178,12 +206,20 @@ object OeaHnsRuntime {
             override fun requestBack(callback: (Boolean) -> Unit) = mounted.requestBack(callback)
             override fun requestBackOutcome(callback: (PocketBackOutcome) -> Unit) =
                 mounted.requestBackOutcome(callback)
+            override fun queryTextInput(callback: (Boolean) -> Unit) = mounted.queryTextInput(callback)
+            override fun releaseTextInput() = mounted.releaseTextInput()
+            override val reportsGuestTouches: Boolean get() = mounted.reportsGuestTouches
+            override fun setContentTouchListener(listener: ((Int) -> Unit)?) =
+                mounted.setContentTouchListener(listener)
+            override fun setOverlayInputMode(enabled: Boolean) = mounted.setOverlayInputMode(enabled)
+            override fun onOverlayWindowFocus() = mounted.onOverlayWindowFocus()
             override fun onHostPause() = mounted.onHostPause()
             override fun onHostStop() = mounted.onHostStop()
             override fun onHostStart() = mounted.onHostStart()
             override fun onHostResume() = mounted.onHostResume()
             override fun onConfigurationChanged(newConfig: Configuration) = mounted.onConfigurationChanged(newConfig)
             override fun destroy() {
+                mounted.setContentTouchListener(null)
                 mounted.destroy()
                 container.removeAllViews()
             }
@@ -216,6 +252,13 @@ object OeaHnsRuntime {
             override fun requestBack(callback: (Boolean) -> Unit) = guest.requestBack(callback)
             override fun requestBackOutcome(callback: (PocketBackOutcome) -> Unit) =
                 guest.requestBackOutcome(callback)
+            override fun queryTextInput(callback: (Boolean) -> Unit) = guest.queryTextInput(callback)
+            override fun releaseTextInput() = guest.releaseTextInput()
+            override val reportsGuestTouches: Boolean get() = true
+            override fun setContentTouchListener(listener: ((Int) -> Unit)?) =
+                guest.setContentTouchListener(listener)
+            override fun setOverlayInputMode(enabled: Boolean) = guest.setOverlayInputMode(enabled)
+            override fun onOverlayWindowFocus() = guest.setEmbeddedInputFocus(true)
             override fun onHostPause() = guest.onHostPause()
             override fun onHostStop() = guest.onHostStop()
             override fun onHostStart() = guest.onHostStart()

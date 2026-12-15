@@ -96,10 +96,20 @@ internal class PocketIsolatedMount(
     private var latestConfiguration = Configuration(themedCtx.resources.configuration)
     private var relayoutQueued = false
     private var nextBackId = 1L
+    private var nextTextInputId = 1L
     private var lastDiagnostics = "host surface waiting for attachment"
+    private var overlayInputMode = false
+    private var embeddedFocusRequested = false
+    private var touchReportingRequested = false
+    private var contentTouchListener: ((Int) -> Unit)? = null
 
     private inner class BackRequest(
         val callback: (PocketBackOutcome) -> Unit,
+        var timeout: Runnable? = null
+    )
+
+    private inner class TextInputRequest(
+        val callback: (Boolean) -> Unit,
         var timeout: Runnable? = null
     )
 
@@ -110,6 +120,9 @@ internal class PocketIsolatedMount(
         val hostToken: IBinder
     ) {
         val startedAtMs = System.currentTimeMillis()
+        val startedAtElapsedMs = SystemClock.elapsedRealtime()
+        @Volatile var acceptedAtElapsedMs = 0L
+        @Volatile var surfaceAttachedAtElapsedMs = 0L
         @Volatile var remotePid = 0
         @Volatile var reportedFailure: PocketGuestFailure? = null
         val startupOrdinal = java.util.concurrent.atomic.AtomicInteger(-1)
@@ -127,6 +140,7 @@ internal class PocketIsolatedMount(
         var frameTimeout: Runnable? = null
         val heartbeat = PocketGuestHeartbeat()
         val backs = PocketBackRequests<BackRequest>()
+        val textInputs = PocketBackRequests<TextInputRequest>()
 
         /** Fires only when a connected binder never reported a guest PID. */
         val livenessCheck = Runnable {
@@ -173,6 +187,7 @@ internal class PocketIsolatedMount(
                     )
                     sendHostState(this@Attempt)
                     sendRelayout(this@Attempt)
+                    remote.setTouchReporting(sessionId, touchReportingRequested)
                     main.removeCallbacks(livenessCheck)
                     main.postDelayed(livenessCheck, LIVENESS_CHECK_MS)
                 } catch (error: Throwable) {
@@ -215,6 +230,7 @@ internal class PocketIsolatedMount(
             // Runs on Home's Binder thread before guest Application code starts.
             // Recorded first: the liveness check reads it.
             PocketGuestProcessRegistry.noteGuestPid(owner.sessionId, pid)
+            if (owner.acceptedAtElapsedMs == 0L) owner.acceptedAtElapsedMs = SystemClock.elapsedRealtime()
             if (pid > 0) owner.remotePid = pid
         }
 
@@ -240,8 +256,15 @@ internal class PocketIsolatedMount(
                     // Start the host surface now, not after guest pre-draw. The
                     // translucent layer can render over the loading panel.
                     surfaceView.visibility = View.VISIBLE
+                    syncEmbeddedFocus(regrant = true)
                     owner.startupTimeout?.let(main::removeCallbacks)
-                    lastDiagnostics = "SurfacePackage attached; waiting for first guest frame"
+                    val attachedAt = SystemClock.elapsedRealtime().also {
+                        owner.surfaceAttachedAtElapsedMs = it
+                    }
+                    val bindMs = elapsedBetween(owner.startedAtElapsedMs, owner.acceptedAtElapsedMs)
+                    val guestMs = elapsedBetween(owner.acceptedAtElapsedMs, attachedAt)
+                    lastDiagnostics = "SurfacePackage attached (bindMs=$bindMs guestToSurfaceMs=$guestMs); " +
+                        "waiting for first guest frame"
                     PocketMountDiagnostics.note(record.id, record.displayLabel, "isolated-surface-attached", lastDiagnostics)
                     val timeout = Runnable {
                         fail(
@@ -288,6 +311,21 @@ internal class PocketIsolatedMount(
                         if (handled) PocketBackOutcome.HANDLED else PocketBackOutcome.UNHANDLED
                     )
                 }
+            }
+        }
+
+        override fun onGuestTouch(actionMasked: Int) {
+            main.post {
+                if (active(owner)) contentTouchListener?.invoke(actionMasked)
+            }
+        }
+
+        override fun onTextInputResult(requestId: Long, editorActive: Boolean) {
+            main.post {
+                if (!active(owner)) return@post
+                val entry = owner.textInputs.take(requestId) ?: return@post
+                entry.value.timeout?.let(main::removeCallbacks)
+                if (entry.completion.complete()) entry.value.callback(editorActive)
             }
         }
 
@@ -746,6 +784,86 @@ internal class PocketIsolatedMount(
         )
     }
 
+    fun setOverlayInputMode(enabled: Boolean) {
+        overlayInputMode = enabled
+        if (enabled && !embeddedFocusRequested) {
+            surfaceView.clearFocus()
+            container.clearFocus()
+        }
+    }
+
+    fun setContentTouchListener(listener: ((Int) -> Unit)?) {
+        contentTouchListener = listener
+        touchReportingRequested = listener != null
+        val current = attempt
+        if (current != null && active(current)) {
+            runCatching { current.service?.setTouchReporting(current.sessionId, touchReportingRequested) }
+        }
+    }
+
+    /** SurfaceView.onFocusChanged is what calls grantEmbeddedWindowFocus for SCVH. */
+    fun setEmbeddedInputFocus(focused: Boolean) {
+        embeddedFocusRequested = focused
+        if (focused) syncEmbeddedFocus(regrant = false) else {
+            surfaceView.clearFocus()
+            container.clearFocus()
+        }
+    }
+
+    private fun syncEmbeddedFocus(regrant: Boolean) {
+        val owner = attempt
+        if (!embeddedFocusRequested || closed || owner == null || !owner.packageReady ||
+            owner.surfaceDetached || !surfaceView.isAttachedToWindow
+        ) return
+        if (regrant) surfaceView.clearFocus()
+        if (!surfaceView.hasFocus()) surfaceView.requestFocus()
+    }
+
+    fun queryTextInput(callback: (Boolean) -> Unit) {
+        val current = attempt
+        val remote = current?.service
+        if (current == null || remote == null || !current.frameReady || current.terminal) {
+            callback(false)
+            return
+        }
+        val id = nextTextInputId++
+        val request = TextInputRequest(callback)
+        current.textInputs.start(id, request)
+        request.timeout = Runnable {
+            val expired = if (active(current)) current.textInputs.take(id) else null
+            if (expired != null && expired.completion.complete()) {
+                // Input probing is not Back: a busy guest loses overlay focus but
+                // keeps its session and recovery-free UI alive.
+                runCatching { expired.value.callback(false) }
+            }
+        }
+        main.postDelayed(request.timeout!!, TEXT_INPUT_REPLY_TIMEOUT_MS)
+        try {
+            remote.queryTextInput(current.sessionId, id)
+        } catch (_: Throwable) {
+            val failed = current.textInputs.take(id)
+            failed?.value?.timeout?.let(main::removeCallbacks)
+            if (failed != null && failed.completion.complete()) {
+                runCatching { failed.value.callback(false) }
+            }
+        }
+    }
+
+    fun releaseTextInput() {
+        embeddedFocusRequested = false
+        val current = attempt
+        if (current == null) {
+            surfaceView.clearFocus()
+            container.clearFocus()
+            return
+        }
+        completeTextInputs(current)
+        if (!current.terminal) {
+            runCatching { current.service?.releaseTextInput(current.sessionId) }
+        }
+        container.clearFocus()
+    }
+
     fun requestBack(callback: (Boolean) -> Unit) {
         requestBackOutcome { outcome -> callback(outcome != PocketBackOutcome.UNHANDLED) }
     }
@@ -811,6 +929,7 @@ internal class PocketIsolatedMount(
 
     fun onHostPause() {
         hostResumed = false
+        releaseTextInput()
         attempt?.let {
             stopHeartbeat(it)
             sendHostState(it, POCKET_HOST_PAUSED)
@@ -834,6 +953,8 @@ internal class PocketIsolatedMount(
     fun destroy() {
         if (closed) return
         closed = true
+        embeddedFocusRequested = false
+        contentTouchListener = null
         // Preserve one fault record, but a cancelled lookup cannot touch UI or
         // diagnostics belonging to a later mount of the same record.
         pendingProcessExit?.let { completeProcessExit(it, null) }
@@ -915,6 +1036,9 @@ internal class PocketIsolatedMount(
         owner.heartbeat.reset()
     }
 
+    private fun elapsedBetween(startMs: Long, endMs: Long): Long =
+        if (startMs > 0L && endMs >= startMs) endMs - startMs else -1L
+
     private fun showFirstFrame(owner: Attempt, diagnostics: String?) {
         if (!active(owner) || owner.frameReady) return
         // A guest pre-draw is not proof that Android has created the host layer.
@@ -926,10 +1050,24 @@ internal class PocketIsolatedMount(
         owner.frameReady = true
         PocketGuestCompatibilityRegistry.recordFrameDrawn(record.id)
         owner.frameTimeout?.let(main::removeCallbacks)
-        lastDiagnostics = diagnostics.orEmpty().take(1_500).ifBlank { "guest first frame drawn" }
+        val frameAt = SystemClock.elapsedRealtime()
+        val totalMs = elapsedBetween(owner.startedAtElapsedMs, frameAt)
+        val bindMs = elapsedBetween(owner.startedAtElapsedMs, owner.acceptedAtElapsedMs)
+        val guestMs = elapsedBetween(owner.acceptedAtElapsedMs, owner.surfaceAttachedAtElapsedMs)
+        val surfaceMs = elapsedBetween(owner.surfaceAttachedAtElapsedMs, frameAt)
+        // This is Android guest pre-draw, not WebView first contentful paint or
+        // AEM's async catalog completion; keep those bottlenecks distinct.
+        val timing = "startupMs=$totalMs bindMs=$bindMs guestToSurfaceMs=$guestMs surfaceToPreDrawMs=$surfaceMs"
+        val detail = diagnostics.orEmpty().take(1_200).ifBlank { "guest first frame drawn" }
+        lastDiagnostics = "$timing $detail".take(1_500)
         PocketMountDiagnostics.note(record.id, record.displayLabel, "isolated-first-frame", lastDiagnostics)
         statePanel.visibility = View.GONE
-        if (hostResumed) surfaceView.requestFocus()
+        if (shouldGrantEmbeddedWindowFocus(overlayInputMode, hostResumed, embeddedFocusRequested)) {
+            // PR #284 opened floats NOT_FOCUSABLE to prevent a phone-wide key
+            // freeze. Requesting SCVH focus here would bypass that guarantee via
+            // grantEmbeddedWindowFocus before any text editor was tapped.
+            if (overlayInputMode) syncEmbeddedFocus(regrant = false) else surfaceView.requestFocus()
+        }
         syncHeartbeat(owner)
     }
 
@@ -989,6 +1127,13 @@ internal class PocketIsolatedMount(
         }
     }
 
+    private fun completeTextInputs(owner: Attempt) {
+        owner.textInputs.drain().forEach { entry ->
+            entry.value.timeout?.let(main::removeCallbacks)
+            if (entry.completion.complete()) runCatching { entry.value.callback(false) }
+        }
+    }
+
     private fun release(
         owner: Attempt,
         sendClose: Boolean,
@@ -1003,6 +1148,7 @@ internal class PocketIsolatedMount(
         owner.frameTimeout?.let(main::removeCallbacks)
         main.removeCallbacks(owner.livenessCheck)
         completeBacks(owner)
+        completeTextInputs(owner)
         if (sendClose) runCatching { owner.service?.close(owner.sessionId) }
         PocketResultRouter.cancelOwner(this)
         owner.registryHandle?.let { handle ->
@@ -1056,6 +1202,7 @@ internal class PocketIsolatedMount(
         const val FRAME_TIMEOUT_MS = 8_000L
         const val HEARTBEAT_INTERVAL_MS = 4_000L
         const val BACK_REPLY_TIMEOUT_MS = 1_000L
+        const val TEXT_INPUT_REPLY_TIMEOUT_MS = 240L
         const val PROCESS_EXIT_TIMEOUT_MS = 1_300L
         const val GRACEFUL_CLOSE_MS = 650L
         /** How long a connected guest binder has to report its PID before it is dead. */

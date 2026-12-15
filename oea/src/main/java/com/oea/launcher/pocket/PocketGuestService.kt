@@ -13,14 +13,21 @@ import android.os.Looper
 import android.os.Process
 import android.util.Log
 import android.view.Display
+import android.view.MotionEvent
 import android.view.SurfaceControlViewHost
+import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowManager
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
+import android.widget.FrameLayout
 import androidx.annotation.RequiresApi
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.abs
 import kotlin.system.exitProcess
 
 /**
@@ -63,6 +70,7 @@ abstract class PocketGuestService : Service() {
         @Volatile var hostConfig = Configuration(initialHostConfig)
         @Volatile var configurationDirty = true
         @Volatile var hostState = POCKET_HOST_RESUMED
+        @Volatile var touchReporting = false
 
         // Main-thread owned Android UI objects.
         var surfaceHost: SurfaceControlViewHost? = null
@@ -222,6 +230,25 @@ abstract class PocketGuestService : Service() {
             }
         }
 
+        override fun queryTextInput(sessionId: String?, requestId: Long) {
+            val session = sessionId?.let(sessions::get) ?: return
+            main.post {
+                if (session.closed) return@post
+                val active = runCatching { hasActiveTextInput(session) }.getOrDefault(false)
+                runCatching { session.callback.onTextInputResult(requestId, active) }
+            }
+        }
+
+        override fun releaseTextInput(sessionId: String?) {
+            val session = sessionId?.let(sessions::get) ?: return
+            main.post {
+                if (session.closed) return@post
+                // Clearing the focused editor makes WebView/Compose close their input
+                // connection as well; Home independently makes the overlay non-focusable.
+                session.surfaceHost?.view?.clearFocus()
+            }
+        }
+
         override fun heartbeat(sessionId: String?, nonce: Long) {
             val session = sessionId?.let(sessions::get) ?: return
             // This Runnable itself is the liveness probe of the guest Looper.
@@ -238,6 +265,11 @@ abstract class PocketGuestService : Service() {
             sessions[sessionId]?.external?.remove(navigationId)?.invoke(
                 0, null, SecurityException(message.orEmpty().ifBlank { "Android refused the external intent" })
             )
+        }
+
+        override fun setTouchReporting(sessionId: String?, enabled: Boolean) {
+            val session = sessionId?.let(sessions::get) ?: return
+            session.touchReporting = enabled
         }
 
         override fun close(sessionId: String?) {
@@ -351,9 +383,10 @@ abstract class PocketGuestService : Service() {
                         completion(0, null, error)
                     }
                 },
-                onViewCreated = { view ->
+                onViewCreated = { guestView ->
                     if (session.closed) return@openAsync
                     reportStartupStage(session, Stage.VIEW_ATTACH)
+                    val view = touchObservingRoot(session, guestView)
                     surface.setView(view, session.width, session.height)
                     session.viewAttached = true
                     reportStartupStage(session, Stage.SURFACE_TRANSFER)
@@ -393,6 +426,75 @@ abstract class PocketGuestService : Service() {
         } finally {
             outbound.release()
         }
+    }
+
+    /**
+     * SCVH owns an embedded input channel, so content touches need not pass
+     * through Home's overlay ViewGroup. Observe them inside the guest ViewRoot
+     * and send only gesture boundaries/slop crossing, never a MOVE stream.
+     */
+    private fun touchObservingRoot(session: GuestSession, view: View): View {
+        val slop = ViewConfiguration.get(view.context).scaledTouchSlop
+        val root = object : FrameLayout(view.context) {
+            private var tracking = false
+            private var moved = false
+            private var downX = 0f
+            private var downY = 0f
+
+            private fun report(action: Int) {
+                if (!session.closed && session.touchReporting) {
+                    runCatching { session.callback.onGuestTouch(action) }
+                }
+            }
+
+            override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        tracking = true
+                        moved = false
+                        downX = event.x
+                        downY = event.y
+                        report(MotionEvent.ACTION_DOWN)
+                    }
+                    MotionEvent.ACTION_MOVE -> if (tracking && !moved &&
+                        (abs(event.x - downX) > slop || abs(event.y - downY) > slop)
+                    ) {
+                        moved = true
+                        report(MotionEvent.ACTION_MOVE)
+                    }
+                }
+                val handled = super.dispatchTouchEvent(event)
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_UP -> if (tracking) {
+                        tracking = false
+                        // HTML editors activate on click/UP; notify Home after
+                        // the guest has processed that click, before its probe.
+                        if (!moved) report(MotionEvent.ACTION_UP)
+                    }
+                    MotionEvent.ACTION_CANCEL -> if (tracking) {
+                        tracking = false
+                        report(MotionEvent.ACTION_CANCEL)
+                    }
+                }
+                return handled
+            }
+        }
+        root.addView(view, FrameLayout.LayoutParams(-1, -1))
+        return root
+    }
+
+    private fun hasActiveTextInput(session: GuestSession): Boolean {
+        val focused = session.surfaceHost?.view?.findFocus() ?: return false
+        if (!focused.hasFocus() || !focused.isEnabled) return false
+        val imm = focused.context.getSystemService(InputMethodManager::class.java)
+        // API 33 IMM redispatches view-specific calls through a WindowContext's
+        // fallback IMM. This is the decisive check for WebView and Compose: both
+        // can be text-capable views when no HTML/editor field is actually active.
+        if (imm?.isActive(focused) == true) return true
+        // Some OEM IMEs publish their served connection a frame after a native
+        // EditText gains focus. Keep that ordinary case working during the short
+        // bounded probe, without treating every focused WebView as a text editor.
+        return focused is EditText && focused.onCheckIsTextEditor()
     }
 
     private fun applyHostState(session: GuestSession, hostState: Int) {

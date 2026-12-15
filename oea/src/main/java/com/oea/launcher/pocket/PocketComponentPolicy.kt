@@ -21,6 +21,10 @@ internal object PocketComponentPolicy {
         }
     }
 
+    /** PackageManager's current launcher wins after an update; lookup failure preserves history. */
+    fun reconciledClassName(packageName: String, stored: String, installed: String?): String =
+        installed?.takeIf { it.isNotBlank() }?.let { className(packageName, it) } ?: stored
+
     fun launchTarget(packageName: String, requested: String, targetActivity: String? = null): LaunchTarget {
         val alias = className(packageName, requested)
         val actual = targetActivity?.takeIf { it.isNotBlank() }

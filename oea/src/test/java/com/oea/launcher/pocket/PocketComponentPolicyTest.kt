@@ -31,6 +31,32 @@ class PocketComponentPolicyTest {
     }
 
     @Test
+    fun installedLauncherReplacesStaleHistoryButLookupFailurePreservesIt() {
+        assertEquals(
+            "com.ebay.mobile.new.LaunchActivity",
+            PocketComponentPolicy.reconciledClassName(
+                "com.ebay.mobile", "com.ebay.mobile.MainActivity", ".new.LaunchActivity"
+            )
+        )
+        assertEquals(
+            "com.ebay.mobile.MainActivity",
+            PocketComponentPolicy.reconciledClassName(
+                "com.ebay.mobile", "com.ebay.mobile.MainActivity", null
+            )
+        )
+        assertEquals(
+            "com.ebay.mobile.MainActivity",
+            PocketComponentPolicy.reconciledClassName(
+                "com.ebay.mobile", "com.ebay.mobile.MainActivity", "  "
+            )
+        )
+        assertEquals(
+            "com.aem.store.MainActivity",
+            PocketComponentPolicy.reconciledClassName("com.aem.store", "", ".MainActivity")
+        )
+    }
+
+    @Test
     fun aStartupProviderAlwaysCarriesANonEmptyAuthority() {
         // androidx's FileProvider does `info.authority.split(";")[0]` in
         // attachInfo. A ProviderInfo built without an authority threw

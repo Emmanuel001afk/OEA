@@ -1591,47 +1591,17 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
     private fun fitVideo() {
         if (videoWidth <= 0 || videoHeight <= 0) return
         videoFrame.post {
-            val frameW = videoFrame.width
-            val frameH = videoFrame.height
-            if (frameW <= 0 || frameH <= 0) return@post
-            val sourceAspect = when (aspect) {
-                OeaVipStore.Aspect.SIXTEEN_NINE -> 16f / 9f
-                OeaVipStore.Aspect.FOUR_THREE -> 4f / 3f
-                else -> videoWidth.toFloat() / videoHeight.toFloat()
-            }
-            val fitScale = minOf(frameW / videoWidth.toFloat(), frameH / videoHeight.toFloat())
-            val fillScale = maxOf(frameW / videoWidth.toFloat(), frameH / videoHeight.toFloat())
-            val width: Int
-            val height: Int
-            when (aspect) {
-                OeaVipStore.Aspect.STRETCH -> {
-                    width = frameW
-                    height = frameH
-                }
-
-                OeaVipStore.Aspect.FILL -> {
-                    width = (videoWidth * fillScale).roundToInt()
-                    height = (videoHeight * fillScale).roundToInt()
-                }
-
-                OeaVipStore.Aspect.SIXTEEN_NINE, OeaVipStore.Aspect.FOUR_THREE -> {
-                    val byWidth = frameW
-                    val byHeight = (frameW / sourceAspect).roundToInt()
-                    if (byHeight <= frameH) {
-                        width = byWidth
-                        height = byHeight
-                    } else {
-                        height = frameH
-                        width = (frameH * sourceAspect).roundToInt()
-                    }
-                }
-
-                OeaVipStore.Aspect.FIT -> {
-                    width = (videoWidth * fitScale).roundToInt()
-                    height = (videoHeight * fitScale).roundToInt()
-                }
-            }
-            surface.layoutParams = FrameLayout.LayoutParams(width, height, Gravity.CENTER)
+            // Re-read and validate at execution time. openEntry() resets the old
+            // dimensions to zero while an earlier posted sizing pass can still
+            // be queued; using those torn values used to crash Home on NaN.
+            val size = oeaVipVideoSize(
+                frameWidth = videoFrame.width,
+                frameHeight = videoFrame.height,
+                videoWidth = videoWidth,
+                videoHeight = videoHeight,
+                aspect = aspect
+            ) ?: return@post
+            surface.layoutParams = FrameLayout.LayoutParams(size.width, size.height, Gravity.CENTER)
             surface.requestLayout()
             if (inPip) updatePipParams()
         }

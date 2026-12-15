@@ -7,6 +7,8 @@ Pocket enable switch, VirtualDisplay fallback or native adjacent-task path.
 This matrix is the release gate for calling Pocket device-verified; static
 checks and desktop JVM tests cannot reproduce ART hidden-API enforcement,
 OEM window/background-launch policy or real third-party application behavior.
+For the AEM/Play export analysis and the bounded SCVH text-focus lease drill,
+see `pocket-play-delivery-and-float-focus.md`.
 
 Prerequisites:
 
@@ -28,7 +30,7 @@ Prerequisites:
 | 3 | Try adding WhatsApp again | WhatsApp is not offered a second time; racing requests cannot create two Pocket rows for one package. |
 | 4 | Check Home, search, all-apps and clone shelf numbering | Virtual Pocket entries are absent and do not consume clone shelf numbers. |
 | 5 | Sign up/sign in inside Pocket, force-stop OEA, reopen | TLS and native login UI work; the account and session survive process death. |
-| 6 | Float WhatsApp from the Pocket row | The Pocket account opens in the isolated float on API 33+. Touch, IME, title-bar controls and corner resize work; no VirtualDisplay or XOS display-launch gate is involved. |
+| 6 | Float WhatsApp from the Pocket row | The Pocket account opens in the isolated float on API 33+. Touch, IME, title-bar controls and corner resize work; opening/page taps/scrolling/bubble restore never strand focus, and the first outside tap activates the underlying app. No VirtualDisplay or XOS display-launch gate is involved. |
 | 7 | Float from the original package, a real clone and a secret clone | Every door opens the same Pocket account for that phone platform. A duplicate real/secret clone is never opened as a second virtual account. |
 | 8 | Open an uninstalled/installed real clone normally from H&S | Normal real-clone open/install behavior still works. Float and Split—not ordinary clone launch—are the Pocket-routed surfaces. |
 | 9 | Float OEA Notes/Calculator | Mini-app UI still works. Floating OEA itself ensures its GENERAL own-app record; it never installs a re-signed REAL clone of OEA. |
