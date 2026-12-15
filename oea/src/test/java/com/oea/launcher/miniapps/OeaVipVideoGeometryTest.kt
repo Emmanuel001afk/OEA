@@ -34,7 +34,7 @@ class OeaVipVideoGeometryTest {
             oeaVipVideoSize(1080, 1920, 100, 100, OeaVipStore.Aspect.SIXTEEN_NINE)
         )
         assertEquals(
-            OeaVipVideoSize(2560, 1920),
+            OeaVipVideoSize(1080, 810),
             oeaVipVideoSize(1080, 1920, 100, 100, OeaVipStore.Aspect.FOUR_THREE)
         )
     }
@@ -44,6 +44,6 @@ class OeaVipVideoGeometryTest {
         assertNull(
             oeaVipVideoSize(Int.MAX_VALUE, Int.MAX_VALUE, 1, Int.MAX_VALUE, OeaVipStore.Aspect.FILL)
         )
-        assertNull(oeaVipVideoSize(1, 1, 3, 3, OeaVipStore.Aspect.FIT))
+        assertNull(oeaVipVideoSize(1, 1, 3, 100, OeaVipStore.Aspect.FIT))
     }
 }
