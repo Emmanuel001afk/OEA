@@ -604,6 +604,7 @@ jobs:
               --tests 'com.oea.launcher.miniapps.OeaMp4Test' \
               --tests 'com.oea.launcher.miniapps.OeaTranslateTest' \
               --tests 'com.oea.launcher.miniapps.OeaVipFramesTest' \
+              --tests 'com.oea.launcher.miniapps.OeaVipVideoGeometryTest' \
               --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle-vip.log"; then
             { grep -E '^e: |FAILED|AssertionError|Exception:|What went wrong' "$RUNNER_TEMP/gradle-vip.log" || true; } | head -60 | while IFS= read -r line; do
               printf '::error::%s\\n' "${line//%/%25}"
@@ -2009,6 +2010,8 @@ jobs:
           if ! ./gradlew :oea:testDebugUnitTest \
             --tests 'com.oea.launcher.pocket.*' \
             --tests 'com.oea.launcher.hns.PocketUiRulesTest' \
+            --tests 'com.oea.launcher.hns.OeaFloatFocusLeaseTest' \
+            --tests 'com.oea.launcher.hns.OeaHnsFloatWindowPolicyTest' \
             --tests 'com.oea.launcher.hns.PocketSplitPolicyTest' \
             --tests 'com.oea.launcher.hns.OeaMultitaskTargetTest' \
             --tests 'com.oea.launcher.hns.OeaHnsCloneReconcileTest' \

@@ -13,6 +13,7 @@ interface IPocketGuestCallback {
     void onReady(in SurfacePackage surfacePackage);
     void onFirstFrame(String diagnostics);
     void onBackResult(long requestId, boolean handled);
+    void onTextInputResult(long requestId, boolean active);
     void onHeartbeat(long nonce);
     void onExternalIntent(int navigationId, in Intent intent, in Bundle options, boolean forResult);
     void onRequestClose();
@@ -20,4 +21,6 @@ interface IPocketGuestCallback {
     void onFailed(in Bundle failure);
     /** Last guest startup milestone; implementation performs a lock-free ordinal CAS. */
     oneway void onStartupStage(String stage);
+    /** DOWN / slop-crossing MOVE / tap UP / CANCEL from the embedded ViewRoot. */
+    oneway void onGuestTouch(int actionMasked);
 }

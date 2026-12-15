@@ -239,6 +239,33 @@ class PocketCrashBarrierTest {
         assertFalse(PocketCrashBarrier.handleUncaught(ordinary, RuntimeException("late")))
     }
 
+    @Test
+    fun longPlaySplitPathsKeepNativeLibraryAndLinkerCauseInsideHeadline() {
+        val path = "/data/app/~~QPsLXA1kV8RPH3zmuK8LeA==/" +
+            "com.gtbank.gtworldv1-qfotOFrF8E4B1lJ-PcnoAw==/" +
+            "split_config.arm64_v8a.apk!/lib/arm64-v8a/libpairipcore.so"
+        val root = UnsatisfiedLinkError(
+            "Shared library \"$path\" already opened by the original app; cannot open it again"
+        )
+        val message = pocketFaultMessage(NoClassDefFoundError("pairip init").initCause(root))
+        val headline = message.take(220)
+        assertTrue(headline, headline.contains("…/com.gtbank.gtworldv1/split_config.arm64_v8a.apk"))
+        assertTrue(headline, headline.contains("lib/arm64-v8a/libpairipcore.so"))
+        assertTrue(headline, headline.contains("already opened by the original app"))
+        assertFalse(headline.contains("~~QPsLXA1"))
+    }
+
+    @Test
+    fun adoptedStorageLauncherPathsAreCompactedWithoutLosingClassOrApk() {
+        val raw = "Didn't find class \"com.ebay.mobile.home.impl.main.MainActivity\" on path: " +
+            "DexPathList[[zip file \"/mnt/expand/91ad398b-d0a6-41ad-8555-3c806e077047/" +
+            "app/~~Z3Vzf20vGna/com.ebay.mobile-abcdefghijklm==/base.apk\"]]"
+        val compact = compactPocketInstallPaths(raw)
+        assertTrue(compact.contains("com.ebay.mobile.home.impl.main.MainActivity"))
+        assertTrue(compact.contains("…/com.ebay.mobile/base.apk"))
+        assertFalse(compact.contains("91ad398b-d0a6"))
+    }
+
     // ------------------------------------------------------------------- watchdog
 
     @Test

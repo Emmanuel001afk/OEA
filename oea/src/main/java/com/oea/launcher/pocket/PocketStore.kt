@@ -42,6 +42,9 @@ object PocketStore {
     private val wipeExecutor = Executors.newSingleThreadScheduledExecutor { runnable ->
         Thread(runnable, "pocket-storage-reaper").apply { isDaemon = true }
     }
+    private val launcherReconcileExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "pocket-launcher-reconcile").apply { isDaemon = true }
+    }
 
     private fun prefs(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -114,10 +117,11 @@ object PocketStore {
         require(packageName != context.packageName) { "OEA cannot run a Pocket of itself" }
         require(validSourcePackage(packageName)) { "Generated clones cannot be added to Pocket" }
         forPackage(context, packageName)?.let { existing ->
-            if (existing.sourceClass.isBlank() && className.isNotBlank()) {
-                return existing.copy(sourceClass = className).also { update(context, it) }
-            }
-            return existing
+            val resolved = if (existing.sourceClass.isBlank() && className.isNotBlank()) {
+                existing.copy(sourceClass = className).also { update(context, it) }
+            } else existing
+            reconcileLauncherAsync(context, resolved)
+            return resolved
         }
         var resolvedClass = className
         var resolvedLabel = label
@@ -142,6 +146,45 @@ object PocketStore {
         save(context, listOf(record) + list(context))
         return record
     }
+
+    /**
+     * PM/disk work never joins Float's first-frame critical path. One FIFO
+     * worker preserves request order; reconcileLauncher re-reads under the same
+     * monitor as every edit so it cannot overwrite a newer label/open/delete.
+     * The in-progress open resolves the installed launcher on Pocket's worker.
+     */
+    fun reconcileLauncherAsync(context: Context, record: PocketRecord) {
+        val app = context.applicationContext
+        launcherReconcileExecutor.execute {
+            if (!isMutationPending(record.id)) {
+                runCatching { reconcileLauncher(app, record) }
+            }
+        }
+    }
+
+    /** Home process only: guest processes never write this SharedPreferences store. */
+    private fun reconcileLauncher(context: Context, record: PocketRecord): PocketRecord {
+        // Never hold PocketStore's monitor across a PackageManager Binder call:
+        // Float's main thread takes that same monitor in byId()/touchOpened().
+        val installed = installedLauncherClass(context, record.sourcePackage) ?: return record
+        val resolved = PocketComponentPolicy.reconciledClassName(
+            record.sourcePackage, record.sourceClass, installed
+        )
+        if (resolved == record.sourceClass) return record
+        return synchronized(this) {
+            if (isMutationPending(record.id)) return@synchronized record
+            val current = byId(context, record.id) ?: return@synchronized record
+            if (current.sourcePackage != record.sourcePackage) return@synchronized record
+            if (current.sourceClass == resolved) return@synchronized current
+            current.copy(sourceClass = resolved).also { update(context, it) }
+        }
+    }
+
+    private fun installedLauncherClass(context: Context, packageName: String): String? =
+        runCatching {
+            context.packageManager.getLaunchIntentForPackage(packageName)?.component?.className
+                ?.takeIf { it.isNotBlank() }
+        }.getOrNull()
 
     @Synchronized
     fun update(context: Context, record: PocketRecord) {

@@ -25,6 +25,13 @@ Views and the API 26–32 compatibility renderer still obtain it. An isolated
 guest that later requests `startActivityForResult` obtains the host on demand,
 so this startup optimization does not remove the result-launch path.
 
+The follow-up focus-lease hardening in
+`pocket-play-delivery-and-float-focus.md` also prevents isolated first frame and
+bubble restore from granting SCVH/overlay focus without an active text editor.
+When the optional companion is absent, actual overlay window-focus loss is the
+primary task-switch cleanup signal; companion pause/stop is an additional path
+when a legacy/mini-app/result host does exist.
+
 A system Home action returns to the home task; it does not, by itself, close an
 application overlay. The overlay is intentionally persistent over Home so that
 it can float over other apps. To clear the content area use the chevron (keep
@@ -36,10 +43,12 @@ touch pass-through outside the rectangle.
 Stability now appends `guestBindToFirstPreDrawMs` to a successful isolated
 Pocket mount. It measures from the host's bind request to the guest's first
 pre-draw, using a monotonic clock, and is retained across later surface rebinds
-for the same attempt. It excludes creation of the transparent float host before
-the mount and excludes app work after the first pre-draw (for example a
-WebView's catalog/network refresh). It is a useful startup segment, not a
-promise that the full app is ready at that instant.
+for the same attempt. Cached `bindMs`, `guestToSurfaceMs`,
+`surfaceToPreDrawMs`, and mount `startupMs` further separate process/binder
+acceptance, guest UI creation, and surface/pre-draw. These exclude creation of
+an optional transparent float host before the mount and app work after first
+pre-draw (for example WebView content paint or catalog/network refresh). They
+are useful startup segments, not a promise that the full app is ready then.
 
 ## Play Store compatibility is not one failure mode
 

@@ -63,6 +63,9 @@ require("rebindSurface(String sessionId, IBinder hostToken)" in service_aidl,
 require("SurfacePackage" in callback_aidl, "SurfacePackage callback missing")
 require("oneway void onStartupStage(String stage);" in callback_aidl,
         "guest startup milestones must never synchronously wait on Home's Binder pool")
+require("oneway void onGuestTouch(int actionMasked);" in callback_aidl and
+        "queryTextInput(String sessionId, long requestId)" in service_aidl,
+        "embedded touch/text probes must use bounded one-way IPC")
 policy = text(POCKET / "PocketGuestPolicy.kt")
 require("POCKET_ISOLATED_SURFACE_MIN_SDK = 33" in policy and "@ChecksSdkIntAtLeast" in policy,
         "API 30–32 lack the complete public SurfacePackage ownership/configuration bridge")
@@ -120,6 +123,12 @@ for needle, message in (
     ("frames = initialOrigin.frames", "an unknown guest thread must not inherit Home's processEnded stack"),
     ("errorClass = \"PocketGuestProcessExit\"", "Home process observation must not masquerade as a guest IllegalStateException"),
     ("pocketTerminalMountDiagnostics(", "terminal native exit evidence must precede older mount diagnostics"),
+    ("shouldGrantEmbeddedWindowFocus(overlayInputMode, hostResumed, embeddedFocusRequested)",
+     "Float first frame must not grant SCVH focus outside an active text lease"),
+    ("TEXT_INPUT_REPLY_TIMEOUT_MS", "guest text-input query needs a non-fatal Home deadline"),
+    ("owner.textInputs.take(requestId)", "late text-input replies must be removed before completion"),
+    ("syncEmbeddedFocus(regrant = true)", "SurfacePackage rebind must re-grant an active embedded lease"),
+    ("startupMs=$totalMs", "isolated mount must separate startup phases from catalog timing"),
 ):
     require(needle in mount, message)
 
@@ -138,6 +147,10 @@ for needle, message in (
     ("prepareWebViewStorage(recordId)", "per-process WebView data suffix missing"),
     ("Binder.getCallingUid() != Process.myUid()", "guest endpoint must remain same-UID"),
     ("retirement.retireIfCurrent(token)", "guest self-retirement must reject stale rebind generations"),
+    ("touchObservingRoot(session, guestView)", "SCVH content touches must be observed inside the guest ViewRoot"),
+    ("!session.closed && session.touchReporting", "only Float listeners may enable guest touch IPC"),
+    ("imm?.isActive(focused)", "WebView/Compose need an active input connection, not text capability alone"),
+    ("focused is EditText && focused.onCheckIsTextEditor()", "native editor timing fallback missing"),
 ):
     require(needle in service, message)
 require("if (!hasClient)" not in service, "unsynchronized guest retirement race has returned")
@@ -193,7 +206,22 @@ store = text(POCKET / "PocketStore.kt")
 require("awaitReaped(witnesses," in store and "Pocket data was NOT erased" in store,
         "Pocket reset/delete must await confirmed guest reaping and fail closed")
 
+require("PocketStore.reconcileLauncherAsync(appCtx, it)" in runtime and
+        "launcherReconcileExecutor" in store,
+        "launcher reconciliation must stay off Float's main/first-frame path")
+reconcile_body = store[store.index("private fun reconcileLauncher("):store.index("private fun installedLauncherClass(")]
+require("@Synchronized" not in reconcile_body and
+        reconcile_body.index("installedLauncherClass(") < reconcile_body.index("synchronized(this)"),
+        "launcher PackageManager IPC must not hold the store monitor needed by Float's main thread")
 floating = text(HNS / "OeaHnsFloatManager.kt")
+require("controller.setOverlayInputMode(true)" in floating and
+        "session.controller.queryTextInput(deliver)" in floating and
+        "session.focusLease.expire(token)" in floating,
+        "Float content focus must use the bounded generation-checked editor lease")
+restore_body = floating[floating.find("fun restoreSession("):floating.find("fun closeSession(")]
+require("releaseTextFocus(session)" in restore_body and
+        "setWindowKeyboardFocus(session, true)" not in restore_body,
+        "bubble restore must never borrow text focus")
 require("stack.addView(footer" in floating, "Float resize grip needs its Home-owned footer outside Z-on-top surface")
 require("windowRoot.addView(resizeHandle" not in floating, "guest Z-on-top surface would cover Float resize grip")
 require("findOnBackInvokedDispatcher()" in floating and "releaseOverlayBack(session)" in floating,
@@ -219,6 +247,8 @@ require("OeaHnsFloatHostActivity.obtain(" in external_launch and "if (host != nu
 float_host = text(HNS / "OeaHnsFloatHostActivity.kt")
 require("HOST_START_TIMEOUT_MS = 5_000L" in float_host and "releaseIfUnused()" in float_host,
         "transparent Float host startup must be bounded and failed mounts must release it")
+require(float_host.count("OeaHnsFloatManager.onHostTaskFocusLost()") >= 2,
+        "companion pause/stop must revoke every Float text-focus lease")
 hosts = text(HNS / "OeaHnsHostActivities.kt")
 require(hosts.count("openFloatingForHandoff(") == 2,
         "full-screen and Split must close their source only after actual Float attachment")

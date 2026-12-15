@@ -50,6 +50,18 @@ class OeaHnsFloatHostActivity : Activity() {
         }
     }
 
+    override fun onPause() {
+        // A picker, another task, Home or the shade taking over must never leave
+        // a focusable overlay above the app that now owns the screen.
+        OeaHnsFloatManager.onHostTaskFocusLost()
+        super.onPause()
+    }
+
+    override fun onStop() {
+        OeaHnsFloatManager.onHostTaskFocusLost()
+        super.onStop()
+    }
+
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
         OeaHnsFloatManager.onConfigurationChanged(newConfig)
