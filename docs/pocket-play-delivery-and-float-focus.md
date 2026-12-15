@@ -84,9 +84,9 @@ input-dispatcher sequence still requires on-device confirmation.
   a guest that stops answering. A missing input reply never kills the guest;
   it simply returns focus to the phone. Back retains its separate watchdog.
 - A generation token rejects late replies. Scrolling, outside touch, actual
-  overlay window-focus loss, companion-task pause/stop, minimize, Back, close,
-  and another float borrowing focus all invalidate pending work and release the
-  guest editor.
+  overlay window-focus loss, companion-task pause/stop when that optional host
+  exists, minimize, Back, close, and another float borrowing focus all
+  invalidate pending work and release the guest editor.
 
 This is designed to preserve typing and PR #284's phone-freeze protection, but
 **typing into a virtual/embedded SCVH editor from a system overlay IME still
@@ -110,10 +110,19 @@ Read-only checks of the connected AEM project found:
 No project, schema, key, or billing setting was changed, and the exact gateway
 reason for HTTP 402 is not guessed from the status code alone.
 
+PR #292 supplied two concrete Float changes retained by this branch: Pocket's
+default footprint is now **78% × 56%** (leaving a useful outside-touch area), and
+API 33+ isolated Pocket no longer launches `OeaHnsFloatHostActivity` merely to
+draw. Avoiding that unnecessary transparent Activity/task transition can reduce
+cold-open work and avoids disturbing the underlying task; the Activity is now
+created lazily only if the guest needs `startActivityForResult`. This is a
+startup-path improvement, not yet a measured millisecond claim on the phone.
+
 The old export has only a guest pre-draw timestamp, not mount-start or WebView
 content-paint timing; its `visibleLeaves=0` also means pre-draw must not be
-called first contentful paint. New mount diagnostics now record monotonic
-`bindMs`, `guestToSurfaceMs`, `surfaceToPreDrawMs`, and total `startupMs`.
+called first contentful paint. Mount diagnostics retain PR #292's monotonic
+`guestBindToFirstPreDrawMs` across rebinds and add cached `bindMs`,
+`guestToSurfaceMs`, `surfaceToPreDrawMs`, and mount `startupMs` segments.
 Launcher reconciliation was kept off the main/first-frame path for this reason.
 
 AEM-side timing should separately record `MainActivity.onCreate`,

@@ -2011,6 +2011,7 @@ jobs:
             --tests 'com.oea.launcher.pocket.*' \
             --tests 'com.oea.launcher.hns.PocketUiRulesTest' \
             --tests 'com.oea.launcher.hns.OeaFloatFocusLeaseTest' \
+            --tests 'com.oea.launcher.hns.OeaHnsFloatWindowPolicyTest' \
             --tests 'com.oea.launcher.hns.PocketSplitPolicyTest' \
             --tests 'com.oea.launcher.hns.OeaMultitaskTargetTest' \
             --tests 'com.oea.launcher.hns.OeaHnsCloneReconcileTest' \

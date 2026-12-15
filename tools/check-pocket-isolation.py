@@ -226,6 +226,20 @@ require("KEYCODE_BACK" in floating and "onUnhandled = atRoot" in floating and "m
         "Float key/header Back must share the non-blocking root-to-bubble policy")
 require("openForHandoff(" in floating and "OeaHnsHostActivity.open(" not in floating,
         "Float Expand must wait for a destination acknowledgement before closing its live session")
+float_policy = text(HNS / "OeaHnsFloatWindowPolicy.kt")
+require("widthFraction = 0.78f" in float_policy and "heightFraction = 0.56f" in float_policy,
+        "Pocket Float must leave a tappable region of the underlying screen by default")
+require("requiresActivityHost(record.pocket, supportsIsolatedPocketSurface())" in floating,
+        "API 33+ isolated Pocket must not start an unnecessary transparent Activity host")
+require("keyboardFocusFlags(p.flags, focusable)" in floating and
+        "FLAG_NOT_TOUCH_MODAL" in float_policy and "FLAG_WATCH_OUTSIDE_TOUCH" in float_policy and
+        "MotionEvent.ACTION_OUTSIDE" in floating,
+        "taking IME focus must not make Pocket Float modal to outside touches")
+require("guestBindToFirstPreDrawMs=" in mount,
+        "Pocket Float Stability evidence must include measured guest bind-to-first-frame latency")
+external_launch = mount[mount.find("private fun launchExternal("):]
+require("OeaHnsFloatHostActivity.obtain(" in external_launch and "if (host != null)" in external_launch,
+        "a lazily created Activity host must still support guest startActivityForResult")
 float_host = text(HNS / "OeaHnsFloatHostActivity.kt")
 require("HOST_START_TIMEOUT_MS = 5_000L" in float_host and "releaseIfUnused()" in float_host,
         "transparent Float host startup must be bounded and failed mounts must release it")
