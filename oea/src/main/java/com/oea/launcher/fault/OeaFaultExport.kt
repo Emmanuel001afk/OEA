@@ -142,6 +142,12 @@ internal object OeaFaultExport {
             android.os.Build.MANUFACTURER?.takeIf { it.isNotBlank() },
             android.os.Build.MODEL?.takeIf { it.isNotBlank() }
         ).joinToString(" ").ifBlank { "unknown" })
+        val version = runCatching {
+            @Suppress("DEPRECATION")
+            val info = context.packageManager.getPackageInfo(context.packageName, 0)
+            "${info.versionName ?: "unknown"} (code ${androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(info)})"
+        }.getOrDefault("unknown")
+        out.appendLine("OEA version: " + version)
         out.appendLine("Records    : " + records.size)
         out.appendLine()
         if (records.isEmpty()) {
@@ -153,7 +159,24 @@ internal object OeaFaultExport {
         // Newest first, which is how the screen shows them and how anyone reading a
         // crash report wants them.
         records.forEachIndexed { index, record ->
-            out.appendLine("#" + (index + 1))
+            out.appendLine("#" + (index + 1) + " · " +
+                SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).format(Date(record.at)))
+            if (record.subsystem.startsWith("pocket:")) {
+                val id = record.subsystem.split(':').getOrNull(1)
+                val pocket = runCatching { com.oea.launcher.pocket.PocketStore.byId(context, id) }.getOrNull()
+                if (pocket == null) {
+                    out.appendLine("Pocket app : unknown (record ${id ?: "unknown"} is no longer available)")
+                } else {
+                    out.appendLine("Pocket app : ${pocket.displayLabel} (${pocket.sourcePackage})")
+                    val sourceVersion = runCatching {
+                        @Suppress("DEPRECATION")
+                        val info = context.packageManager.getPackageInfo(pocket.sourcePackage, 0)
+                        "${info.versionName ?: "unknown"} (code ${androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(info)})"
+                    }.getOrDefault("unavailable (app removed or not visible)")
+                    out.appendLine("App version: $sourceVersion (installed at report time)")
+                    out.appendLine("Component  : ${pocket.sourceClass.ifBlank { "resolved dynamically" }}")
+                }
+            }
             out.appendLine(record.body().trimEnd())
             out.appendLine()
         }

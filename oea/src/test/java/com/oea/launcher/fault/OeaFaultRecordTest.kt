@@ -93,4 +93,18 @@ class OeaFaultRecordTest {
         assertFalse(record.body().contains("PocketGuestNative.#00"))
         assertFalse(record.body().contains("vendor_entry+0x18)(-1)"))
     }
+    @Test
+    fun guestDetailsSurvivePersistentRoundTrip() {
+        val message = "guest failure " + "x".repeat(700)
+        val frames = (0 until 24).map { "frame$it(Source.kt:$it)" }
+        val record = OeaFaultRecord.of(
+            ThreadKind.POCKET_GUEST, Thread.currentThread(), "pocket:r1:load",
+            IllegalStateException("wrapper"), FaultAction.CONTAIN, "guest origin", 1, "guest"
+        ).copy(errorClass = "example.GuestError", message = message, frames = frames)
+        val restored = OeaFaultRecord.parse(record.toLine())!!
+        assertEquals(message, restored.message)
+        assertEquals(frames, restored.frames)
+        assertEquals("example.GuestError", restored.errorClass)
+    }
+
 }
