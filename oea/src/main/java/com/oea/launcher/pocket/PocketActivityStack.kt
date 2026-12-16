@@ -83,7 +83,7 @@ internal class PocketActivityStack(
     private var closed = false
     private var reportingFault = false
 
-    private val root = object : FrameLayout(baseContext) {
+    private val root = object : PocketDecorHost(baseContext) {
         override fun dispatchTouchEvent(event: MotionEvent): Boolean = try {
             super.dispatchTouchEvent(event)
         } catch (error: Throwable) {
