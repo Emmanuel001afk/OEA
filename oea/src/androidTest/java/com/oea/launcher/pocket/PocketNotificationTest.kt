@@ -28,7 +28,7 @@ class PocketNotificationTest {
                 throw AssertionError(CrashReport.of(record.id, Stage.APPLICATION, error).message, error)
             }
         } finally {
-            env.dispose()
+            instrumentation.runOnMainSync { env.dispose() }
         }
     }
 }
