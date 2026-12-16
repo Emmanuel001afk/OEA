@@ -15,12 +15,12 @@ FrameLayout or which view replaced the parameters.
 Pocket embeds each Activity's decor as a direct child of a FrameLayout, even
 though Android normally treats it as a WindowManager root. Window attributes
 may consequently leave WindowManager parameters on that embedded decor after
-it is added. `PocketDecorHost` restores the host's match-parent FrameLayout
-parameters immediately before measuring, but only when its single direct child
-has WindowManager parameters. It does not rewrite descendants, bypass security,
+it is added. `PocketDecorFrameLayout` restores the host's match-parent FrameLayout
+parameters for direct children with WindowManager parameters before and during
+measurement and before layout. It does not rewrite descendants, bypass security,
 or alter the real window. All Pocket Activity stack hosts share this path.
-The instrumentation regression simulates the direct-child mismatch and checks
-repeated replacement and ordinary child parameters. This is a **hypothesis**:
+The instrumentation regression simulates the direct-child mismatch, including
+replacement during measurement, and checks ordinary child parameters. This is a **hypothesis**:
 the truncated trace does not prove that this direct child was the offender;
 a nested guest FrameLayout would not be repaired by this change.
 

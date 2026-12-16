@@ -32,7 +32,7 @@ jobs:
         with:
           api-level: ${{ matrix.api }}
           arch: x86_64
-          script: bash gradlew -PextraAbi=x86_64 :oea:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.oea.launcher.pocket.PocketNotificationTest,com.oea.launcher.pocket.PocketDecorHostTest
+          script: bash gradlew -PextraAbi=x86_64 :oea:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.oea.launcher.pocket.PocketNotificationTest,com.oea.launcher.pocket.PocketDecorFrameLayoutTest
       # Emulator provisioning can fail before Gradle starts (e.g. SDK image
       # download or boot). Retry once, but the job still fails if the retry or
       # its instrumentation test fails; no test outcome is hidden.
@@ -42,7 +42,7 @@ jobs:
         with:
           api-level: ${{ matrix.api }}
           arch: x86_64
-          script: bash gradlew -PextraAbi=x86_64 :oea:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.oea.launcher.pocket.PocketNotificationTest,com.oea.launcher.pocket.PocketDecorHostTest
+          script: bash gradlew -PextraAbi=x86_64 :oea:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.oea.launcher.pocket.PocketNotificationTest,com.oea.launcher.pocket.PocketDecorFrameLayoutTest
       - name: Summarize emulator test failures
         if: failure()
         run: |
