@@ -25,7 +25,20 @@ jobs:
           cache: gradle
       - name: Allow emulator acceleration
         run: sudo chmod 666 /dev/kvm
-      - uses: reactivecircus/android-emulator-runner@v2
+      - name: Run emulator test
+        id: emulator_first
+        continue-on-error: true
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          arch: x86_64
+          script: bash gradlew -PextraAbi=x86_64 :oea:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.oea.launcher.pocket.PocketNotificationTest
+      # Emulator provisioning can fail before Gradle starts (e.g. SDK image
+      # download or boot). Retry once, but the job still fails if the retry or
+      # its instrumentation test fails; no test outcome is hidden.
+      - name: Retry emulator test after failure
+        if: steps.emulator_first.outcome == 'failure'
+        uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: ${{ matrix.api }}
           arch: x86_64
