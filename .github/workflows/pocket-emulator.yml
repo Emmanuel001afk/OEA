@@ -25,11 +25,43 @@ jobs:
           cache: gradle
       - name: Allow emulator acceleration
         run: sudo chmod 666 /dev/kvm
-      - uses: reactivecircus/android-emulator-runner@v2
+      - name: Run emulator test
+        id: emulator_first
+        continue-on-error: true
+        uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: ${{ matrix.api }}
           arch: x86_64
           script: bash gradlew -PextraAbi=x86_64 :oea:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.oea.launcher.pocket.PocketNotificationTest
+      # Emulator provisioning can fail before Gradle starts (e.g. SDK image
+      # download or boot). Retry once, but the job still fails if the retry or
+      # its instrumentation test fails; no test outcome is hidden.
+      - name: Retry emulator test after failure
+        if: steps.emulator_first.outcome == 'failure'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          arch: x86_64
+          script: bash gradlew -PextraAbi=x86_64 :oea:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.oea.launcher.pocket.PocketNotificationTest
+      - name: Summarize emulator test failures
+        if: failure()
+        run: |
+          python3 - <<'PYCODE'
+          import glob, xml.etree.ElementTree as ET
+          files = glob.glob('oea/build/outputs/androidTest-results/connected/**/*.xml', recursive=True)
+          if not files:
+              print('::warning::No Android test XML was produced; inspect the emulator runner log.')
+          for path in files:
+              try:
+                  root = ET.parse(path).getroot()
+                  for case in root.iter('testcase'):
+                      for failure in list(case.findall('failure')) + list(case.findall('error')):
+                          detail = (failure.text or failure.get('message') or 'No failure detail')[:6000]
+                          detail = detail.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+                          print('::error title=Android test failure::' + case.get('name', 'unknown') + ': ' + detail)
+              except Exception as error:
+                  print('::warning::Unable to read Android test result: ' + str(error))
+          PYCODE
       - uses: actions/upload-artifact@v4
         if: always()
         with:

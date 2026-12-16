@@ -52,8 +52,8 @@ data class OeaFaultRecord(
         kind.name,
         clean(subsystem),
         clean(errorClass),
-        clean(message),
-        clean(frames.joinToString(" <- "), MAX_TRACE_CHARS),
+        clean(message, if (kind == ThreadKind.POCKET_GUEST) 1_500 else MAX_MESSAGE),
+        clean(frames.joinToString(" <- ") { it.replace(" <- ", " ← ") }, MAX_TRACE_CHARS),
         action.name,
         clean(reason),
         repeats.toString()
@@ -65,7 +65,7 @@ data class OeaFaultRecord(
         private const val MAX_FRAMES = 5
         private const val MAX_NATIVE_FRAMES = 10
         private const val MAX_TRACE_ENTRIES = 24
-        private const val MAX_TRACE_CHARS = 3_000
+        private const val MAX_TRACE_CHARS = 10_000
 
         fun of(
             kind: ThreadKind,

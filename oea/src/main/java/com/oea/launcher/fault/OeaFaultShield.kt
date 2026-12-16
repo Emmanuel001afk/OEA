@@ -265,7 +265,10 @@ object OeaFaultShield {
         error: Throwable,
         originProcess: String,
         originPid: Int,
-        originThread: String
+        originThread: String,
+        guestErrorClass: String,
+        guestMessage: String,
+        guestFrames: List<String>
     ) {
         val observerProcess = processName()
         val observerThread = Thread.currentThread()
@@ -280,7 +283,12 @@ object OeaFaultShield {
             reason = "guest origin; observed and contained by ${observerThread.name} ($observerProcess) with a fallback",
             repeats = 1,
             process = guestProcess
-        ).copy(thread = originThread.ifBlank { "unknown guest thread" }.take(120))
+        ).copy(
+            thread = originThread.ifBlank { "unknown guest thread" }.take(120),
+            errorClass = guestErrorClass.take(300),
+            message = guestMessage.take(1_500),
+            frames = guestFrames.take(24).map { it.removePrefix("native: ").take(400) }
+        )
         OeaFaultLog.record(record)
         publish(record)
     }

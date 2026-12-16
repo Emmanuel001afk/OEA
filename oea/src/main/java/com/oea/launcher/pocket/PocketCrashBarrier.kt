@@ -271,7 +271,10 @@ internal object PocketCrashBarrier {
                 error = error,
                 originProcess = originProcess,
                 originPid = originPid,
-                originThread = report.threadName
+                originThread = report.threadName,
+                guestErrorClass = report.errorClass,
+                guestMessage = report.message,
+                guestFrames = report.frames
             )
         }
     }

@@ -18,6 +18,8 @@ internal object PocketFrameworkAccess {
     private val exemptions = arrayOf(
         "Landroid/app/Activity;",
         "Landroid/app/Application;",
+        "Landroid/app/NotificationManager;",
+        "Landroid/app/INotificationManager;",
         "Landroid/content/ContentProvider;",
         "Landroid/app/ActivityThread;",
         "Landroid/app/ActivityClient;",

@@ -13,6 +13,7 @@ import android.content.res.Configuration
 import android.content.res.Resources
 import android.os.Bundle
 import android.os.Looper
+import android.os.Handler
 import android.util.DisplayMetrics
 import java.io.File
 import java.lang.reflect.InvocationTargetException
@@ -338,10 +339,28 @@ internal class PocketEnvironment private constructor(
                 )
             }.getOrNull() ?: appCtx
 
+            // Accessing source.classLoader can run the source app's
+            // AppComponentFactory.instantiateClassLoader, not just Android code.
+            // Some factories construct a Handler and require the main Looper.
+            // Only move it to main inside a disposable guest process: on older
+            // devices the compatibility renderer shares Home's main thread and
+            // untrusted initialization could freeze the launcher.
+            val nativeLoader = if (source === appCtx) null else {
+                val guestProcess = android.os.Build.VERSION.SDK_INT >= 33 &&
+                    PocketGuestSlots.isGuestProcess(android.app.Application.getProcessName())
+                if (guestProcess) {
+                    val mainLooper = Looper.getMainLooper()
+                    pocketMainThreadCall(
+                        isMainThread = Looper.myLooper() == mainLooper,
+                        post = { Handler(mainLooper).post(it) },
+                        timeoutMs = 15_000L
+                    ) { source.classLoader }
+                } else source.classLoader
+            }
             val libDir = rawInfo.nativeLibraryDir?.takeIf { it.isNotBlank() }?.let { File(it) }
             val loader = PocketRuntime.createClassLoader(
                 apks.first(), apks.drop(1), libDir,
-                nativeLoader = if (source !== appCtx) source.classLoader else null
+                nativeLoader = nativeLoader
             )
             val resources = if (source !== appCtx) {
                 source.resources
