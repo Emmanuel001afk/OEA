@@ -292,6 +292,14 @@ internal object PocketSession {
                 if (handle.isCancelled) return@execute
                 advanceStage(Stage.ATTACH)
                 PocketFrameworkAccess.requireReady()
+                // Pocket notifications are not supported. In disposable guest
+                // processes only, swallow cancellations of the guest package:
+                // it has no Pocket notifications to cancel and Android rejects
+                // attempts made from OEA's UID. Never touch host notifications.
+                if (supportsIsolatedPocketSurface() &&
+                    PocketGuestSlots.isGuestProcess(android.app.Application.getProcessName())) {
+                    PocketNotificationCancellation.install(record.sourcePackage)
+                }
                 if (!PocketClientBridge.install()) {
                     throw activityClientBridgeFailure(
                         android.os.Build.VERSION.SDK_INT,

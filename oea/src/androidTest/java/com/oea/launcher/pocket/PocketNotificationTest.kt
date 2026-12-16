@@ -15,6 +15,8 @@ class PocketNotificationTest {
         val record = PocketStore.PocketRecord("notification_probe", pkg, "$pkg.Main", "Probe")
         val env = PocketEnvironment.create(host, record)
         try {
+            // This test process stands in for the disposable single-record guest.
+            PocketNotificationCancellation.install(pkg)
             val guest = PocketContext(env.sourceContext, host, env)
             assertEquals(pkg, guest.packageName)
             assertEquals(host.opPackageName, guest.opPackageName)
@@ -24,10 +26,14 @@ class PocketNotificationTest {
             // Pocket's normal crash barrier would contain it.
             try {
                 guest.getSystemService(NotificationManager::class.java)!!.cancel(tag, 48123)
+                guest.getSystemService(NotificationManager::class.java)!!.cancelAll()
+                // Host cancellations still reach the real service.
+                host.getSystemService(NotificationManager::class.java)!!.cancel(tag, 48123)
             } catch (error: SecurityException) {
                 throw AssertionError(CrashReport.of(record.id, Stage.APPLICATION, error).message, error)
             }
         } finally {
+            PocketNotificationCancellation.uninstallForTest()
             instrumentation.runOnMainSync { env.dispose() }
         }
     }
