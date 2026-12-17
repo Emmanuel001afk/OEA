@@ -18,3 +18,5 @@ include(":oea")
 // com.oea.launcher.games.OeaGameEntries, so OEA builds exactly one APK.
 include(":oea-engine")
 include(":oea-games")
+// Owned test-only APK, never packaged into the launcher.
+include(":pocket-native-fixture")

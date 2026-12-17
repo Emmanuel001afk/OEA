@@ -1,0 +1,17 @@
+plugins { alias(libs.plugins.android.application) }
+
+android {
+    namespace "org.oeatest.nativefixture"
+    compileSdk 36
+    defaultConfig {
+        applicationId "org.oeatest.nativefixture"
+        minSdk 26
+        targetSdk 36
+        versionCode 1
+        versionName "1"
+        ndk { abiFilters "x86_64" }
+        externalNativeBuild { cmake { cppFlags "" } }
+    }
+    externalNativeBuild { cmake { path "src/main/cpp/CMakeLists.txt" } }
+    packaging { jniLibs { useLegacyPackaging = true } }
+}

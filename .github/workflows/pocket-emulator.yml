@@ -5,6 +5,8 @@ on:
     paths:
       - 'oea/src/main/java/com/oea/launcher/pocket/**'
       - 'oea/src/androidTest/**'
+      - 'pocket-native-fixture/**'
+      - 'settings.gradle'
       - '.github/workflows/pocket-emulator.yml'
 permissions:
   contents: read
@@ -32,7 +34,7 @@ jobs:
         with:
           api-level: ${{ matrix.api }}
           arch: x86_64
-          script: bash gradlew -PextraAbi=x86_64 :oea:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.oea.launcher.pocket.PocketNotificationTest,com.oea.launcher.pocket.PocketDecorFrameLayoutTest
+          script: bash gradlew :pocket-native-fixture:installDebug && bash gradlew -PextraAbi=x86_64 :oea:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.oea.launcher.pocket.PocketNotificationTest,com.oea.launcher.pocket.PocketDecorFrameLayoutTest,com.oea.launcher.pocket.PocketNativeFixtureTest
       # Emulator provisioning can fail before Gradle starts (e.g. SDK image
       # download or boot). Retry once, but the job still fails if the retry or
       # its instrumentation test fails; no test outcome is hidden.
@@ -42,7 +44,7 @@ jobs:
         with:
           api-level: ${{ matrix.api }}
           arch: x86_64
-          script: bash gradlew -PextraAbi=x86_64 :oea:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.oea.launcher.pocket.PocketNotificationTest,com.oea.launcher.pocket.PocketDecorFrameLayoutTest
+          script: bash gradlew :pocket-native-fixture:installDebug && bash gradlew -PextraAbi=x86_64 :oea:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.oea.launcher.pocket.PocketNotificationTest,com.oea.launcher.pocket.PocketDecorFrameLayoutTest,com.oea.launcher.pocket.PocketNativeFixtureTest
       - name: Summarize emulator test failures
         if: failure()
         run: |
