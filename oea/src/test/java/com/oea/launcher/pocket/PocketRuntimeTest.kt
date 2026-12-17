@@ -103,4 +103,13 @@ class PocketRuntimeTest {
         assertTrue(paths.none { it.absolutePath.contains("com.oea") })
         assertEquals(2, paths.size)
     }
+    @Test
+    fun nativePathsIncludeExtractedDirectoryAndBaseAndSplitsForEachAbi() {
+        val base = File("/app/base.apk")
+        val split = File("/app/split_config.arm64_v8a.apk")
+        val path = PocketClassLoaderPolicy.nativeSearchPath(base, listOf(split), File("/app/lib/arm64"), listOf("arm64-v8a", "arm64-v8a", "../bad"))
+        assertEquals(listOf("/app/lib/arm64", "/app/base.apk!/lib/arm64-v8a", "/app/split_config.arm64_v8a.apk!/lib/arm64-v8a").joinToString(File.pathSeparator), path)
+        assertEquals(null, PocketClassLoaderPolicy.nativeSearchPath(base, emptyList(), null, emptyList()))
+    }
+
 }

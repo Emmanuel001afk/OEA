@@ -13,5 +13,5 @@ android {
         externalNativeBuild { cmake { cppFlags "" } }
     }
     externalNativeBuild { cmake { path "src/main/cpp/CMakeLists.txt" } }
-    packaging { jniLibs { useLegacyPackaging = true } }
+    packaging { jniLibs { useLegacyPackaging = false } }
 }

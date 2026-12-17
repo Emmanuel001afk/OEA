@@ -59,6 +59,20 @@ internal object PocketClassLoaderPolicy {
      * can resolve anything shared; the app's package comes first either way.
      */
     fun assetPaths(base: File, splits: List<File>): List<File> = listOf(base) + splits
+
+    /** Search extracted libraries first, then uncompressed libraries in each APK.
+     * Only ABIs usable by this process should be supplied by the caller.
+     */
+    fun nativeSearchPath(base: File, splits: List<File>, libDir: File?, abis: List<String>): String? {
+        val supported = abis.filter { it.isNotBlank() && it.all { c -> c.isLetterOrDigit() || c in "_-" } }.distinct()
+        val paths = buildList {
+            libDir?.let { add(it.absolutePath) }
+            for (abi in supported) for (apk in listOf(base) + splits) {
+                add(apk.absolutePath + "!/lib/" + abi)
+            }
+        }
+        return paths.takeIf { it.isNotEmpty() }?.joinToString(File.pathSeparator)
+    }
 }
 
 /**
@@ -112,7 +126,11 @@ internal object PocketRuntime {
         return object : dalvik.system.BaseDexClassLoader(
             PocketClassLoaderPolicy.dexPath(base, splits),
             null,
-            libDir?.absolutePath,
+            PocketClassLoaderPolicy.nativeSearchPath(
+                base, splits, libDir,
+                (if (android.os.Process.is64Bit()) android.os.Build.SUPPORTED_64_BIT_ABIS
+                else android.os.Build.SUPPORTED_32_BIT_ABIS).toList()
+            ),
             parent
         ) {
             override fun loadClass(name: String, resolve: Boolean): Class<*> {
