@@ -41,17 +41,18 @@ class PocketNativeFixtureTest {
 
         @Suppress("DEPRECATION")
         val info = context.packageManager.getApplicationInfo(pkg, 0)
-        @Suppress("DEPRECATION")
-        val source = context.createPackageContext(pkg, Context.CONTEXT_INCLUDE_CODE or Context.CONTEXT_IGNORE_SECURITY)
         val evidenceId = "jni-fixture-test"
         PocketNativeLookupEvidence.start(evidenceId, "fixture")
+        val splits = info.splitSourceDirs.orEmpty().map(::File)
+        assertTrue("Fixture must install its native library in an ABI split", splits.any { it.name.contains("x86_64") })
+        // Prove Pocket's own split path works, not the source loader's fallback
+        // or an extracted nativeLibraryDir.
         val loader = PocketRuntime.createClassLoader(
-            File(info.sourceDir), info.splitSourceDirs.orEmpty().map(::File),
-            info.nativeLibraryDir?.let(::File), source.classLoader,
+            File(info.sourceDir), splits, null, null,
             onNativeLookup = { name, origin -> PocketNativeLookupEvidence.lookup(evidenceId, name, origin) }
         )
         assertNotNull("native library lookup", loader.findLibrary("oea_jni_fixture"))
-        assertTrue(PocketNativeLookupEvidence.lines(evidenceId)[1].contains("oea_jni_fixture="))
+        assertTrue(PocketNativeLookupEvidence.lines(evidenceId)[1].contains("oea_jni_fixture=pocket-path"))
         val probe = Class.forName("$pkg.NativeProbe", true, loader)
         assertSame(loader, probe.classLoader)
         probe.getMethod("load").invoke(null)

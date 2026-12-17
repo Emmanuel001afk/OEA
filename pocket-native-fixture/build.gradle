@@ -13,5 +13,6 @@ android {
         externalNativeBuild { cmake { cppFlags "" } }
     }
     externalNativeBuild { cmake { path "src/main/cpp/CMakeLists.txt" } }
-    packaging { jniLibs { useLegacyPackaging = true } }
+    splits { abi { enable true; reset(); include "x86_64"; universalApk false } }
+    packaging { jniLibs { useLegacyPackaging = false } }
 }
