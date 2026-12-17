@@ -588,7 +588,13 @@ abstract class PocketGuestService : Service() {
 
     private fun reportFailure(session: GuestSession, report: CrashReport) {
         if (session.closed) return
-        val failure = PocketGuestFailure(report, PocketGuestFailureCodec.currentProcessName(), Process.myPid())
+        // Preserve the evidence with this incident across Binder and Home restarts.
+        // It describes lookup only, not load or RegisterNatives success.
+        val enriched = if (report.errorClass.contains("UnsatisfiedLinkError") ||
+            report.message.contains("UnsatisfiedLinkError")) {
+            report.copy(frames = report.frames.take(22) + PocketNativeLookupEvidence.lines(session.record.id))
+        } else report
+        val failure = PocketGuestFailure(enriched, PocketGuestFailureCodec.currentProcessName(), Process.myPid())
         PocketCrashBarrier.publish(
             report,
             PocketRemoteException(failure),
