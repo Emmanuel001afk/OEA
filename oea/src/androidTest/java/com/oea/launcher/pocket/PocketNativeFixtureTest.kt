@@ -43,15 +43,17 @@ class PocketNativeFixtureTest {
         val info = context.packageManager.getApplicationInfo(pkg, 0)
         val evidenceId = "jni-fixture-test"
         PocketNativeLookupEvidence.start(evidenceId, "fixture")
-        val splits = info.splitSourceDirs.orEmpty().map(::File)
-        assertTrue("Fixture must install its native library in an ABI split", splits.any { it.name.contains("x86_64") })
-        // Prove Pocket's own split path works, not the source loader's fallback
-        // or an extracted nativeLibraryDir.
+        // Gradle ABI outputs are standalone APKs, not Android split installs.
+        // Use the fixture's unextracted APK as a split-path stand-in, with the
+        // host APK as base, to exercise ZIP lookup without a source-loader fallback.
+        val fixtureApk = File(info.sourceDir)
         val loader = PocketRuntime.createClassLoader(
-            File(info.sourceDir), splits, null, null,
+            File(context.applicationInfo.sourceDir), listOf(fixtureApk), null, null,
             onNativeLookup = { name, origin -> PocketNativeLookupEvidence.lookup(evidenceId, name, origin) }
         )
-        assertNotNull("native library lookup", loader.findLibrary("oea_jni_fixture"))
+        val nativePath = loader.findLibrary("oea_jni_fixture")
+        assertNotNull("native library lookup", nativePath)
+        assertTrue("expected a library inside the fixture APK: $nativePath", nativePath!!.contains(fixtureApk.absolutePath + "!/lib/"))
         assertTrue(PocketNativeLookupEvidence.lines(evidenceId)[1].contains("oea_jni_fixture=pocket-path"))
         val probe = Class.forName("$pkg.NativeProbe", true, loader)
         assertSame(loader, probe.classLoader)
