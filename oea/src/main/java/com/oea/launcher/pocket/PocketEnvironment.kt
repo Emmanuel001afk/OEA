@@ -328,6 +328,12 @@ internal class PocketEnvironment private constructor(
             val rawInfo = appCtx.packageManager.getApplicationInfo(record.sourcePackage, 0)
             val apks = listOf(File(rawInfo.sourceDir)) +
                 (rawInfo.splitSourceDirs?.map { File(it) } ?: emptyList())
+            val splitNames = rawInfo.splitSourceDirs.orEmpty().map { File(it).name }
+                .filter { it.length <= 100 && it.all { c -> c.isLetterOrDigit() || c in "._-" } }
+                .take(8).joinToString(",").ifBlank { "none" }
+            val abi = android.os.Build.SUPPORTED_ABIS.take(4).joinToString(",")
+            val bits = if (android.os.Process.is64Bit()) "64" else "32"
+            PocketNativeLookupEvidence.start(record.id, "processBits=$bits deviceAbis=$abi splits=$splitNames nativeDirPresent=${rawInfo.nativeLibraryDir?.let { File(it).isDirectory } == true}")
             val identity = PocketIdentities.build(
                 appCtx.filesDir, record.id, record.sourcePackage, apks
             )
@@ -360,7 +366,8 @@ internal class PocketEnvironment private constructor(
             val libDir = rawInfo.nativeLibraryDir?.takeIf { it.isNotBlank() }?.let { File(it) }
             val loader = PocketRuntime.createClassLoader(
                 apks.first(), apks.drop(1), libDir,
-                nativeLoader = nativeLoader
+                nativeLoader = nativeLoader,
+                onNativeLookup = { name, sourceName -> PocketNativeLookupEvidence.lookup(record.id, name, sourceName) }
             )
             val resources = if (source !== appCtx) {
                 source.resources

@@ -100,7 +100,8 @@ internal object PocketRuntime {
         base: File,
         splits: List<File>,
         libDir: File?,
-        nativeLoader: ClassLoader? = null
+        nativeLoader: ClassLoader? = null,
+        onNativeLookup: (String, String) -> Unit = { _, _ -> }
     ): dalvik.system.BaseDexClassLoader {
         val parent = PocketRuntime::class.java.classLoader
         // BaseDexClassLoader, not PathClassLoader: PathClassLoader is final.
@@ -134,14 +135,18 @@ internal object PocketRuntime {
             }
 
             override fun findLibrary(libraryName: String): String? {
-                super.findLibrary(libraryName)?.let { return it }
-                // With extractNativeLibs=false (and with ABI splits), Android's
-                // LoadedApk adds the page-aligned APK itself to the native search
-                // path; ApplicationInfo.nativeLibraryDir alone may not exist.
-                // Borrow ONLY path lookup from the source PathClassLoader. Code
-                // delegation remains Pocket's own app-first loader above.
-                return (nativeLoader as? dalvik.system.BaseDexClassLoader)
-                    ?.findLibrary(libraryName)
+                fun record(source: String) { runCatching { onNativeLookup(libraryName, source) } }
+                try {
+                    val own = super.findLibrary(libraryName)
+                    if (own != null) { record("pocket-path"); return own }
+                    // A path lookup is not proof that Android loaded or registered the library.
+                    val source = (nativeLoader as? dalvik.system.BaseDexClassLoader)?.findLibrary(libraryName)
+                    record(if (source != null) "source-path" else "not-found")
+                    return source
+                } catch (error: Throwable) {
+                    record("lookup-error")
+                    throw error
+                }
             }
         }
     }

@@ -43,11 +43,15 @@ class PocketNativeFixtureTest {
         val info = context.packageManager.getApplicationInfo(pkg, 0)
         @Suppress("DEPRECATION")
         val source = context.createPackageContext(pkg, Context.CONTEXT_INCLUDE_CODE or Context.CONTEXT_IGNORE_SECURITY)
+        val evidenceId = "jni-fixture-test"
+        PocketNativeLookupEvidence.start(evidenceId, "fixture")
         val loader = PocketRuntime.createClassLoader(
             File(info.sourceDir), info.splitSourceDirs.orEmpty().map(::File),
-            info.nativeLibraryDir?.let(::File), source.classLoader
+            info.nativeLibraryDir?.let(::File), source.classLoader,
+            onNativeLookup = { name, origin -> PocketNativeLookupEvidence.lookup(evidenceId, name, origin) }
         )
         assertNotNull("native library lookup", loader.findLibrary("oea_jni_fixture"))
+        assertTrue(PocketNativeLookupEvidence.lines(evidenceId)[1].contains("oea_jni_fixture="))
         val probe = Class.forName("$pkg.NativeProbe", true, loader)
         assertSame(loader, probe.classLoader)
         probe.getMethod("load").invoke(null)
@@ -58,6 +62,8 @@ class PocketNativeFixtureTest {
             fail("Missing native implementation must fail")
         } catch (error: InvocationTargetException) {
             assertTrue(error.targetException is UnsatisfiedLinkError)
+        } finally {
+            PocketNativeLookupEvidence.clear(evidenceId)
         }
     }
 }
