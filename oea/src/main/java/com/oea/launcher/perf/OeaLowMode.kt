@@ -39,6 +39,9 @@ import com.oea.launcher.workspace.OeaDynamicIslandOverlayService
  */
 object OeaLowMode {
     private const val TAG = "OeaLowMode"
+    private val worker = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "oea-low-mode").apply { isDaemon = true }
+    }
 
     enum class Tier(val id: String, val label: String, val desc: String) {
         LIGHT("light", "Light", "Launcher only: freeze live scenes, hide islands, stop animations, release sensors"),
