@@ -3519,7 +3519,24 @@ open class OeaSystemToolsActivity : Activity() {
             val group = kit.group(box)
             pairs.forEach { pair ->
                 val members = pair.members.mapNotNull(byKey::get)
-                if (members.size < 2) return@forEach
+                if (members.size < 2) {
+                    // A pair with a missing app used to vanish from this list
+                    // with no explanation. Name the state instead — but only
+                    // once the app list has loaded, so a pair is not
+                    // mislabelled while details are still being fetched.
+                    if (appsCache == null) return@forEach
+                    val missing = pair.members
+                        .filter { it !in byKey }
+                        .map { it.substringBefore('/') }
+                    val status = OeaSplitLauncher.pairUnavailableMessage(missing)
+                    kit.row(
+                        group,
+                        R.drawable.oic_splitscreen,
+                        pair.title.ifBlank { pair.members.joinToString(" | ") { it.substringBefore('/') } },
+                        status
+                    ) { toast(status) }
+                    return@forEach
+                }
                 kit.row(
                     group,
                     R.drawable.oic_splitscreen,

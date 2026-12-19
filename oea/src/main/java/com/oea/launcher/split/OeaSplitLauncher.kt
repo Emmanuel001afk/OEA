@@ -23,9 +23,22 @@ object OeaSplitLauncher {
         if (first == context.packageName || second == context.packageName) {
             return Result(false, "Choose each OEA mini-app by its own entry, not OEA's shared package name.")
         }
-        val c1 = OeaFloatingWindows.resolveTargetByPackage(context, first, first.substringAfterLast('.'))
+        for (pkg in listOf(first, second)) {
+            // A Pocket row is real storage for a real app: never create one for
+            // a package this phone does not have, and never for one with no
+            // launcher entry — the split pane behind it could only ever fail.
+            val installed = runCatching { context.packageManager.getApplicationInfo(pkg, 0) }.isSuccess
+            if (!installed) return Result(false, "$pkg is not installed on this phone.")
+            val launchable = runCatching {
+                context.packageManager.getLaunchIntentForPackage(pkg)?.component?.className
+            }.getOrNull()
+            if (launchable.isNullOrBlank()) {
+                return Result(false, "$pkg has no launchable app on this phone.")
+            }
+        }
+        val c1 = OeaFloatingWindows.resolveTargetByPackage(context, first)
             ?: return Result(false, "$first is not an original phone app available to Pocket Split.")
-        val c2 = OeaFloatingWindows.resolveTargetByPackage(context, second, second.substringAfterLast('.'))
+        val c2 = OeaFloatingWindows.resolveTargetByPackage(context, second)
             ?: return Result(false, "$second is not an original phone app available to Pocket Split.")
         return launchTargets(context, c1, c2)
     }
@@ -38,15 +51,55 @@ object OeaSplitLauncher {
         if (first.id == second.id || isDuplicatePlatform(first, second, context.packageName)) {
             return Result(false, "Choose two different original apps for Pocket Split Screen.")
         }
-        OeaHnsSplitActivity.open(context, first.id, second.id)
+        if (!OeaHnsSplitActivity.open(context, first.id, second.id)) {
+            return Result(false, "Android could not open OEA Pocket Split Screen.")
+        }
         return Result(true, "Opened ${first.displayLabel} and ${second.displayLabel} in OEA Pocket Split Screen.")
     }
 
     fun launchPair(context: Context, first: OeaAppInfo, second: OeaAppInfo): Result {
         val c1 = OeaFloatingWindows.resolveTarget(context, first)
-            ?: return Result(false, "${first.label} is a real clone. Choose its original app for Pocket Split.")
+            ?: return Result(false, OeaFloatingWindows.unavailableReason(context, first))
         val c2 = OeaFloatingWindows.resolveTarget(context, second)
-            ?: return Result(false, "${second.label} is a real clone. Choose its original app for Pocket Split.")
+            ?: return Result(false, OeaFloatingWindows.unavailableReason(context, second))
         return launchTargets(context, c1, c2)
+    }
+
+    /**
+     * Divider weight for a touch measured against the split root's OUTER
+     * bounds. The panes lay out inside the root's padding (status bar, cutout
+     * and IME insets), and the fixed divider is not weight-bearing, so the raw
+     * position has to be re-based onto the content box and the divider height
+     * removed before it can become a weight. Using the outer bounds directly
+     * left the divider trailing the finger by roughly the top inset.
+     */
+    internal fun paneRatioForTouch(
+        rawPosition: Float,
+        viewSize: Int,
+        contentStart: Int,
+        contentEnd: Int,
+        dividerSize: Int,
+        minRatio: Float = 0.20f,
+        maxRatio: Float = 0.80f
+    ): Float {
+        val content = (viewSize - contentStart - contentEnd).coerceAtLeast(1)
+        val span = (content - dividerSize).coerceAtLeast(1)
+        val within = (rawPosition - contentStart).coerceIn(0f, content.toFloat())
+        return (within / span).coerceIn(minRatio, maxRatio)
+    }
+
+    /**
+     * Honest status for a saved app pair that cannot open: one or both of its
+     * apps are no longer available (uninstalled, hidden, or an OEA screen that
+     * was turned off). Never blames the pair itself, and never opens — or
+     * hides — a half pair silently.
+     */
+    internal fun pairUnavailableMessage(missingNames: List<String>): String = when {
+        missingNames.isEmpty() ->
+            "This pair cannot open: one of its two apps is no longer available (uninstalled or hidden)."
+        missingNames.size == 1 ->
+            "This pair cannot open: ${missingNames[0]} is no longer available on this phone (uninstalled or hidden)."
+        else ->
+            "This pair cannot open: ${missingNames.joinToString(", ")} are no longer available on this phone."
     }
 }

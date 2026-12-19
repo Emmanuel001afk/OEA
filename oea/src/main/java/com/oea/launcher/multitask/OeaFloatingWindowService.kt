@@ -25,6 +25,7 @@ import android.widget.TextView
 import android.widget.ScrollView
 import android.widget.LinearLayout
 import com.oea.launcher.R
+import com.oea.launcher.hns.OeaHnsFloatManager
 import com.oea.launcher.model.OeaAppInfo
 import kotlin.math.abs
 
@@ -136,12 +137,18 @@ class OeaFloatingWindowService : AccessibilityService() {
     override fun onUnbind(intent: android.content.Intent?): Boolean {
         hideAll()
         instance = null
+        // Android unbinds this service when the switch is turned off or the
+        // system stops it. Float sessions hosted on its overlay window would
+        // otherwise survive as invisible zombies holding slots, keep-alive and
+        // guests; "Display over other apps" floats do not depend on it.
+        OeaHnsFloatManager.closeAccessibilityHosted(applicationContext)
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
         hideAll()
         instance = null
+        OeaHnsFloatManager.closeAccessibilityHosted(applicationContext)
         super.onDestroy()
     }
 
