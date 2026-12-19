@@ -139,6 +139,8 @@ class OeaWorkspace(context: Context) : FrameLayout(context) {
     private val wallpaperBackdrop = FrameLayout(context)
     private var liveBackdrop: com.oea.launcher.wallpaper.OeaLiveSceneView? = null
     private var backdropKey: String? = null
+    private var backdropLayoutPending = false
+    private var voiceSearchAvailable: Boolean? = null
     /**
      * Ink mode's paper grain and press bloom. Both are created for every mode (they
      * cost nothing while hidden) and shown only while Ink is the mode in use, so
@@ -568,7 +570,10 @@ class OeaWorkspace(context: Context) : FrameLayout(context) {
             maxLines = 1
         }, LinearLayout.LayoutParams(0, -2, 1f))
         val voice = Intent(RecognizerIntent.ACTION_WEB_SEARCH)
-        if (context.packageManager.resolveActivity(voice, 0) != null) {
+        val hasVoice = voiceSearchAvailable ?: (context.packageManager.resolveActivity(voice, 0) != null).also {
+            voiceSearchAvailable = it
+        }
+        if (hasVoice) {
             pill.addView(ImageView(context).apply {
                 setImageDrawable(kit.icon(R.drawable.oic_mic, palette.homeText))
                 setPadding(dp(9), dp(9), dp(9), dp(9))
@@ -621,6 +626,8 @@ class OeaWorkspace(context: Context) : FrameLayout(context) {
         // very next swipe instead of waiting for a rebuild.
         pager.effect = appliedPageEffect()
 
+        dockGlass?.setCaustics(false)
+        searchGlass?.setCaustics(false)
         val liquid = store.glassStyle() == OeaDataStore.GLASS_LIQUID
         dockFrame.background = when (store.dockStyle()) {
             "none" -> {
@@ -648,7 +655,10 @@ class OeaWorkspace(context: Context) : FrameLayout(context) {
         bottomSearchHost.removeAllViews()
         when (store.searchBarPosition()) {
             "top" -> topSearchHost.addView(searchPill(), LayoutParams(-1, dp(52)).apply { leftMargin = dp(18); rightMargin = dp(18) })
-            "hidden" -> Unit
+            "hidden" -> {
+                searchGlass = null
+                searchGlassView = null
+            }
             else -> bottomSearchHost.addView(searchPill(), LayoutParams(-1, dp(52)).apply { leftMargin = dp(18); rightMargin = dp(18) })
         }
         topSearchHost.visibility = if (topSearchHost.childCount > 0) VISIBLE else GONE
@@ -658,9 +668,8 @@ class OeaWorkspace(context: Context) : FrameLayout(context) {
         drawer.applyPalette()
         // Moving light inside the glass is a Liquid/Tide trait. It is applied here,
         // after the panes above have been (re)built, and switched off in Low mode
-        // and for every mode that does not ask for it — no frame is spent drawing
-        // light nobody asked to see.
-        val caustics = character.caustics && !lowMode && liquidGlassRequested()
+        // or while Home is paused.
+        val caustics = resumed && character.caustics && !lowMode && liquidGlassRequested()
         dockGlass?.setCaustics(caustics)
         searchGlass?.setCaustics(caustics)
 
@@ -864,6 +873,7 @@ class OeaWorkspace(context: Context) : FrameLayout(context) {
         }
         applySafeModeVisibility()
         applyWallpaperBackdrop()
+        syncLiveEffects(active = true)
         glance.refresh()
         dynamicIsland.refresh()
         cameraIsland.refresh()
@@ -893,7 +903,7 @@ class OeaWorkspace(context: Context) : FrameLayout(context) {
             return
         }
         wallpaperBackdrop.visibility = VISIBLE
-        val frozen = com.oea.launcher.perf.OeaLowMode.active(context)
+        val frozen = com.oea.launcher.perf.OeaLowMode.active(context) || !resumed
         if (com.oea.launcher.wallpaper.OeaLiveScenes.isLive(source)) {
             val existing = liveBackdrop
             if (existing != null && existing.sceneId == source) {
@@ -916,8 +926,15 @@ class OeaWorkspace(context: Context) : FrameLayout(context) {
         val width = wallpaperBackdrop.width
         val height = wallpaperBackdrop.height
         if (width <= 0 || height <= 0) {
-            // Not measured yet: keep the previous frame and try again after layout.
-            wallpaperBackdrop.post { applyWallpaperBackdrop() }
+            if (!backdropLayoutPending) {
+                backdropLayoutPending = true
+                wallpaperBackdrop.post {
+                    backdropLayoutPending = false
+                    if (wallpaperBackdrop.width > 0 && wallpaperBackdrop.height > 0 && isAttachedToWindow) {
+                        applyWallpaperBackdrop()
+                    }
+                }
+            }
             return
         }
         val dim = com.oea.launcher.wallpaper.OeaWallpaperStore.dimPercent(context)
@@ -925,20 +942,35 @@ class OeaWorkspace(context: Context) : FrameLayout(context) {
         if (key == backdropKey) return
         backdropKey = key
         // Half the screen resolution is plenty for a gradient scene and keeps the
-        // render off the critical path of Home's first frame.
+        // render off the UI thread.
         val renderWidth = (width / 2).coerceIn(360, com.oea.launcher.wallpaper.OeaWallpaperRenderer.MAX_EDGE)
         val renderHeight = (renderWidth.toFloat() / width * height).toInt().coerceAtLeast(360)
-        val bitmap = com.oea.engine.core.OeaGuard.call("home:backdrop", null as android.graphics.Bitmap?) {
-            com.oea.launcher.wallpaper.OeaWallpaperRenderer.render(scene, renderWidth, renderHeight)
-        } ?: return
-        wallpaperBackdrop.removeAllViews()
-        wallpaperBackdrop.background = android.graphics.drawable.BitmapDrawable(resources, bitmap)
-        if (dim > 0) {
-            wallpaperBackdrop.addView(
-                View(context).apply { setBackgroundColor(android.graphics.Color.argb(dim * 255 / 100, 0, 0, 0)) },
-                LayoutParams(-1, -1)
-)
+        runCatching {
+            backdropWorker.execute {
+                val bitmap = com.oea.engine.core.OeaGuard.call("home:backdrop", null as android.graphics.Bitmap?) {
+                    com.oea.launcher.wallpaper.OeaWallpaperRenderer.render(scene, renderWidth, renderHeight)
+                } ?: return@execute
+                wallpaperBackdrop.post {
+                    if (backdropKey != key) return@post
+                    wallpaperBackdrop.removeAllViews()
+                    wallpaperBackdrop.background = android.graphics.drawable.BitmapDrawable(resources, bitmap)
+                    if (dim > 0) {
+                        wallpaperBackdrop.addView(
+                            View(context).apply { setBackgroundColor(android.graphics.Color.argb(dim * 255 / 100, 0, 0, 0)) },
+                            LayoutParams(-1, -1)
+                        )
+                    }
+                }
+            }
         }
+    }
+
+    private fun syncLiveEffects(active: Boolean) {
+        val lowOrSafe = com.oea.launcher.perf.OeaLowMode.active(context) || com.oea.launcher.fault.OeaFaultShield.safeMode
+        val caustics = active && !lowOrSafe && character.caustics && liquidGlassRequested()
+        dockGlass?.setCaustics(caustics)
+        searchGlass?.setCaustics(caustics)
+        liveBackdrop?.animated = active && !lowOrSafe
     }
 
     /**
@@ -960,6 +992,7 @@ class OeaWorkspace(context: Context) : FrameLayout(context) {
 
     fun onHostPaused() {
         resumed = false
+        syncLiveEffects(active = false)
         com.oea.launcher.fault.OeaFaultShield.setAlertPresenter(null)
         menus.dismissPopups()
         closeWidgetResize()
@@ -3779,6 +3812,12 @@ class OeaWorkspace(context: Context) : FrameLayout(context) {
         /** Home action prefix: "add_apps:pkg/cls,pkg/cls". */
         const val HOME_ACTION_ADD_APPS = "add_apps:"
         private const val TAG = "OeaWorkspace"
+        private val backdropWorker = java.util.concurrent.Executors.newSingleThreadExecutor { task ->
+            Thread(task, "oea-backdrop").apply {
+                isDaemon = true
+                priority = Thread.NORM_PRIORITY - 1
+            }
+        }
         /** Settings writes that never change what Home shows. */
         private val QUIET_KEYS = setOf(
             "recent_launches", "last_command", "last_result", "onboarding_done", "default_home_banner_dismissed",

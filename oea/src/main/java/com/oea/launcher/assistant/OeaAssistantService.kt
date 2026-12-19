@@ -1,6 +1,8 @@
 package com.oea.launcher.assistant
 
 import android.accessibilityservice.AccessibilityService
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
 import android.content.Intent
@@ -71,6 +73,7 @@ class OeaAssistantService : AccessibilityService() {
     }
 
     private var lastWindowKey: String? = null
+    private var lastPairingScanUptimeMs = 0L
     private var pairingTickScheduled = false
     private fun ensurePairingTick() {
         if (pairingTickScheduled) return
@@ -137,8 +140,12 @@ class OeaAssistantService : AccessibilityService() {
         com.oea.launcher.fault.OeaFaultShield.guard("assistant:event") {
             // Access Doctor is waiting for the Wireless debugging screens: read them.
             if (com.oea.launcher.privilege.OeaWirelessPairing.isWatching()) {
-                runCatching { scanWirelessDebuggingWindows() }
-                    .onFailure { com.oea.launcher.fault.OeaFaultShield.note("assistant:pairing", it) }
+                val nowUptime = android.os.SystemClock.uptimeMillis()
+                if (nowUptime - lastPairingScanUptimeMs >= 400L) {
+                    lastPairingScanUptimeMs = nowUptime
+                    runCatching { scanWirelessDebuggingWindows() }
+                        .onFailure { com.oea.launcher.fault.OeaFaultShield.note("assistant:pairing", it) }
+                }
                 ensurePairingTick()
             }
             if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
@@ -176,15 +183,14 @@ class OeaAssistantService : AccessibilityService() {
         // One frozen package per window: a home-then-forcestop sequence takes a
         // moment; a second one would clobber it.
         if (frozenJob != null) return
-        // Check if package is frozen via OEA Freeze (hibernated)
-        val frozen = try {
-            com.oea.launcher.applock.OeaAppFreezer.isFrozen(this, packageName) &&
-                com.oea.launcher.applock.OeaAppFreezer.mode(this) == com.oea.launcher.applock.OeaAppFreezer.Mode.OEA
-        } catch (_: Throwable) { false }
-        if (!frozen) return
-        // Also check if it's in hibernated set specifically (not system suspended)
+        // Check the persisted hibernated set first so normal window switches never
+        // query DevicePolicyManager / root backend state when nothing is hibernated.
         val hibernated = try { packageName in com.oea.launcher.applock.OeaAppFreezer.hibernatedPackages(this) } catch (_: Throwable) { false }
         if (!hibernated) return
+        val oeaMode = try {
+            com.oea.launcher.applock.OeaAppFreezer.mode(this) == com.oea.launcher.applock.OeaAppFreezer.Mode.OEA
+        } catch (_: Throwable) { false }
+        if (!oeaMode) return
         val now = android.os.SystemClock.elapsedRealtime()
         if (packageName == lastFrozenPackage && now - lastFrozenBlockAt < 3000L) return
         lastFrozenPackage = packageName
@@ -285,6 +291,9 @@ class OeaAssistantService : AccessibilityService() {
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
+        pairingTickScheduled = false
+        frozenJob = null
+        handler.removeCallbacksAndMessages(null)
         finishForegroundWatch(false)
         abortJob()
         hideProgressOverlay(immediately = true)
@@ -294,6 +303,10 @@ class OeaAssistantService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        pairingTickScheduled = false
+        frozenJob = null
+        handler.removeCallbacksAndMessages(null)
+        finishForegroundWatch(false)
         abortJob()
         hideProgressOverlay(immediately = true)
         if (instance === this) instance = null
@@ -500,10 +513,21 @@ class OeaAssistantService : AccessibilityService() {
     private var progressBar: View? = null
     private var progressTrack: FrameLayout? = null
     private var progressSpinner: ObjectAnimator? = null
+    private var fadingOverlay: View? = null
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density + 0.5f).toInt()
 
+    private fun clearFadingOverlay() {
+        val stale = fadingOverlay ?: return
+        fadingOverlay = null
+        stale.animate().setListener(null).cancel()
+        if (stale.parent != null) {
+            runCatching { getSystemService(WindowManager::class.java)?.removeView(stale) }
+        }
+    }
+
     private fun showProgressOverlay() {
+        clearFadingOverlay()
         if (progressOverlay != null) return
         val wm = getSystemService(WindowManager::class.java) ?: return
         val root = FrameLayout(this).apply {
@@ -665,6 +689,7 @@ class OeaAssistantService : AccessibilityService() {
     }
 
     private fun hideProgressOverlay(immediately: Boolean) {
+        clearFadingOverlay()
         val overlay = progressOverlay ?: return
         progressOverlay = null
         progressSpinner?.cancel()
@@ -675,12 +700,32 @@ class OeaAssistantService : AccessibilityService() {
         progressIcon = null
         progressBar = null
         progressTrack = null
-        val remove = { runCatching { getSystemService(WindowManager::class.java)?.removeView(overlay) } }
-        if (immediately) {
+        overlay.animate().setListener(null).cancel()
+        val wm = getSystemService(WindowManager::class.java)
+        var removed = false
+        val remove = {
+            if (!removed) {
+                removed = true
+                if (fadingOverlay === overlay) fadingOverlay = null
+                if (overlay.parent != null) runCatching { wm?.removeView(overlay) }
+            }
+        }
+        if (immediately || overlay.parent == null) {
             remove()
         } else {
+            val lp = overlay.layoutParams as? WindowManager.LayoutParams
+            if (lp != null) {
+                lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                runCatching { wm?.updateViewLayout(overlay, lp) }
+            }
+            overlay.isClickable = false
+            fadingOverlay = overlay
             overlay.animate().alpha(0f).setStartDelay(PROGRESS_LINGER_MS).setDuration(180L)
-                .withEndAction { remove() }.start()
+                .setListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: Animator) = remove()
+                    override fun onAnimationCancel(animation: Animator) = remove()
+                })
+                .start()
         }
     }
 

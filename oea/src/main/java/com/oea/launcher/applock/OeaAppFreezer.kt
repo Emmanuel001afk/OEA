@@ -61,6 +61,7 @@ object OeaAppFreezer {
         }
 
         if (hasRoot()) {
+            if (!SAFE_PACKAGE.matches(packageName)) return Result(false, "Invalid package name", Backend.ROOT)
             val command = if (frozen) "cmd package suspend --user 0 $packageName"
                 else "cmd package unsuspend --user 0 $packageName"
             val (success, output) = runShell(command)
@@ -137,14 +138,28 @@ object OeaAppFreezer {
                 runCatching { context.packageManager.isPackageSuspended(pkg) }.getOrDefault(false)
             }
             Backend.ROOT -> {
-                val (success, dump) = runShell("dumpsys package")
-                if (!success || !dump.contains("Package [")) return
-                val blocks = Regex("""(?ms)^Package \[([^\]]+)](.*?)(?=^Package \[|\z)""").findAll(dump).toList()
-                if (blocks.isEmpty()) return
-                blocks.filter { match ->
-                    match.groupValues[1] in candidates &&
-                        Regex("""(?m)^\s*User 0:.*\bsuspended=true\b""").containsMatchIn(match.groupValues[2])
-                }.mapTo(mutableSetOf()) { it.groupValues[1] }
+                if (candidates.size <= 16) {
+                    val checked = mutableSetOf<String>()
+                    var anyUnknown = false
+                    for (pkg in candidates) {
+                        val state = rootSuspensionState(pkg)
+                        if (state == null) {
+                            anyUnknown = true
+                            break
+                        }
+                        if (state) checked.add(pkg)
+                    }
+                    if (!anyUnknown) checked else return
+                } else {
+                    val (success, dump) = runShell("dumpsys package", SHELL_DUMP_TIMEOUT_MS)
+                    if (!success || !dump.contains("Package [")) return
+                    val blocks = Regex("""(?ms)^Package \[([^\]]+)](.*?)(?=^Package \[|\z)""").findAll(dump).toList()
+                    if (blocks.isEmpty()) return
+                    blocks.filter { match ->
+                        match.groupValues[1] in candidates &&
+                            Regex("""(?m)^\s*User 0:.*\bsuspended=true\b""").containsMatchIn(match.groupValues[2])
+                    }.mapTo(mutableSetOf()) { it.groupValues[1] }
+                }
             }
             Backend.ADB -> {
                 // The OEA Authority shell reads the same dumpsys output
@@ -164,7 +179,8 @@ object OeaAppFreezer {
     }
 
     private fun rootSuspensionState(packageName: String): Boolean? {
-        val (success, dump) = runShell("dumpsys package")
+        if (!SAFE_PACKAGE.matches(packageName)) return null
+        val (success, dump) = runShell("dumpsys package $packageName")
         if (!success || !dump.contains("Package [")) return null
         val block = Regex("""(?ms)^Package \[([^\]]+)](.*?)(?=^Package \[|\z)""")
             .findAll(dump).firstOrNull { it.groupValues[1] == packageName } ?: return null
@@ -187,12 +203,12 @@ object OeaAppFreezer {
      */
     private fun hasRoot(): Boolean {
         rootAvailableCache?.let { return it }
-        if (!suBinaryPresent()) {
-            rootAvailableCache = false
-            return false
-        }
         if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
             primeRootCheck()
+            return false
+        }
+        if (!suBinaryPresent()) {
+            rootAvailableCache = false
             return false
         }
         val detected = runCatching {
@@ -232,13 +248,28 @@ object OeaAppFreezer {
             System.getenv("PATH").orEmpty().split(':').any { it.isNotBlank() && java.io.File(it, "su").exists() }
     }.getOrDefault(false)
 
-    private fun runShell(command: String): Pair<Boolean, String> = runCatching {
+    private fun runShell(command: String, timeoutMs: Long = SHELL_TIMEOUT_MS): Pair<Boolean, String> = runCatching {
         val process = ProcessBuilder("su", "-c", command).redirectErrorStream(true).start()
-        val output = process.inputStream.bufferedReader().use { it.readText().trim() }
-        val exit = process.waitFor()
-        (exit == 0) to output
+        val output = java.util.concurrent.atomic.AtomicReference("")
+        val reader = Thread({
+            output.set(runCatching { process.inputStream.bufferedReader().use { it.readText().trim() } }.getOrDefault(""))
+        }, "oea-su-read").apply {
+            isDaemon = true
+            start()
+        }
+        val finished = process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
+        if (!finished) {
+            process.destroyForcibly()
+            runCatching { reader.join(250L) }
+            return@runCatching false to "Root command timed out"
+        }
+        runCatching { reader.join(500L) }
+        (process.exitValue() == 0) to output.get()
     }.getOrElse { false to (it.message ?: "Root command failed") }
 
+    private val SAFE_PACKAGE = Regex("[A-Za-z0-9._]+")
+    private const val SHELL_TIMEOUT_MS = 4_000L
+    private const val SHELL_DUMP_TIMEOUT_MS = 10_000L
     private const val PREFS = "oea_app_freezer"
     private const val KEY_FROZEN = "frozen_packages"
     private const val KEY_HIBERNATED = "hibernated_packages"

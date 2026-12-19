@@ -195,6 +195,7 @@ class GameHost(
                 if (created) safely { game.onResume() }
             }
         }
+        lastFrameAt = SystemClock.uptimeMillis()
         main.removeCallbacks(watchdog)
         main.postDelayed(watchdog, WATCHDOG_MS)
     }
@@ -254,11 +255,21 @@ class GameHost(
         jobs.shutdown()
     }
 
-    /** Back press: the game may consume it; otherwise [fallback] runs on the UI thread. */
+    /** Back press: the game may consume it; otherwise [fallback] runs on the UI thread (with a timeout if the game thread is wedged). */
     fun onBackPressed(fallback: () -> Unit) {
+        if (failed || destroyed || !created) {
+            fallback()
+            return
+        }
+        val completed = java.util.concurrent.atomic.AtomicBoolean(false)
+        val timeout = Runnable {
+            if (completed.compareAndSet(false, true)) fallback()
+        }
+        main.postDelayed(timeout, 500L)
         runOnGameThread {
             val handled = safely { game.onBack() } ?: false
-            if (!handled) main.post(fallback)
+            main.removeCallbacks(timeout)
+            if (!handled && completed.compareAndSet(false, true)) main.post(fallback)
         }
     }
 

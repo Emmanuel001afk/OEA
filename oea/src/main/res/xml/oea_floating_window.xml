@@ -2,12 +2,8 @@
 <!--
   OEA Floating Window accessibility configuration.
 
-  flagRequestFilterKeyEvents lets the service see hardware key
-  events (so the floating window can react to them without the
-  game underneath losing its input).
-  flagIncludeNotImportantViews exposes the overlay's own view
-  tree to accessibility, so TalkBack users can operate the
-  floating window's browser and keyboard slots.
+  Hardware key filtering and not-important-view traversal are omitted
+  because this service never consumes key events or accessibility events.
   flagRetrieveInteractiveWindows + canRetrieveWindowContent let
   the service notice which window is in front, which keeps the
   floating container above games without polling — and, when the
@@ -24,7 +20,7 @@
     android:summary="@string/oea_floating_window_summary"
     android:accessibilityEventTypes="typeWindowStateChanged"
     android:accessibilityFeedbackType="feedbackGeneric"
-    android:accessibilityFlags="flagDefault|flagRequestFilterKeyEvents|flagIncludeNotImportantViews|flagReportViewIds|flagRetrieveInteractiveWindows"
+    android:accessibilityFlags="flagDefault|flagReportViewIds|flagRetrieveInteractiveWindows"
     android:canRetrieveWindowContent="true"
     android:canTakeScreenshot="true"
     android:notificationTimeout="100" />

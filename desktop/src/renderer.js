@@ -796,17 +796,26 @@ document.querySelectorAll('[data-quick-tool]').forEach((button) => {
   });
 });
 dom.refresh.addEventListener('click', refreshApps);
-dom.search.addEventListener('input', () => {
+let searchDebounceTimer = null;
+function applySearchQuery() {
+  if (searchDebounceTimer !== null) {
+    clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = null;
+  }
   state.query = dom.search.value.trim();
   if (state.query && state.page !== 'apps') setPage('apps', true);
   else render();
+}
+dom.search.addEventListener('input', () => {
+  if (searchDebounceTimer !== null) clearTimeout(searchDebounceTimer);
+  searchDebounceTimer = setTimeout(applySearchQuery, 120);
 });
 dom.search.addEventListener('keydown', async (event) => {
   if (event.key === 'Escape') {
     dom.search.value = '';
-    state.query = '';
-    render();
+    applySearchQuery();
   } else if (event.key === 'Enter') {
+    applySearchQuery();
     const first = getSearchedApps()[0];
     if (first) await launchApp(first);
   }

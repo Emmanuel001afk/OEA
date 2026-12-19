@@ -69,7 +69,7 @@ class SkeletalMesh(val vertices: FloatArray, val indices: IntArray) {
             GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vbo)
             val fb = Gpu.floatBuffer(vertices.size).put(vertices)
             fb.position(0)
-            GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, vertices.size * 4, fb, GLES30.GL_DYNAMIC_DRAW)
+            GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, vertices.size * 4, fb, GLES30.GL_STATIC_DRAW)
             if (indices.isNotEmpty()) {
                 ibo = genBuffer()
                 GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, ibo)
@@ -83,22 +83,22 @@ class SkeletalMesh(val vertices: FloatArray, val indices: IntArray) {
             attr(3, 4, 32)
             attr(4, 4, 48)
             attr(5, 4, 64)
-            GLES30.glBindVertexArray(0)
+            dirty = false
         } else {
             GLES30.glBindVertexArray(vao)
-        }
-        if (dirty) {
-            GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vbo)
-            val fb = Gpu.floatBuffer(vertices.size).put(vertices)
-            fb.position(0)
-            GLES30.glBufferSubData(GLES30.GL_ARRAY_BUFFER, 0, vertices.size * 4, fb)
-            if (indices.isNotEmpty()) {
-                GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, ibo)
-                val ib = Gpu.intBuffer(indices.size).put(indices)
-                ib.position(0)
-                GLES30.glBufferSubData(GLES30.GL_ELEMENT_ARRAY_BUFFER, 0, indices.size * 4, ib)
+            if (dirty) {
+                GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vbo)
+                val fb = Gpu.floatBuffer(vertices.size).put(vertices)
+                fb.position(0)
+                GLES30.glBufferSubData(GLES30.GL_ARRAY_BUFFER, 0, vertices.size * 4, fb)
+                if (indices.isNotEmpty()) {
+                    GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, ibo)
+                    val ib = Gpu.intBuffer(indices.size).put(indices)
+                    ib.position(0)
+                    GLES30.glBufferSubData(GLES30.GL_ELEMENT_ARRAY_BUFFER, 0, indices.size * 4, ib)
+                }
+                dirty = false
             }
-            dirty = false
         }
         return true
     }
@@ -109,8 +109,7 @@ class SkeletalMesh(val vertices: FloatArray, val indices: IntArray) {
     }
 
     internal fun draw() {
-        val type = if (vertexCount > 65535) GLES30.GL_UNSIGNED_INT else GLES30.GL_UNSIGNED_SHORT
-        GLES30.glDrawElements(GLES30.GL_TRIANGLES, indexCount, type, 0)
+        GLES30.glDrawElements(GLES30.GL_TRIANGLES, indexCount, GLES30.GL_UNSIGNED_INT, 0)
     }
 
     internal fun dispose() {

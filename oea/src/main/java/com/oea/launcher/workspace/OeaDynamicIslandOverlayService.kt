@@ -84,14 +84,6 @@ class OeaDynamicIslandOverlayService : Service() {
         com.oea.launcher.fault.OeaFaultShield.guard("island-overlay:create") {
             overlayActive = false
             store = OeaDataStore.get(applicationContext)
-            windowContext = overlayWindowContext()
-            val manager = windowContext.getSystemService(WindowManager::class.java)
-            if (manager == null) {
-                Log.e(TAG, "WindowManager is unavailable; leaving the in-Home island enabled")
-                stopSelf()
-                return@guard
-            }
-            windowManager = manager
             createNotificationChannel()
             var promoted = false
             try {
@@ -124,6 +116,15 @@ class OeaDynamicIslandOverlayService : Service() {
                 stopSelf()
                 return@guard
             }
+            windowContext = overlayWindowContext()
+            val manager = windowContext.getSystemService(WindowManager::class.java)
+            if (manager == null) {
+                Log.e(TAG, "WindowManager is unavailable; leaving the in-Home island enabled")
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                return@guard
+            }
+            windowManager = manager
             if (!canRun()) {
                 disableOverlayIfPermissionRevoked()
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -175,7 +176,9 @@ class OeaDynamicIslandOverlayService : Service() {
             return START_NOT_STICKY
         }
         if (intent?.action == ACTION_REFRESH) refreshIslands()
-        return START_STICKY
+        // Optional overlay managed by Home/settings; do not let Android auto-restart
+        // it with a null intent after a memory kill and risk an FGS timeout crash.
+        return START_NOT_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -235,7 +238,6 @@ class OeaDynamicIslandOverlayService : Service() {
         if (island.parent != null) return true
         val flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
             WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-            WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
             WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
         val params = WindowManager.LayoutParams(
@@ -302,23 +304,36 @@ class OeaDynamicIslandOverlayService : Service() {
             return
         }
         val existing = island.layoutParams as? WindowManager.LayoutParams
-        val baseFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+        val watchOutside = visible && island.isExpanded
+        var targetFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
             WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-            WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+        if (watchOutside) targetFlags = targetFlags or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+        if (!visible) targetFlags = targetFlags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        val targetW = if (visible) width.coerceAtLeast(1) else 1
+        val targetH = if (visible) height.coerceAtLeast(1) else 1
+        val targetX = if (visible) x.coerceAtLeast(0) else 0
+        val targetY = if (visible) y.coerceAtLeast(0) else 0
+        if (existing != null && island.parent != null &&
+            existing.width == targetW && existing.height == targetH &&
+            existing.x == targetX && existing.y == targetY &&
+            existing.flags == targetFlags
+        ) {
+            return
+        }
         val params = (existing ?: WindowManager.LayoutParams(
             1,
             1,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            baseFlags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+            targetFlags,
             android.graphics.PixelFormat.TRANSLUCENT
 )).apply {
-            this.width = if (visible) width.coerceAtLeast(1) else 1
-            this.height = if (visible) height.coerceAtLeast(1) else 1
+            this.width = targetW
+            this.height = targetH
             gravity = Gravity.TOP or Gravity.START
-            this.x = if (visible) x.coerceAtLeast(0) else 0
-            this.y = if (visible) y.coerceAtLeast(0) else 0
-            flags = if (visible) baseFlags else baseFlags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            this.x = targetX
+            this.y = targetY
+            flags = targetFlags
         }
         runCatching {
             if (island.parent == null) windowManager.addView(island, params)

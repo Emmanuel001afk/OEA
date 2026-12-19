@@ -1,11 +1,14 @@
 package com.oea.launcher.multitask
 
 import android.accessibilityservice.AccessibilityService
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.PixelFormat
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -66,10 +69,15 @@ class OeaFloatingWindowService : AccessibilityService() {
     // ------------------------------------------------------------------ state
 
     private val handler = Handler(Looper.getMainLooper())
+    private val appLoadExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { task ->
+        Thread(task, "oea-float-apps").apply { isDaemon = true }
+    }
+    private var workspaceLoadGeneration = 0
 
     /** The single window this service owns. Null while hidden/removed. */
     private var windowRoot: FrameLayout? = null
     private var windowParams: WindowManager.LayoutParams? = null
+    private var fadingWindowRoot: View? = null
 
     /**
      * The small round ball shown while the workspace is COLLAPSED (the
@@ -80,6 +88,7 @@ class OeaFloatingWindowService : AccessibilityService() {
      */
     private var ballRoot: FrameLayout? = null
     private var ballParams: WindowManager.LayoutParams? = null
+    private var fadingBallRoot: View? = null
 
     /** Title bar (the drag area) and the resize handle. */
     private var titleBar: View? = null
@@ -105,17 +114,15 @@ class OeaFloatingWindowService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
-        // The accessibility config (res/xml/oea_floating_window.xml)
-        // is applied by the framework before this runs. The flags are
-        // re-asserted at runtime so a config change can never leave
-        // the service in an inconsistent state: filter key events
-        // (hardware-key reactions) and include not-important views
-        // (the overlay's own nodes stay exposed to TalkBack users).
+        // This service consumes neither accessibility events nor hardware keys.
+        // Drop both subscriptions so Android never proxies every key press or
+        // non-important view tree through OEA's main thread.
         runCatching {
             serviceInfo?.let { info ->
-                info.flags = info.flags or
-                    android.accessibilityservice.AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS or
-                    android.accessibilityservice.AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS
+                info.eventTypes = 0
+                info.flags = info.flags and
+                    android.accessibilityservice.AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS.inv() and
+                    android.accessibilityservice.AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS.inv()
                 serviceInfo = info
             }
         }
@@ -136,7 +143,8 @@ class OeaFloatingWindowService : AccessibilityService() {
 
     override fun onUnbind(intent: android.content.Intent?): Boolean {
         hideAll()
-        instance = null
+        handler.removeCallbacksAndMessages(null)
+        if (instance === this) instance = null
         // Android unbinds this service when the switch is turned off or the
         // system stops it. Float sessions hosted on its overlay window would
         // otherwise survive as invisible zombies holding slots, keep-alive and
@@ -147,7 +155,9 @@ class OeaFloatingWindowService : AccessibilityService() {
 
     override fun onDestroy() {
         hideAll()
-        instance = null
+        handler.removeCallbacksAndMessages(null)
+        appLoadExecutor.shutdownNow()
+        if (instance === this) instance = null
         OeaHnsFloatManager.closeAccessibilityHosted(applicationContext)
         super.onDestroy()
     }
@@ -239,8 +249,7 @@ class OeaFloatingWindowService : AccessibilityService() {
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
             // Start at the restored position, or docked towards the
@@ -286,22 +295,43 @@ class OeaFloatingWindowService : AccessibilityService() {
 
     /** Removes the window with a short fade, then detaches it. */
     private fun hideWindow(animate: Boolean) {
-        val root = windowRoot ?: return
+        workspaceLoadGeneration++
         val wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
-        val detach = {
-            runCatching { wm?.removeView(root) }
-            windowRoot = null
-            windowParams = null
-            titleBar = null
-            resizeHandle = null
+        fadingWindowRoot?.let { stale ->
+            fadingWindowRoot = null
+            stale.animate().setListener(null).cancel()
+            if (stale.parent != null) runCatching { wm?.removeView(stale) }
         }
-        if (animate) {
+        val root = windowRoot ?: return
+        val params = windowParams
+        windowRoot = null
+        windowParams = null
+        titleBar = null
+        resizeHandle = null
+        root.animate().setListener(null).cancel()
+        var detached = false
+        val detach = {
+            if (!detached) {
+                detached = true
+                if (fadingWindowRoot === root) fadingWindowRoot = null
+                if (root.parent != null) runCatching { wm?.removeView(root) }
+            }
+        }
+        if (animate && root.parent != null) {
+            if (params != null) {
+                params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                runCatching { wm?.updateViewLayout(root, params) }
+            }
+            fadingWindowRoot = root
             root.animate()
                 .alpha(0f)
                 .translationY(dp(12).toFloat())
                 .setDuration(160L)
                 .setInterpolator(DecelerateInterpolator())
-                .withEndAction(detach)
+                .setListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: Animator) = detach()
+                    override fun onAnimationCancel(animation: Animator) = detach()
+                })
                 .start()
         } else {
             detach()
@@ -416,6 +446,13 @@ class OeaFloatingWindowService : AccessibilityService() {
      * games — everything the phone's app drawer can also open, except the
      * OEA home screen itself), then the other installed apps.
      */
+    private class WorkspaceAppEntry(
+        val packageName: String,
+        val className: String,
+        val label: String,
+        val icon: Drawable?
+    )
+
     private fun buildWorkspaceContent(content: FrameLayout) {
         val body = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -437,47 +474,93 @@ class OeaFloatingWindowService : AccessibilityService() {
         buildPocketHeader(body)
 
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val launchIntent = android.content.Intent(android.content.Intent.ACTION_MAIN).addCategory(android.content.Intent.CATEGORY_LAUNCHER)
-        val resolved = runCatching {
-            @Suppress("DEPRECATION")
-            packageManager.queryIntentActivities(launchIntent, 0)
-        }.getOrDefault(emptyList())
-        // Home-screen components are not launchable "apps" here: starting the
-        // home screen from inside the workspace would be wrong (and OEA's own
-        // home activity would otherwise appear at the top of the OEA list).
-        val homeComponents = runCatching {
-            @Suppress("DEPRECATION")
-            packageManager.queryIntentActivities(
-                android.content.Intent(android.content.Intent.ACTION_MAIN).addCategory(android.content.Intent.CATEGORY_HOME), 0
-            )
-        }.getOrDefault(emptyList()).mapNotNull { r ->
-            r.activityInfo?.let { android.content.ComponentName(it.packageName, it.name) }
-        }.toHashSet()
-        val isHome = { info: android.content.pm.ResolveInfo ->
-            homeComponents.contains(
-                android.content.ComponentName(info.activityInfo.packageName, info.activityInfo.name)
-            )
-        }
-        // OEA's own apps: every launchable component of ours except the home
-        // screen. Deduplicated per component (not per package) so each OEA
-        // mini-app gets its own row.
-        val mountableOea = com.oea.launcher.miniapps.OeaMiniApps.all.mapTo(HashSet()) { it.activity.name }
-        val mine = resolved
-            .filter { it.activityInfo.packageName == packageName && !isHome(it) && it.activityInfo.name in mountableOea }
-            .distinctBy { it.activityInfo.name }
-            .sortedBy { it.loadLabel(packageManager).toString().lowercase() }
-        val clonePackages = com.oea.launcher.hns.OeaHnsStore.list(this)
-            .map { it.installedPackage.ifBlank { com.oea.launcher.hns.OeaHnsCloneInstall.clonePackageOf(it) } }
-            .toHashSet()
-        val others = resolved
-            .filter {
-                it.activityInfo.packageName != packageName &&
-                    !it.activityInfo.packageName.startsWith(com.oea.launcher.hns.OeaAxmlPatcher.CLONE_PACKAGE_ROOT) &&
-                    it.activityInfo.packageName !in clonePackages
-            }
-            .distinctBy { it.activityInfo.packageName }
-            .sortedBy { it.loadLabel(packageManager).toString().lowercase() }
+        list.addView(TextView(this).apply {
+            text = "Loading apps…"
+            setTextColor(0xFF9FB4CC.toInt())
+            textSize = 12f
+            setPadding(dp(8), dp(12), dp(8), dp(12))
+        })
+        val scroll = ScrollView(this).apply { isFillViewport = true; addView(body) }
+        body.addView(list, LinearLayout.LayoutParams(-1, -2))
+        content.addView(scroll, FrameLayout.LayoutParams(-1, -1))
 
+        val generation = ++workspaceLoadGeneration
+        val appContext = applicationContext
+        val pm = appContext.packageManager
+        val selfPackage = appContext.packageName
+        runCatching {
+            appLoadExecutor.execute {
+                val launchIntent = android.content.Intent(android.content.Intent.ACTION_MAIN)
+                    .addCategory(android.content.Intent.CATEGORY_LAUNCHER)
+                val resolved = runCatching {
+                    @Suppress("DEPRECATION")
+                    pm.queryIntentActivities(launchIntent, 0)
+                }.getOrDefault(emptyList())
+                val homeComponents = runCatching {
+                    @Suppress("DEPRECATION")
+                    pm.queryIntentActivities(
+                        android.content.Intent(android.content.Intent.ACTION_MAIN)
+                            .addCategory(android.content.Intent.CATEGORY_HOME), 0
+                    )
+                }.getOrDefault(emptyList()).mapNotNull { r ->
+                    r.activityInfo?.let { android.content.ComponentName(it.packageName, it.name) }
+                }.toHashSet()
+                val isHome = { info: android.content.pm.ResolveInfo ->
+                    homeComponents.contains(
+                        android.content.ComponentName(info.activityInfo.packageName, info.activityInfo.name)
+                    )
+                }
+                val mountableOea = com.oea.launcher.miniapps.OeaMiniApps.all.mapTo(HashSet()) { it.activity.name }
+                val mine = resolved
+                    .filter { it.activityInfo.packageName == selfPackage && !isHome(it) && it.activityInfo.name in mountableOea }
+                    .distinctBy { it.activityInfo.name }
+                    .map { info ->
+                        val label = runCatching { info.loadLabel(pm).toString() }.getOrDefault(info.activityInfo.name)
+                        WorkspaceAppEntry(
+                            info.activityInfo.packageName,
+                            info.activityInfo.name,
+                            label,
+                            runCatching { info.loadIcon(pm) }.getOrNull()
+                        )
+                    }
+                    .sortedBy { it.label.lowercase() }
+                val clonePackages = runCatching {
+                    com.oea.launcher.hns.OeaHnsStore.list(appContext)
+                        .map { it.installedPackage.ifBlank { com.oea.launcher.hns.OeaHnsCloneInstall.clonePackageOf(it) } }
+                        .toHashSet()
+                }.getOrDefault(emptySet())
+                val others = resolved
+                    .filter {
+                        it.activityInfo.packageName != selfPackage &&
+                            !it.activityInfo.packageName.startsWith(com.oea.launcher.hns.OeaAxmlPatcher.CLONE_PACKAGE_ROOT) &&
+                            it.activityInfo.packageName !in clonePackages
+                    }
+                    .distinctBy { it.activityInfo.packageName }
+                    .map { info ->
+                        val label = runCatching { info.loadLabel(pm).toString() }.getOrDefault(info.activityInfo.packageName)
+                        WorkspaceAppEntry(
+                            info.activityInfo.packageName,
+                            info.activityInfo.name,
+                            label,
+                            runCatching { info.loadIcon(pm) }.getOrNull()
+                        )
+                    }
+                    .sortedBy { it.label.lowercase() }
+
+                handler.post {
+                    if (generation != workspaceLoadGeneration || windowRoot == null) return@post
+                    populateWorkspaceList(list, mine, others)
+                }
+            }
+        }
+    }
+
+    private fun populateWorkspaceList(
+        list: LinearLayout,
+        mine: List<WorkspaceAppEntry>,
+        others: List<WorkspaceAppEntry>
+    ) {
+        list.removeAllViews()
         fun sectionLabel(title: String) {
             list.addView(TextView(this).apply {
                 text = title
@@ -488,9 +571,8 @@ class OeaFloatingWindowService : AccessibilityService() {
             })
         }
 
-        fun addAppRow(info: android.content.pm.ResolveInfo) {
-            val label = info.loadLabel(packageManager).toString()
-            val own = info.activityInfo.packageName == packageName
+        fun addAppRow(entry: WorkspaceAppEntry) {
+            val own = entry.packageName == packageName
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -501,12 +583,12 @@ class OeaFloatingWindowService : AccessibilityService() {
                     cornerRadius = dp(12).toFloat()
                 }
                 setPadding(dp(10), dp(8), dp(10), dp(8))
-                contentDescription = if (own) "Float OEA app $label"
-                else "Open $label in its Pocket window"
+                contentDescription = if (own) "Float OEA app ${entry.label}"
+                else "Open ${entry.label} in its Pocket window"
             }
             row.addView(
                 ImageView(this).apply {
-                    setImageDrawable(info.loadIcon(packageManager))
+                    setImageDrawable(entry.icon)
                     scaleType = ImageView.ScaleType.FIT_CENTER
                 },
                 LinearLayout.LayoutParams(dp(36), dp(36))
@@ -516,7 +598,7 @@ class OeaFloatingWindowService : AccessibilityService() {
                 setPadding(dp(10), 0, 0, 0)
             }
             labels.addView(TextView(this).apply {
-                text = label
+                text = entry.label
                 setTextColor(0xFFF1F8FF.toInt())
                 textSize = 13f
                 maxLines = 1
@@ -533,11 +615,9 @@ class OeaFloatingWindowService : AccessibilityService() {
                 haptic()
                 val result = OeaFloatingWindows.launchInOea(
                     this,
-                    OeaAppInfo(info.activityInfo.packageName, info.activityInfo.name, label)
+                    OeaAppInfo(entry.packageName, entry.className, entry.label)
                 )
                 android.widget.Toast.makeText(this, result.message, android.widget.Toast.LENGTH_LONG).show()
-                // Leave only the app's own window/bubble above other apps, not
-                // the old blue workspace underneath it.
                 if (result.success) hideWindow(animate = true)
             }
             list.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
@@ -560,9 +640,6 @@ class OeaFloatingWindowService : AccessibilityService() {
                 others.forEach { addAppRow(it) }
             }
         }
-        val scroll = ScrollView(this).apply { isFillViewport = true; addView(body) }
-        body.addView(list, LinearLayout.LayoutParams(-1, -2))
-        content.addView(scroll, FrameLayout.LayoutParams(-1, -1))
     }
 
     /** Compact status for direct Pocket windows — no projection mode or status footer. */
@@ -997,24 +1074,43 @@ class OeaFloatingWindowService : AccessibilityService() {
 
     /** Removes the ball, optionally with a short shrink animation. */
     private fun removeBall(animate: Boolean) {
-        val ball = ballRoot ?: return
         val wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
-        val detach = {
-            runCatching { wm?.removeView(ball) }
-            ballRoot = null
-            ballParams = null
+        fadingBallRoot?.let { stale ->
+            fadingBallRoot = null
+            stale.animate().setListener(null).cancel()
+            if (stale.parent != null) runCatching { wm?.removeView(stale) }
         }
-        if (animate) {
+        val ball = ballRoot ?: return
+        val params = ballParams
+        ballRoot = null
+        ballParams = null
+        ball.animate().setListener(null).cancel()
+        var detached = false
+        val detach = {
+            if (!detached) {
+                detached = true
+                if (fadingBallRoot === ball) fadingBallRoot = null
+                if (ball.parent != null) runCatching { wm?.removeView(ball) }
+            }
+        }
+        if (animate && ball.parent != null) {
+            if (params != null) {
+                params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                runCatching { wm?.updateViewLayout(ball, params) }
+            }
+            fadingBallRoot = ball
             ball.animate()
                 .alpha(0f)
                 .scaleX(0.6f)
                 .scaleY(0.6f)
                 .setDuration(140L)
                 .setInterpolator(DecelerateInterpolator())
-                .withEndAction(detach)
+                .setListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: Animator) = detach()
+                    override fun onAnimationCancel(animation: Animator) = detach()
+                })
                 .start()
         } else {
-            ball.animate().cancel()
             detach()
         }
     }

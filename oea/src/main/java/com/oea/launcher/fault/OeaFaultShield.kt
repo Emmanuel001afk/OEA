@@ -13,6 +13,7 @@ import com.oea.launcher.data.OeaDataStore
 import com.oea.launcher.pocket.PocketCrashBarrier
 import java.io.File
 import java.util.concurrent.CopyOnWriteArraySet
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
@@ -86,8 +87,13 @@ object OeaFaultShield {
      * slow mode until the user gives up and reboots.
      */
     private val pendingToken = AtomicLong()
-    @Volatile private var servedToken = 0L
+    private val servedToken = AtomicLong()
+    private val watchdogGate = java.util.concurrent.Semaphore(0)
+    private val rebuildPending = AtomicBoolean(false)
+    private val safeModePending = AtomicBoolean(false)
+    @Volatile private var frozenReportedForToken = -1L
     @Volatile private var lastStallAt = 0L
+    @Volatile private var lastStallWindowAt = 0L
     @Volatile private var installed = false
     @Volatile private var watchdogRunning = false
     @Volatile private var previous: Thread.UncaughtExceptionHandler? = null
@@ -407,26 +413,38 @@ object OeaFaultShield {
                 if (r == null || !OeaFaultShield.value("fault:close", false) { r.closeFrontScreen() }) closeFrontActivity()
             }
 
-            FaultAction.REBUILD_HOME -> main.post {
-                val r = recovery
-                if (r == null || !OeaFaultShield.value("fault:rebuild", false) { r.rebuildHome() }) {
-                    // A failed Home rebuild must never finish the launcher Activity.
-                    // Closing it can make Android forget the active Home surface and
-                    // leave the user at a blank screen or the default-launcher chooser.
-                    homeHealthy = false
-                    safeMode = true
-                    context()?.let { app -> OeaDataStore.get(app).setHomeSafeMode(true) }
-                    val recoveredInSafeMode = r != null &&
-                        OeaFaultShield.value("fault:safe-mode-after-rebuild", false) { r.enterSafeMode() }
-                    if (!recoveredInSafeMode) restartHome()
+            FaultAction.REBUILD_HOME -> if (rebuildPending.compareAndSet(false, true)) {
+                main.post {
+                    try {
+                        val r = recovery
+                        if (r == null || !OeaFaultShield.value("fault:rebuild", false) { r.rebuildHome() }) {
+                            // A failed Home rebuild must never finish the launcher Activity.
+                            // Closing it can make Android forget the active Home surface and
+                            // leave the user at a blank screen or the default-launcher chooser.
+                            homeHealthy = false
+                            safeMode = true
+                            context()?.let { app -> OeaDataStore.get(app).setHomeSafeMode(true) }
+                            val recoveredInSafeMode = r != null &&
+                                OeaFaultShield.value("fault:safe-mode-after-rebuild", false) { r.enterSafeMode() }
+                            if (!recoveredInSafeMode) restartHome()
+                        }
+                    } finally {
+                        rebuildPending.set(false)
+                    }
                 }
             }
 
-            FaultAction.SAFE_MODE -> main.post {
-                safeMode = true
-                context()?.let { app -> OeaDataStore.get(app).setHomeSafeMode(true) }
-                val r = recovery
-                if (r == null || !OeaFaultShield.value("fault:safe-mode", false) { r.enterSafeMode() }) restartHome()
+            FaultAction.SAFE_MODE -> if (safeModePending.compareAndSet(false, true)) {
+                main.post {
+                    try {
+                        safeMode = true
+                        context()?.let { app -> OeaDataStore.get(app).setHomeSafeMode(true) }
+                        val r = recovery
+                        if (r == null || !OeaFaultShield.value("fault:safe-mode", false) { r.enterSafeMode() }) restartHome()
+                    } finally {
+                        safeModePending.set(false)
+                    }
+                }
             }
 
             FaultAction.ESCALATE -> Unit
@@ -513,23 +531,48 @@ object OeaFaultShield {
      * Samples Home's UI thread. A token posted to the main Looper that is not
      * served within [STALL_MS] means something blocked it; the stack says what.
      */
+    private fun advanceServedToken(token: Long) {
+        while (true) {
+            val current = servedToken.get()
+            if (token <= current || servedToken.compareAndSet(current, token)) return
+        }
+    }
+
     private fun startWatchdog() {
         if (watchdogRunning) return
         watchdogRunning = true
         Thread({
             while (true) {
+                if (frontScreen == null) {
+                    // Nobody is viewing an OEA screen; sync tokens so background/doze
+                    // time is never blamed as a UI stall, and sleep without waking main.
+                    advanceServedToken(pendingToken.get())
+                    frozenReportedForToken = -1L
+                    runCatching { watchdogGate.tryAcquire(60L, java.util.concurrent.TimeUnit.SECONDS) }
+                    continue
+                }
                 val token = pendingToken.incrementAndGet()
-                runCatching { main.post { servedToken = token } }
+                runCatching { main.post { advanceServedToken(token) } }
                 Thread.sleep(TICK_MS)
-                val unserved = pendingToken.get() - servedToken
+                if (frontScreen == null) continue
+                val served = servedToken.get()
+                val unserved = (pendingToken.get() - served).coerceAtLeast(0L)
+                if (unserved == 0L) {
+                    frozenReportedForToken = -1L
+                    continue
+                }
                 val verdict = OeaStallPolicy.verdict(unserved)
                 if (verdict != OeaStallPolicy.Verdict.FINE) {
-                    // Start a fresh measurement window. `unserved` already holds the
-                    // duration of this incident, so nothing is lost by moving on — and
-                    // a thread that is still blocked simply accumulates again and is
-                    // reported again when it clears the threshold.
-                    servedToken = pendingToken.get()
-                    recordStall(unserved, verdict)
+                    // Do not advance servedToken here: resetting on STALL prevented a
+                    // continuously blocked thread from ever reaching FROZEN_MS.
+                    if (verdict == OeaStallPolicy.Verdict.FROZEN) {
+                        if (frozenReportedForToken != served) {
+                            frozenReportedForToken = served
+                            recordStall(unserved, verdict)
+                        }
+                    } else {
+                        recordStall(unserved, verdict)
+                    }
                 }
             }
         }, "oea-watchdog").apply {
@@ -576,9 +619,9 @@ object OeaFaultShield {
     }
 
     private fun recordStall(unserved: Long, verdict: OeaStallPolicy.Verdict) {
-        // A game in front legitimately keeps the shared main thread busy with
-        // nothing to do about it, and a paused Home can be idle by design.
-        if (frontIsRecoverableScreen) return
+        // A backgrounded app or a game/recoverable screen in front must not trigger
+        // Home stall recovery.
+        if (frontScreen == null || frontIsRecoverableScreen) return
         // Monotonic elapsed time for the cooldown; wall-clock changes must not
         // disable or flood the Home stall watchdog.
         val elapsedNow = android.os.SystemClock.elapsedRealtime()
@@ -587,7 +630,11 @@ object OeaFaultShield {
         lastStallAt = elapsedNow
         val now = System.currentTimeMillis()
         val frames = runCatching { blockedFrames(mainThread.stackTrace) }.getOrDefault(emptyList())
-        stallRecords.incrementAndGet()
+        if (lastStallWindowAt != 0L && elapsedNow - lastStallWindowAt > 10L * 60_000L) {
+            stallRecords.set(0)
+        }
+        lastStallWindowAt = elapsedNow
+        val count = stallRecords.incrementAndGet()
         val blockedMs = OeaStallPolicy.blockedMs(unserved)
         val record = OeaFaultRecord(
             at = now,
@@ -606,21 +653,21 @@ object OeaFaultShield {
             // that fails the existing escalation takes over.
             action = when {
                 frozen -> FaultAction.REBUILD_HOME
-                stallRecords.get() >= 3 -> FaultAction.SAFE_MODE
+                count >= 3 -> FaultAction.SAFE_MODE
                 else -> FaultAction.CONTAIN
             },
             reason = when {
                 frozen -> "the launcher stopped responding; rebuilding Home from its saved layout"
-                stallRecords.get() >= 3 -> "repeated stalls; optional subsystems will be skipped"
+                count >= 3 -> "repeated stalls; optional subsystems will be skipped"
                 else -> "recorded for diagnosis"
             },
-            repeats = stallRecords.get()
+            repeats = count
 )
         OeaFaultLog.record(record)
         publish(record)
         when {
             frozen -> act(FaultAction.REBUILD_HOME)
-            stallRecords.get() >= 3 -> act(FaultAction.SAFE_MODE)
+            count >= 3 -> act(FaultAction.SAFE_MODE)
         }
     }
 
@@ -645,6 +692,8 @@ object OeaFaultShield {
                 frontScreen = activity
                 frontIsGame = isGameActivity(activity)
                 frontIsRecoverableScreen = isRecoverableOeaActivity(activity)
+                advanceServedToken(pendingToken.get())
+                if (watchdogGate.availablePermits() == 0) watchdogGate.release()
             }
 
             override fun onActivityPaused(activity: Activity) {

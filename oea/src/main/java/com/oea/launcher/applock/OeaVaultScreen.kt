@@ -59,9 +59,10 @@ internal class OeaVaultScreen(
 
     /** Draws the vault, or the PIN prompt when it is still locked. */
     fun attach() {
-        // Anything a killed process left decrypted in the cache goes before the list is
-        // drawn, so the vault never starts by showing a file it was supposed to forget.
-        OeaVault.sweepLeftovers(host.applicationContext)
+        // Sweep any decrypted cache leftovers off the UI thread so opening the vault
+        // never blocks a frame on filesystem deletes.
+        val appContext = host.applicationContext
+        runCatching { worker.execute { OeaVault.sweepLeftovers(appContext) } }
         content.removeAllViews()
         banner()
         val known = pin
@@ -344,6 +345,11 @@ internal class OeaVaultScreen(
     /** Called when this screen is dropped, so no decrypted copy outlives it. */
     fun release() {
         releaseMedia()
+    }
+
+    fun dispose() {
+        releaseMedia()
+        worker.shutdownNow()
     }
 
     private fun previewChrome(title: String, status: android.widget.TextView?) {

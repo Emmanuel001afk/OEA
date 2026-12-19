@@ -22,6 +22,7 @@ import android.hardware.TriggerEventListener
 import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
@@ -44,6 +45,9 @@ import com.oea.launcher.data.OeaDataStore
  */
 class OeaWakeService : Service() {
     private val main = Handler(Looper.getMainLooper())
+    private val sensorLock = Any()
+    private var sensorThread: HandlerThread? = null
+    @Volatile private var sensorHandler: Handler? = null
     private var sensorManager: SensorManager? = null
     private var proximity: Sensor? = null
     private var lift: Sensor? = null
@@ -55,15 +59,26 @@ class OeaWakeService : Service() {
     private var listeningScreenOff: Boolean? = null
     private var receiverRegistered = false
 
+    private fun postSensor(block: () -> Unit) {
+        val h = sensorHandler ?: return
+        h.post(block)
+    }
+
+    private val rearmLiftRunnable = Runnable {
+        if (listening && listeningScreenOff == true && !isScreenInteractive()) armLift()
+    }
+
     private val coverLockTimeout = Runnable {
         if (!coverToLockAllowed() || listeningScreenOff != false || !lastCovered) {
             coverLockDetector.reset()
             return@Runnable
         }
         if (coverLockDetector.shouldLock(SystemClock.elapsedRealtime())) {
-            when (OeaPower.lockScreen(this)) {
-                OeaPower.LockResult.LOCKED -> Log.i(TAG, "Screen-on proximity cover locked the phone")
-                OeaPower.LockResult.NEEDS_SETUP -> Log.e(TAG, "Cover-to-lock recognized, but locking needs OEA Assistant or Device Admin FORCE_LOCK")
+            main.post {
+                when (OeaPower.lockScreen(this)) {
+                    OeaPower.LockResult.LOCKED -> Log.i(TAG, "Screen-on proximity cover locked the phone")
+                    OeaPower.LockResult.NEEDS_SETUP -> Log.e(TAG, "Cover-to-lock recognized, but locking needs OEA Assistant or Device Admin FORCE_LOCK")
+                }
             }
         }
     }
@@ -76,7 +91,7 @@ class OeaWakeService : Service() {
             lastCovered = covered
             val store = OeaDataStore.get(this@OeaWakeService)
             if (inCall()) {
-                main.removeCallbacks(coverLockTimeout)
+                sensorHandler?.removeCallbacks(coverLockTimeout)
                 coverLockDetector.reset()
                 if (!covered && isScreenInteractive()) {
                     coverLockDetector.onReading(covered = false, nowMs = SystemClock.elapsedRealtime())
@@ -87,13 +102,13 @@ class OeaWakeService : Service() {
             val screenOff = listeningScreenOff ?: !isScreenInteractive()
             if (!screenOff) {
                 if (!coverToLockAllowed()) {
-                    main.removeCallbacks(coverLockTimeout)
+                    sensorHandler?.removeCallbacks(coverLockTimeout)
                     coverLockDetector.reset()
                     return
                 }
                 val started = coverLockDetector.onReading(covered, SystemClock.elapsedRealtime())
-                if (started) main.postDelayed(coverLockTimeout, OeaCoverLockDetector.HOLD_MS)
-                if (!coverLockDetector.isArmed) main.removeCallbacks(coverLockTimeout)
+                if (started) sensorHandler?.postDelayed(coverLockTimeout, OeaCoverLockDetector.HOLD_MS)
+                if (!coverLockDetector.isArmed) sensorHandler?.removeCallbacks(coverLockTimeout)
                 return
             }
 
@@ -103,8 +118,8 @@ class OeaWakeService : Service() {
             // Screen-off hold gestures remain separate from the screen-on cover-to-lock action.
             val result = detector?.onReading(covered, SystemClock.elapsedRealtime(), screenOffBound = offBound)
             when (if (landscapeOrientation && result == OeaWaveDetector.Result.OFF) OeaWaveDetector.Result.NONE else result) {
-                OeaWaveDetector.Result.ON -> if (bound) wake("wave")
-                OeaWaveDetector.Result.OFF -> if (offBound) offGesture()
+                OeaWaveDetector.Result.ON -> if (bound) main.post { wake("wave") }
+                OeaWaveDetector.Result.OFF -> if (offBound) main.post { offGesture() }
                 else -> Unit
             }
         }
@@ -128,7 +143,7 @@ class OeaWakeService : Service() {
 
     private val liftListener = object : SensorEventListener {
         override fun onSensorChanged(event: SensorEvent) {
-            if (listeningScreenOff == true && !isScreenInteractive() && !inCall() && !pocketCovered()) wake("lift")
+            if (listeningScreenOff == true && !isScreenInteractive() && !inCall() && !pocketCovered()) main.post { wake("lift") }
         }
 
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
@@ -136,9 +151,12 @@ class OeaWakeService : Service() {
 
     private val liftTrigger = object : TriggerEventListener() {
         override fun onTrigger(event: TriggerEvent?) {
-            if (listeningScreenOff == true && !isScreenInteractive() && !inCall() && !pocketCovered()) wake("lift")
-            // One-shot sensors disarm after firing; re-arm only while still in screen-off mode.
-            main.postDelayed({ if (listening && listeningScreenOff == true && !isScreenInteractive()) armLift() }, 1_500L)
+            postSensor {
+                if (listeningScreenOff == true && !isScreenInteractive() && !inCall() && !pocketCovered()) main.post { wake("lift") }
+                // One-shot sensors disarm after firing; re-arm only while still in screen-off mode.
+                sensorHandler?.removeCallbacks(rearmLiftRunnable)
+                sensorHandler?.postDelayed(rearmLiftRunnable, 1_500L)
+            }
         }
     }
 
@@ -147,9 +165,9 @@ class OeaWakeService : Service() {
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
-                Intent.ACTION_SCREEN_OFF -> refreshListening(screenOff = true)
-                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> refreshListening(screenOff = false)
-                Intent.ACTION_CONFIGURATION_CHANGED -> refreshListening()
+                Intent.ACTION_SCREEN_OFF -> postSensor { refreshListening(screenOff = true) }
+                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> postSensor { refreshListening(screenOff = false) }
+                Intent.ACTION_CONFIGURATION_CHANGED -> postSensor { refreshListening() }
             }
         }
     }
@@ -206,7 +224,12 @@ class OeaWakeService : Service() {
             else registerReceiver(screenReceiver, filter)
             true
         }.getOrDefault(false)
-        reloadSettings()
+        synchronized(sensorLock) {
+            val thread = HandlerThread("oea-wake-sensor").apply { start() }
+            sensorThread = thread
+            sensorHandler = Handler(thread.looper)
+        }
+        postSensor { reloadSettingsLocked(notify = false) }
     }
 
     private fun fallbackNotification(): Notification {
@@ -263,18 +286,39 @@ class OeaWakeService : Service() {
     }
 
     override fun onDestroy() {
-        stopListening()
         if (receiverRegistered) runCatching { unregisterReceiver(screenReceiver) }
         receiverRegistered = false
         main.removeCallbacksAndMessages(null)
         if (instance === this) instance = null
         running = false
+        val threadToQuit: HandlerThread?
+        val handlerToDrain: Handler?
+        synchronized(sensorLock) {
+            handlerToDrain = sensorHandler
+            threadToQuit = sensorThread
+            sensorHandler = null
+            sensorThread = null
+        }
+        if (handlerToDrain != null && threadToQuit != null) {
+            handlerToDrain.removeCallbacksAndMessages(null)
+            handlerToDrain.post {
+                stopListening()
+                runCatching { threadToQuit.quitSafely() }
+            }
+        } else {
+            stopListening()
+            runCatching { threadToQuit?.quitSafely() }
+        }
         super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     fun reloadSettings() {
+        postSensor { reloadSettingsLocked(notify = true) }
+    }
+
+    private fun reloadSettingsLocked(notify: Boolean) {
         if (!OeaPower.wakeFeaturesOn(this)) {
             stopListening()
             stopSelf()
@@ -291,8 +335,10 @@ class OeaWakeService : Service() {
         detector = OeaWaveDetector(OeaPower.sensitivity(this), OeaPower.requireTwoWaves(this), OeaPower.pocketGuard(this))
         stopListening()
         startListening()
-        runCatching { getSystemService(NotificationManager::class.java)?.notify(NOTIFICATION_ID, notification()) }
-            .onFailure { Log.w(TAG, "Could not refresh wake-gesture notification", it) }
+        if (notify) {
+            runCatching { getSystemService(NotificationManager::class.java)?.notify(NOTIFICATION_ID, notification()) }
+                .onFailure { Log.w(TAG, "Could not refresh wake-gesture notification", it) }
+        }
     }
 
     private fun isScreenInteractive(): Boolean =
@@ -349,16 +395,21 @@ class OeaWakeService : Service() {
         lastCovered = false
         detector?.reset(SystemClock.elapsedRealtime(), coveredNow = false)
         coverLockDetector.reset()
+        val callbackHandler = sensorHandler
         if (listenForProximity) {
             proximity?.let { sensor ->
-                runCatching { sm.registerListener(proximityListener, sensor, SensorManager.SENSOR_DELAY_NORMAL) }
-                    .onFailure { Log.w(TAG, "Proximity sensor unavailable", it) }
+                runCatching {
+                    if (callbackHandler != null) sm.registerListener(proximityListener, sensor, SensorManager.SENSOR_DELAY_NORMAL, callbackHandler)
+                    else sm.registerListener(proximityListener, sensor, SensorManager.SENSOR_DELAY_NORMAL)
+                }.onFailure { Log.w(TAG, "Proximity sensor unavailable", it) }
             }
         }
         if (listenForOrientation) {
             accelerometer?.let { sensor ->
-                runCatching { sm.registerListener(orientationListener, sensor, SensorManager.SENSOR_DELAY_NORMAL) }
-                    .onFailure { Log.w(TAG, "Orientation sensor unavailable; landscape guard may be limited", it) }
+                runCatching {
+                    if (callbackHandler != null) sm.registerListener(orientationListener, sensor, SensorManager.SENSOR_DELAY_NORMAL, callbackHandler)
+                    else sm.registerListener(orientationListener, sensor, SensorManager.SENSOR_DELAY_NORMAL)
+                }.onFailure { Log.w(TAG, "Orientation sensor unavailable; landscape guard may be limited", it) }
             }
         }
         if (listenForLift) armLift()
@@ -368,14 +419,17 @@ class OeaWakeService : Service() {
         if (listeningScreenOff != true || isScreenInteractive()) return
         val sm = sensorManager ?: return
         val sensor = lift ?: return
+        val callbackHandler = sensorHandler
         runCatching {
             if (sensor.reportingMode == Sensor.REPORTING_MODE_ONE_SHOT) sm.requestTriggerSensor(liftTrigger, sensor)
+            else if (callbackHandler != null) sm.registerListener(liftListener, sensor, SensorManager.SENSOR_DELAY_NORMAL, callbackHandler)
             else sm.registerListener(liftListener, sensor, SensorManager.SENSOR_DELAY_NORMAL)
         }.onFailure { Log.w(TAG, "Lift sensor could not be armed", it) }
     }
 
     private fun stopListening() {
-        main.removeCallbacks(coverLockTimeout)
+        sensorHandler?.removeCallbacks(coverLockTimeout)
+        sensorHandler?.removeCallbacks(rearmLiftRunnable)
         coverLockDetector.reset()
         val wasListening = listening
         listening = false

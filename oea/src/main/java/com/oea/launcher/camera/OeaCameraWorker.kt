@@ -157,24 +157,29 @@ class OeaCameraWorker(
 
     override fun isOpen(): Boolean = device != null
 
+    private val maxZoomCache = java.util.concurrent.ConcurrentHashMap<Boolean, Float>()
+    private val hasFacingCache = java.util.concurrent.ConcurrentHashMap<Boolean, Boolean>()
+
     /**
      * The furthest this lens will crop, read from the camera service without
      * opening the camera. The zoom row is built from this, so it can stop
      * offering 4× on a lens that ends at 2×.
      */
     override fun maxZoomFor(wantFront: Boolean): Float {
+        maxZoomCache[wantFront]?.let { return it }
         val cm = manager ?: runCatching { activity.getSystemService(CameraManager::class.java) }.getOrNull() ?: return 4f
         val id = pickCameraId(cm, wantFront) ?: return 4f
         val zoom = runCatching {
             cm.getCameraCharacteristics(id).get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM)
         }.getOrNull()
-        return (zoom ?: 4f).coerceAtLeast(1f)
+        return (zoom ?: 4f).coerceAtLeast(1f).also { if (zoom != null) maxZoomCache[wantFront] = it }
     }
 
     /** Whether this phone has a lens facing the way asked. */
     override fun hasFacing(wantFront: Boolean): Boolean {
+        hasFacingCache[wantFront]?.let { return it }
         val cm = manager ?: runCatching { activity.getSystemService(CameraManager::class.java) }.getOrNull() ?: return false
-        return pickCameraId(cm, wantFront) != null
+        return (pickCameraId(cm, wantFront) != null).also { hasFacingCache[wantFront] = it }
     }
 
     override fun start() {

@@ -58,6 +58,7 @@ class OeaGlassDrawable(
     private val sheen = Paint(Paint.ANTI_ALIAS_FLAG)
     private val glow = Paint(Paint.ANTI_ALIAS_FLAG)
     private val grain = Paint(Paint.ANTI_ALIAS_FLAG).apply { shader = noiseShader() }
+    private val paints = arrayOf(body, grain, sheen, glow, lens, rim, outer)
     private val rect = RectF()
     private var alphaValue = 255
 
@@ -109,15 +110,15 @@ class OeaGlassDrawable(
     fun setCaustics(enabled: Boolean) {
         if (enabled == causticsOn) return
         causticsOn = enabled
-        if (enabled) startCaustics() else stopCaustics()
+        if (enabled && isVisible && callback != null) startCaustics() else stopCaustics()
         invalidateSelf()
     }
 
     private fun startCaustics() {
-        if (causticsCallback != null) return
-        val callback = object : android.view.Choreographer.FrameCallback {
+        if (!causticsOn || !isVisible || callback == null || causticsCallback != null) return
+        val frameCallback = object : android.view.Choreographer.FrameCallback {
             override fun doFrame(frameTimeNanos: Long) {
-                if (!causticsOn) {
+                if (!causticsOn || !isVisible || callback == null) {
                     causticsCallback = null
                     return
                 }
@@ -133,20 +134,21 @@ class OeaGlassDrawable(
                 android.view.Choreographer.getInstance().postFrameCallback(this)
             }
         }
-        causticsCallback = callback
-        runCatching { android.view.Choreographer.getInstance().postFrameCallback(callback) }
+        causticsCallback = frameCallback
+        runCatching { android.view.Choreographer.getInstance().postFrameCallback(frameCallback) }
             .onFailure { causticsCallback = null }
     }
 
     private fun stopCaustics() {
-        val callback = causticsCallback ?: return
+        val frameCallback = causticsCallback ?: return
         causticsCallback = null
-        runCatching { android.view.Choreographer.getInstance().removeFrameCallback(callback) }
+        runCatching { android.view.Choreographer.getInstance().removeFrameCallback(frameCallback) }
     }
 
     override fun setVisible(visible: Boolean, restart: Boolean): Boolean {
-        if (!visible) stopCaustics() else if (causticsOn) startCaustics()
-        return super.setVisible(visible, restart)
+        val changed = super.setVisible(visible, restart)
+        if (!visible) stopCaustics() else if (causticsOn && callback != null) startCaustics()
+        return changed
     }
 
     override fun onBoundsChange(bounds: Rect) {
@@ -162,13 +164,18 @@ class OeaGlassDrawable(
         if (w <= 0f || h <= 0f) return
         val travel = w * 1.6f
         val x = -w * 0.3f + travel * causticsPhase
-        sheen.shader = LinearGradient(
-            x - w * 0.5f, 0f, x + w * 0.5f, h,
-            causticStops(),
-            CAUSTIC_STOPS, Shader.TileMode.CLAMP
-)
-        canvas.drawRoundRect(rect, radiusWithBend(h), radiusWithBend(h), sheen)
-        sheen.shader = null
+        val previousShader = sheen.shader
+        try {
+            sheen.shader = LinearGradient(
+                x - w * 0.5f, 0f, x + w * 0.5f, h,
+                causticStops(),
+                CAUSTIC_STOPS, Shader.TileMode.CLAMP
+            )
+            val corner = radiusWithBend(h)
+            canvas.drawRoundRect(rect, corner, corner, sheen)
+        } finally {
+            sheen.shader = previousShader
+        }
     }
 
     private fun tintOrAccent(): Int = if (tint != 0) tint else fill
@@ -257,7 +264,7 @@ class OeaGlassDrawable(
         val b = bounds
         if (b.isEmpty) return
         val r = min(radius, min(b.height() / 2f, b.width() / 2f))
-        listOf(body, grain, sheen, glow, lens, rim, outer).forEach { it.alpha = alphaValue }
+        for (paint in paints) paint.alpha = alphaValue
 
         // A motion bend squashes the pane vertically around its centre: the
         // cheapest convincing way to say "fluid" rather than "card".
@@ -320,7 +327,7 @@ class OeaGlassDrawable(
     }
 
     override fun setColorFilter(colorFilter: ColorFilter?) {
-        listOf(body, grain, sheen, glow, lens, rim, outer).forEach { it.colorFilter = colorFilter }
+        for (paint in paints) paint.colorFilter = colorFilter
         invalidateSelf()
     }
 
