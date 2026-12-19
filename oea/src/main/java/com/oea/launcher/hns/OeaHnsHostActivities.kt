@@ -13,6 +13,7 @@ import android.text.TextUtils
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -29,6 +30,7 @@ import com.oea.launcher.ui.OeaInsets
 import com.oea.launcher.ui.OeaKit
 import com.oea.launcher.ui.OeaPalette
 import com.oea.launcher.ui.OeaTheme
+import kotlin.math.abs
 
 /** Full-screen Pocket / native OEA multitasking host. Real clones never use it. */
 class OeaHnsHostActivity : Activity() {
@@ -396,41 +398,7 @@ class OeaHnsSplitActivity : Activity() {
             onActive = { backTargetsTop = false }
         )
 
-        // Draggable divider with Swap pill
-        val divider = FrameLayout(this).apply {
-            setBackgroundColor(palette.cardHigh)
-            val handle = LinearLayout(this@OeaHnsSplitActivity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER
-                background = GradientDrawable().apply {
-                    cornerRadius = kit.dp(10).toFloat()
-                    setColor(palette.card)
-                    setStroke(kit.dp(1), palette.stroke)
-                }
-                setPadding(kit.dp(10), kit.dp(2), kit.dp(10), kit.dp(2))
-                addView(
-                    TextView(this@OeaHnsSplitActivity).apply {
-                        text = "⇅ Swap"
-                        textSize = 11f
-                        typeface = Typeface.DEFAULT_BOLD
-                        setTextColor(palette.textSecondary)
-                        setOnClickListener {
-                            val tmp = topId
-                            topId = bottomId
-                            bottomId = tmp
-                            // Re-attach the live controllers in opposite slots;
-                            // remounting would reset both apps to their launchers.
-                            val previousTop = topController
-                            topController = bottomController
-                            bottomController = previousTop
-                            renderSplit(reuseControllers = true)
-                        }
-                    }
-                )
-            }
-            addView(handle, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
-        }
-
+        // Draggable divider with Swap pill.
         fun applyWeights(ratio: Float) {
             val clamped = ratio.coerceIn(0.20f, 0.80f)
             splitRatio = clamped
@@ -447,15 +415,126 @@ class OeaHnsSplitActivity : Activity() {
             root.requestLayout()
         }
 
+        fun swapPanes() {
+            val tmp = topId
+            topId = bottomId
+            bottomId = tmp
+            // Re-attach the live controllers in opposite slots;
+            // remounting would reset both apps to their launchers.
+            val previousTop = topController
+            topController = bottomController
+            bottomController = previousTop
+            renderSplit(reuseControllers = true)
+        }
+
+        // One drag state for the whole divider: a gesture may start on the
+        // Swap pill (the only comfortable grab target) or on the thin strip
+        // beside it, and both have to resize.
+        val dragSlop = ViewConfiguration.get(this).scaledTouchSlop
+        var dragStartX = 0f
+        var dragStartY = 0f
+        var dragSeeded = false
+        var dragActive = false
+        fun seedDrag(ev: MotionEvent) {
+            dragStartX = ev.rawX
+            dragStartY = ev.rawY
+            dragSeeded = true
+            dragActive = false
+        }
+        /** True once the gesture crossed the slop; applies the ratio while dragging. */
+        fun moveDrag(ev: MotionEvent): Boolean {
+            if (!dragSeeded) return false
+            if (!dragActive) {
+                val dx = ev.rawX - dragStartX
+                val dy = ev.rawY - dragStartY
+                if (abs(dx) <= dragSlop && abs(dy) <= dragSlop) return false
+                dragActive = true
+            }
+            val location = IntArray(2).also(root::getLocationOnScreen)
+            applyWeights(
+                OeaSplitLauncher.paneRatioForTouch(
+                    rawPosition = if (landscape) ev.rawX - location[0] else ev.rawY - location[1],
+                    viewSize = if (landscape) root.width else root.height,
+                    contentStart = if (landscape) root.paddingLeft else root.paddingTop,
+                    contentEnd = if (landscape) root.paddingRight else root.paddingBottom,
+                    dividerSize = kit.dp(26)
+                )
+            )
+            return true
+        }
+        fun endDrag() {
+            dragSeeded = false
+            dragActive = false
+        }
+
+        // The pill used to be a plain clickable TextView covering the divider's
+        // only grab target: every drag that started on it was eaten by the
+        // button (a slow one could even fire Swap on release), so the divider
+        // was effectively undraggable. The handle now intercepts a past-slop
+        // MOVE — the pill receives CANCEL instead of a click — while a tap
+        // without movement still swaps.
+        val divider = FrameLayout(this).apply {
+            setBackgroundColor(palette.cardHigh)
+            val handle = object : LinearLayout(this@OeaHnsSplitActivity) {
+                override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+                    when (ev.actionMasked) {
+                        MotionEvent.ACTION_DOWN -> seedDrag(ev)
+                        MotionEvent.ACTION_MOVE -> if (moveDrag(ev)) return true
+                        else -> Unit
+                    }
+                    return false
+                }
+            }.apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+                background = GradientDrawable().apply {
+                    cornerRadius = kit.dp(10).toFloat()
+                    setColor(palette.card)
+                    setStroke(kit.dp(1), palette.stroke)
+                }
+                setPadding(kit.dp(10), kit.dp(2), kit.dp(10), kit.dp(2))
+                addView(
+                    TextView(this@OeaHnsSplitActivity).apply {
+                        text = "⇅ Swap"
+                        textSize = 11f
+                        typeface = Typeface.DEFAULT_BOLD
+                        setTextColor(palette.textSecondary)
+                        contentDescription = "Swap panes, or drag to resize"
+                        setOnClickListener { swapPanes() }
+                    }
+                )
+                setOnTouchListener { _, ev ->
+                    when (ev.actionMasked) {
+                        MotionEvent.ACTION_MOVE -> {
+                            moveDrag(ev)
+                            true
+                        }
+                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                            endDrag()
+                            true
+                        }
+                        else -> true
+                    }
+                }
+            }
+            addView(handle, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+        }
+
         divider.setOnTouchListener { _, ev ->
-            if (ev.actionMasked == MotionEvent.ACTION_MOVE) {
-                val location = IntArray(2).also(root::getLocationOnScreen)
-                val total = (if (landscape) root.width else root.height).coerceAtLeast(1)
-                val pos = if (landscape) ev.rawX - location[0] else ev.rawY - location[1]
-                applyWeights(pos / total.toFloat())
-                true
-            } else {
-                true
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    seedDrag(ev)
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    moveDrag(ev)
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    endDrag()
+                    true
+                }
+                else -> true
             }
         }
 
@@ -676,12 +755,17 @@ class OeaHnsSplitActivity : Activity() {
         private const val STATE_BOTTOM = "state_bottom"
         private const val STATE_RATIO = "state_ratio"
 
-        fun open(context: Context, firstTargetId: String, secondTargetId: String) {
+        fun open(context: Context, firstTargetId: String, secondTargetId: String): Boolean {
             val intent = Intent(context, OeaHnsSplitActivity::class.java)
                 .putExtra(EXTRA_TOP_TARGET_ID, firstTargetId)
                 .putExtra(EXTRA_BOTTOM_TARGET_ID, secondTargetId)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            runCatching { context.startActivity(intent) }
+            return runCatching {
+                context.startActivity(intent)
+                true
+            }.onFailure {
+                OeaFaultShield.note("hns.split-open", it)
+            }.getOrDefault(false)
         }
     }
 }

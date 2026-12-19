@@ -559,10 +559,16 @@ object OeaHnsApp {
         buttons.addView(kit.tonalButton("Split Two Apps", R.drawable.oic_splitscreen) {
             OeaOriginalAppPicker.show(host, kit, worker, OeaAppPickPurpose.MULTITASK) { firstApp ->
                 val first = OeaFloatingWindows.resolveTarget(host, firstApp)
-                if (first == null) { onToast("Choose an original app, not a clone."); return@show }
+                if (first == null) {
+                    onToast(OeaFloatingWindows.unavailableReason(host, firstApp))
+                    return@show
+                }
                 OeaOriginalAppPicker.show(host, kit, worker, OeaAppPickPurpose.MULTITASK) { secondApp ->
                     val second = OeaFloatingWindows.resolveTarget(host, secondApp)
-                    if (second == null) { onToast("Choose an original app, not a clone."); return@show }
+                    if (second == null) {
+                        onToast(OeaFloatingWindows.unavailableReason(host, secondApp))
+                        return@show
+                    }
                     onToast(OeaSplitLauncher.launchTargets(host, first, second).message)
                 }
             }

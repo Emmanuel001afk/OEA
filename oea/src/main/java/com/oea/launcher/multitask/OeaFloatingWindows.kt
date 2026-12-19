@@ -47,17 +47,25 @@ object OeaFloatingWindows {
     /** True when the user wants the floating window on. */
     fun enabled(context: Context) = prefs(context).getBoolean(KEY_ENABLED, false)
 
-    /** Resolves only ORIGINAL apps. A real clone is deliberately not a Float/Split target. */
+    /**
+     * Resolves only ORIGINAL apps. A real clone is deliberately not a Float/Split target.
+     *
+     * No label is passed: [PocketStore.ensure] resolves the real label and the
+     * launchable class from PackageManager for a blank entry. A package-tail
+     * label ("whatsapp", "w4b") used to be stored as the row's display name
+     * and then shown as the float title bar and split pane strip for the
+     * row's whole life. Callers that hand this raw package names must have
+     * verified the package is installed and launchable themselves.
+     */
     fun resolveTargetByPackage(
         context: Context,
-        packageName: String,
-        label: String
+        packageName: String
     ): OeaMultitaskTarget? {
         if (packageName.isBlank() || packageName == context.packageName ||
             packageName.startsWith(OeaAxmlPatcher.CLONE_PACKAGE_ROOT) ||
             OeaHnsStore.findByInstalledPackage(context, packageName) != null
         ) return null
-        return OeaMultitaskTarget.fromPocket(PocketStore.ensure(context, packageName, "", label))
+        return OeaMultitaskTarget.fromPocket(PocketStore.ensure(context, packageName, "", ""))
     }
 
     fun resolveTarget(context: Context, app: OeaAppInfo): OeaMultitaskTarget? {
@@ -77,16 +85,27 @@ object OeaFloatingWindows {
 
     fun launchDefault(context: Context, app: OeaAppInfo): Result = launchInOea(context, app)
 
+    /**
+     * Why [app] cannot be a Float/Split target. Call only when [resolveTarget]
+     * returned null for it — the two failures are not the same thing, and
+     * telling the user to "choose the original app" of an OEA screen that has
+     * no original is a wrong answer.
+     */
+    fun unavailableReason(context: Context, app: OeaAppInfo): String =
+        unavailableReason(context.packageName, app)
+
+    /** Pure variant for JVM tests: [hostPackage] is OEA's own package name. */
+    internal fun unavailableReason(hostPackage: String, app: OeaAppInfo): String =
+        if (app.packageName == hostPackage && OeaHnsStore.cloneIdFromClass(app.className) == null) {
+            "${app.label} is an Activity-only OEA screen. Open it normally; mountable OEA mini-apps are listed for Float/Split."
+        } else {
+            "${app.label} is a real installed clone. Open it directly; choose the original app for Pocket Float or Split."
+        }
+
     /** OEA-engine float door shared by Home, Overview, Pocket and the workspace. */
     fun launchInOea(context: Context, app: OeaAppInfo): Result {
-        val target = resolveTarget(context, app) ?: return Result(
-            false,
-            if (app.packageName == context.packageName && OeaHnsStore.cloneIdFromClass(app.className) == null) {
-                "${app.label} is an Activity-only OEA screen. Open it normally; mountable OEA mini-apps are listed for Float/Split."
-            } else {
-                "${app.label} is a real installed clone. Open it directly; choose the original app for Pocket Float or Split."
-            }
-        )
+        val target = resolveTarget(context, app)
+            ?: return Result(false, unavailableReason(context, app))
         return launchTarget(context, target)
     }
 

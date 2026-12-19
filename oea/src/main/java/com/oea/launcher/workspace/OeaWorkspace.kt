@@ -2233,7 +2233,17 @@ class OeaWorkspace(context: Context) : FrameLayout(context) {
 
     internal fun launchPair(folder: OeaWorkspaceStore.Folder) {
         val members = folder.members.mapNotNull(appsByKey::get)
-        if (members.size < 2) return
+        if (members.size < 2) {
+            // A pair whose second app was uninstalled or hidden used to open
+            // nothing at all — a tap with no reaction, for ever. Name the
+            // state instead; the package is all that is left to name an
+            // app that is no longer installed.
+            val missing = folder.members
+                .filter { it !in appsByKey }
+                .map { it.substringBefore('/') }
+            toast(OeaSplitLauncher.pairUnavailableMessage(missing))
+            return
+        }
         val (a, b) = members[0] to members[1]
         fun go() {
             // The app-entry form resolves each side to the component OEA holds

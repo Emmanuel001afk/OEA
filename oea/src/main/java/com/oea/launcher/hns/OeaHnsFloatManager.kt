@@ -971,6 +971,28 @@ object OeaHnsFloatManager {
         OeaHnsFloatHostActivity.release()
     }
 
+    /**
+     * Closes every float hosted on the "OEA Floating Window" accessibility
+     * service's overlay window. The service is one of the two hosts for
+     * embedded floats; Android unbinds it when the switch is turned off or the
+     * system stops it, and windows of TYPE_ACCESSIBILITY_OVERLAY exist on that
+     * service's authority. Sessions kept in the list after an unbind are
+     * invisible zombies: their close button is gone with the window, yet they
+     * still hold a slot of [MAX_WINDOWS], keep the foreground keep-alive
+     * running and keep their guests mounted — "All 3 slots are open. Close one
+     * first" with nothing on screen to close. Floats hosted by "Display over
+     * other apps" (TYPE_APPLICATION_OVERLAY) do not depend on the service and
+     * are kept.
+     */
+    fun closeAccessibilityHosted(context: Context) {
+        val hosted = synchronized(sessions) {
+            sessions.filter {
+                it.windowParams.type == WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+            }
+        }
+        hosted.forEach { closeSession(context, it) }
+    }
+
     private fun installDragTouch(ctx: Context, handle: View, session: FloatingSession) {
         val slop = ViewConfiguration.get(ctx).scaledTouchSlop
         var downX = 0f
