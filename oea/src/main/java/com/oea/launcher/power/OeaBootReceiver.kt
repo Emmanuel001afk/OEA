@@ -19,22 +19,32 @@ import com.oea.launcher.perf.OeaLowMode
  */
 class OeaBootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        OeaFaultShield.guard("boot:restore") {
-            val action = intent.action
-            Log.i(TAG, "Boot/restore received: $action")
-            // Restore backup prefs if OEM wiped oea_power
-            OeaPower.restoreIfNeeded(context)
-            // Restore wake service based on current (possibly restored) settings
-            OeaPower.syncWakeService(context)
-            // Restore Low mode monitoring
-            try { OeaLowMode.observe(context.applicationContext) } catch (_: Throwable) {}
-            try { if (OeaLowMode.active(context)) OeaLowMode.apply(context) } catch (_: Throwable) {}
-            // Restore island overlay if still allowed
-            try { com.oea.launcher.workspace.OeaDynamicIslandOverlayService.ensureRunning(context) } catch (_: Throwable) {}
+        val action = intent.action
+        val app = context.applicationContext
+        val pending = runCatching { goAsync() }.getOrNull()
+        worker.execute {
+            try {
+                OeaFaultShield.guard("boot:restore") {
+                    Log.i(TAG, "Boot/restore received: $action")
+                    OeaPower.restoreIfNeeded(app)
+                    try { OeaLowMode.observe(app) } catch (_: Throwable) {}
+                    if (OeaLowMode.active(app)) {
+                        try { OeaLowMode.apply(app) } catch (_: Throwable) {}
+                    } else {
+                        try { OeaPower.syncWakeService(app) } catch (_: Throwable) {}
+                        try { com.oea.launcher.workspace.OeaDynamicIslandOverlayService.ensureRunning(app) } catch (_: Throwable) {}
+                    }
+                }
+            } finally {
+                runCatching { pending?.finish() }
+            }
         }
     }
 
     companion object {
         private const val TAG = "OeaBoot"
+        private val worker = java.util.concurrent.Executors.newSingleThreadExecutor { task ->
+            Thread(task, "oea-boot-restore").apply { isDaemon = true }
+        }
     }
 }

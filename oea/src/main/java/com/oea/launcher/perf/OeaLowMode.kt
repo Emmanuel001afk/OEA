@@ -58,9 +58,10 @@ object OeaLowMode {
 
     fun setEnabled(context: Context, enabled: Boolean, automatic: Boolean = false) {
         val store = OeaDataStore.get(context)
+        val wasAutoEngaged = store.lowModeAutoEngaged()
         store.setLowModeEnabled(enabled)
         store.setLowModeAutoEngaged(automatic && enabled)
-        apply(context)
+        applyInternal(context, restoreAutoDnd = wasAutoEngaged)
     }
 
     fun engagedAutomatically(context: Context): Boolean =
@@ -92,6 +93,19 @@ object OeaLowMode {
     }
 
     fun apply(context: Context) {
+        applyInternal(context, restoreAutoDnd = OeaDataStore.get(context).lowModeAutoEngaged())
+    }
+
+    private fun applyInternal(context: Context, restoreAutoDnd: Boolean) {
+        val app = context.applicationContext
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            worker.execute { applyNow(app, restoreAutoDnd) }
+        } else {
+            applyNow(app, restoreAutoDnd)
+        }
+    }
+
+    private fun applyNow(context: Context, restoreAutoDnd: Boolean) {
         val store = OeaDataStore.get(context)
         val on = store.lowModeEnabled()
         val tier = tier(context)
@@ -112,26 +126,18 @@ object OeaLowMode {
         OeaFaultShield.guard("low-mode:apps") { applySuspension(context) }
         OeaFaultShield.guard("low-mode:dnd") {
             if (on && tier == Tier.EXTREME) {
-                // Extreme tier: DND on if policy access granted
                 if (com.oea.launcher.power.OeaPower.policyAccess(context)) {
                     com.oea.launcher.power.OeaPower.setDnd(context, true)
                 }
-            } else if (!on) {
-                // When turning off, if we enabled DND automatically, disable it if still in DND and was auto
-                if (store.lowModeAutoEngaged()) {
-                    // Only turn off DND if it was on due to extreme tier and user didn't manually keep it
-                    // We check if current mode is sleeping etc — but for simplicity, we don't auto-off DND unless it was auto-engaged and low mode off
-                    // Actually we leave DND as is if user manually wants it, but for auto case we try to restore
-                    try {
-                        if (com.oea.launcher.power.OeaPower.policyAccess(context) && com.oea.launcher.power.OeaPower.dndOn(context)) {
-                            // Only if mode is not sleeping
-                            val currentMode = com.oea.launcher.ui.OeaModes.current(context)
-                            if (currentMode.id != "sleeping") {
-                                com.oea.launcher.power.OeaPower.setDnd(context, false)
-                            }
+            } else if (!on && restoreAutoDnd) {
+                try {
+                    if (com.oea.launcher.power.OeaPower.policyAccess(context) && com.oea.launcher.power.OeaPower.dndOn(context)) {
+                        val currentMode = com.oea.launcher.ui.OeaModes.current(context)
+                        if (currentMode.id != "sleeping") {
+                            com.oea.launcher.power.OeaPower.setDnd(context, false)
                         }
-                    } catch (_: Throwable) {}
-                }
+                    }
+                } catch (_: Throwable) {}
             }
         }
     }
@@ -209,13 +215,8 @@ object OeaLowMode {
 
     fun isDeviceUltraSaving(context: Context): Boolean {
         return try {
-            val pm = context.getSystemService(android.os.PowerManager::class.java)
-            if (pm?.isPowerSaveMode == true) {
-                val ultra = Settings.System.getInt(context.contentResolver, "ultra_powersaving_mode", 0) == 1 ||
-                        Settings.Global.getInt(context.contentResolver, "low_power", 0) == 1 ||
-                        Settings.System.getInt(context.contentResolver, "ultra_power_saving_mode", 0) == 1
-                ultra || pm.isPowerSaveMode
-            } else false
+            Settings.System.getInt(context.contentResolver, "ultra_powersaving_mode", 0) == 1 ||
+                Settings.System.getInt(context.contentResolver, "ultra_power_saving_mode", 0) == 1
         } catch (_: Throwable) { false }
     }
 

@@ -362,8 +362,10 @@ async function discoverApps(platform = process.platform, env = process.env) {
   }
 
   const roots = getSearchRoots(env);
-  const shortcutLists = await Promise.all(roots.map(([root, label]) => collectShortcuts(root, label)));
-  const uwpApps = await getStartApps();
+  const [shortcutLists, uwpApps] = await Promise.all([
+    Promise.all(roots.map(([root, label]) => collectShortcuts(root, label))),
+    getStartApps(),
+  ]);
   const sorted = [...shortcutLists.flat(), ...uwpApps];
   const unique = new Map();
   for (const item of sorted) {
@@ -398,9 +400,14 @@ async function launchApp(appInfo, shell, platform = process.platform) {
   if (platform === 'darwin' && appInfo.kind === 'mac' && appInfo.appName) {
     return launchDetached('open', ['-a', appInfo.appName]);
   }
-  if ((appInfo.kind === 'desktop' || appInfo.kind === 'desktop-link') && appInfo.path) {
-    // The desktop's own launcher, which is exactly what its menu runs.
-    return launchDetached(appInfo.path, []);
+  if (appInfo.kind === 'desktop' || appInfo.kind === 'desktop-link') {
+    const argv = typeof appInfo.command === 'string' && appInfo.command
+      ? desktopEntryArgs(appInfo.command, appInfo.path || '')
+      : [];
+    if (!argv.length) {
+      return { ok: false, error: 'This launcher does not specify a command to run.' };
+    }
+    return launchDetached(argv[0], argv.slice(1));
   }
   if (appInfo.kind === 'shortcut' && appInfo.path) {
     const error = await shell.openPath(appInfo.path);

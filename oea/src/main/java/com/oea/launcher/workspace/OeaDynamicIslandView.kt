@@ -1235,6 +1235,7 @@ class OeaDynamicIslandView(
         card.contentDescription = contentDescription
         current?.let(::updateTrailing)
         applyLayout()
+        notifyOverlayGeometry()
         applyPalette()
         if (value) updateProgress()
         onExpandedChanged?.invoke(expanded)
@@ -1399,7 +1400,7 @@ class OeaDynamicIslandView(
             val x = if (visible) (centerX - width / 2).coerceIn(0, (screenWidth - width).coerceAtLeast(0)) else 0
             val top = if (isCamera) cameraPillTop(screenHeight, height) else cardTop + extraTop + dp(4)
             val y = if (visible) top.coerceIn(0, (screenHeight - height).coerceAtLeast(0)) else 0
-            val key = "$width:$height:$x:$y:$visible"
+            val key = "$width:$height:$x:$y:$visible:$expanded"
             if (key == lastOverlayGeometryKey) return@post
             lastOverlayGeometryKey = key
             callback(width, height, x, y, visible)
@@ -1557,7 +1558,7 @@ class OeaDynamicIslandView(
             }
 
         private fun syncAnimation() {
-            if (playing && isAttachedToWindow && visibility == VISIBLE) {
+            if (playing && isAttachedToWindow && isShown) {
                 if (!animator.isStarted) animator.start()
             } else {
                 animator.cancel()
@@ -1577,6 +1578,11 @@ class OeaDynamicIslandView(
 
         override fun onVisibilityChanged(changedView: View, visibility: Int) {
             super.onVisibilityChanged(changedView, visibility)
+            syncAnimation()
+        }
+
+        override fun onWindowVisibilityChanged(visibility: Int) {
+            super.onWindowVisibilityChanged(visibility)
             syncAnimation()
         }
 

@@ -174,17 +174,20 @@ internal class PocketEnvironment private constructor(
         return owner.getSharedPreferences(store, mode)
     }
 
-    /** Clears Android's in-memory preference caches as well as their XML files. */
+    /** Clears Android's in-memory preference caches and persists the cleared XML off the main thread. */
     fun clearPreferences() {
-        preferenceStores.forEach { (store, deviceProtected) ->
+        val stores = preferenceStores.toList()
+        preferenceStores.clear()
+        val onMain = android.os.Looper.myLooper() == android.os.Looper.getMainLooper()
+        stores.forEach { (store, deviceProtected) ->
             runCatching {
                 val owner = if (deviceProtected) {
                     hostAppContext.createDeviceProtectedStorageContext()
                 } else hostAppContext
-                owner.getSharedPreferences(store, Context.MODE_PRIVATE).edit().clear().commit()
+                val editor = owner.getSharedPreferences(store, Context.MODE_PRIVATE).edit().clear()
+                if (onMain) editor.apply() else editor.commit()
             }
         }
-        preferenceStores.clear()
     }
 
     fun hostContext(): Context = hostAppContext

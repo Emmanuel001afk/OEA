@@ -378,6 +378,11 @@ object OeaLiveScenes {
  */
 class OeaLiveSceneView(context: Context, var sceneId: String) : View(context) {
     var animated = true
+        set(value) {
+            if (field == value) return
+            field = value
+            syncRunning()
+        }
 
     /** Home's page position, -1..1, so Depth (and any layered scene) can parallax. */
     var parallax = 0f
@@ -410,10 +415,19 @@ class OeaLiveSceneView(context: Context, var sceneId: String) : View(context) {
         removeCallbacks(tick)
     }
 
+    private fun syncRunning() {
+        val shouldRun = animated && isAttachedToWindow && isShown
+        if (shouldRun && !running) {
+            running = true
+            postOnAnimation(tick)
+        } else if (!shouldRun && running) {
+            release()
+        }
+    }
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        running = animated
-        if (running) postOnAnimation(tick)
+        syncRunning()
     }
 
     override fun onDetachedFromWindow() {
@@ -423,13 +437,12 @@ class OeaLiveSceneView(context: Context, var sceneId: String) : View(context) {
 
     override fun onVisibilityChanged(changedView: View, visibility: Int) {
         super.onVisibilityChanged(changedView, visibility)
-        val shouldRun = animated && visibility == VISIBLE
-        if (shouldRun && !running) {
-            running = true
-            postOnAnimation(tick)
-        } else if (!shouldRun) {
-            release()
-        }
+        syncRunning()
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        syncRunning()
     }
 
     override fun onDraw(canvas: Canvas) {

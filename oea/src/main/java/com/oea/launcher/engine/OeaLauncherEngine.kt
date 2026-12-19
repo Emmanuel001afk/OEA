@@ -47,6 +47,15 @@ class OeaLauncherEngine(context: Context) {
     internal val executor = Executors.newSingleThreadExecutor { task ->
         Thread(task, "OeaLauncherEngine").apply { isDaemon = true }
     }
+    private val preloadExecutor = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "OeaLauncherPreload").apply {
+            isDaemon = true
+            priority = Thread.MIN_PRIORITY
+        }
+    }
+    private val debouncedPackageReload = Runnable {
+        if (started) reloadAsync()
+    }
     private val _state = MutableStateFlow(EngineState())
     val state: StateFlow<EngineState> = _state.asStateFlow()
 
@@ -236,12 +245,15 @@ class OeaLauncherEngine(context: Context) {
         // A newly installed game is recognised by Game Boost on its first launch.
         runCatching { com.oea.launcher.gameboost.OeaGameBoostStore.invalidateDetectedGames() }
         dirty = true
-        if (started) reloadAsync()
+        if (started) {
+            main.removeCallbacks(debouncedPackageReload)
+            main.postDelayed(debouncedPackageReload, 250L)
+        }
     }
 
     private fun preloadIcons(apps: List<OeaAppInfo>) {
         val targets = apps.map { it.packageName to it.className }
-        runCatching { executor.execute { OeaIconController.shared(appContext).preload(targets) } }
+        runCatching { preloadExecutor.execute { OeaIconController.shared(appContext).preload(targets) } }
             .onFailure { Log.w(TAG, "Could not queue launcher icon preload", it) }
     }
 

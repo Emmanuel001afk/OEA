@@ -107,6 +107,7 @@ object OeaIconOverrides {
         editor.apply()
         // A replaced or cleared picture override leaves its file behind otherwise.
         if (old != null && old.startsWith(PREFIX_IMAGE) && old != value) deleteImage(context, old)
+        if (value != null && value.startsWith(PREFIX_IMAGE)) imageStamps.remove(value)
         changes++
     }
 
@@ -154,7 +155,12 @@ object OeaIconOverrides {
                 true
             } ?: false
         }.getOrDefault(false)
-        return if (ok) "$PREFIX_IMAGE$name" else null
+        if (ok) {
+            val spec = "$PREFIX_IMAGE$name"
+            imageStamps[spec] = target.lastModified()
+            return spec
+        }
+        return null
     }
 
     /** Center-crops a bitmap to a square so the shape mask never stretch it. */
@@ -174,16 +180,18 @@ object OeaIconOverrides {
     fun imageFile(context: Context, spec: String): File? {
         val name = spec.removePrefix(PREFIX_IMAGE)
         // Never trust stored strings as paths.
-        if (spec.length <= PREFIX_IMAGE.length || name.isEmpty() || !name.matches(Regex("[A-Za-z0-9_.-]+"))) return null
+        if (spec.length <= PREFIX_IMAGE.length || name.isEmpty() || !IMAGE_NAME_REGEX.matches(name)) return null
         val file = File(File(context.applicationContext.filesDir, DIR), name)
         return if (file.isFile) file else null
     }
 
-    /** Last-modified stamp of a picture, so caches key on the real bytes. */
-    fun imageStamp(context: Context, spec: String): Long = imageFile(context, spec)?.lastModified() ?: 0L
+    /** Last-modified stamp of a picture, cached in memory so tile binding avoids per-icon stat IPC. */
+    fun imageStamp(context: Context, spec: String): Long =
+        imageStamps.getOrPut(spec) { imageFile(context, spec)?.lastModified() ?: 0L }
 
     private fun deleteImage(context: Context, spec: String) {
         if (!spec.startsWith(PREFIX_IMAGE)) return
+        imageStamps.remove(spec)
         runCatching { imageFile(context, spec)?.delete() }
     }
 
@@ -199,6 +207,8 @@ object OeaIconOverrides {
         if (!referenced) deleteImage(context, spec)
     }
 
+    private val imageStamps = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val IMAGE_NAME_REGEX = Regex("[A-Za-z0-9_.-]+")
     private const val PREFIX_IMAGE = "image:"
     private const val PREFIX_PACK = "pack:"
 }

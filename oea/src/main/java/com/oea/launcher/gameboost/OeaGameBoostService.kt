@@ -89,31 +89,50 @@ class OeaGameBoostService : Service() {
         private var ringProgress = 0f
         private var ringAnimator: android.animation.ValueAnimator? = null
 
+        private fun syncRingAnimation() {
+            if (isAttachedToWindow && isShown) {
+                if (ringAnimator?.isRunning == true) return
+                val travel = android.animation.Keyframe.ofFloat(0f, 0f)
+                val arrival = android.animation.Keyframe.ofFloat(0.78f, 1f)
+                val pauseAtEdge = android.animation.Keyframe.ofFloat(1f, 1f)
+                val motion = android.animation.PropertyValuesHolder.ofKeyframe(
+                    "ringProgress", travel, arrival, pauseAtEdge
+                )
+                ringAnimator = android.animation.ValueAnimator.ofPropertyValuesHolder(motion).apply {
+                    duration = 2600L
+                    repeatCount = android.animation.ValueAnimator.INFINITE
+                    interpolator = android.view.animation.LinearInterpolator()
+                    addUpdateListener {
+                        ringProgress = it.getAnimatedValue("ringProgress") as Float
+                        invalidate()
+                    }
+                    start()
+                }
+            } else {
+                ringAnimator?.cancel()
+                ringAnimator = null
+            }
+        }
+
         override fun onAttachedToWindow() {
             super.onAttachedToWindow()
-            if (ringAnimator?.isRunning == true) return
-            val travel = android.animation.Keyframe.ofFloat(0f, 0f)
-            val arrival = android.animation.Keyframe.ofFloat(0.78f, 1f)
-            val pauseAtEdge = android.animation.Keyframe.ofFloat(1f, 1f)
-            val motion = android.animation.PropertyValuesHolder.ofKeyframe(
-                "ringProgress", travel, arrival, pauseAtEdge
-            )
-            ringAnimator = android.animation.ValueAnimator.ofPropertyValuesHolder(motion).apply {
-                duration = 2600L
-                repeatCount = android.animation.ValueAnimator.INFINITE
-                interpolator = android.view.animation.LinearInterpolator()
-                addUpdateListener {
-                    ringProgress = it.getAnimatedValue("ringProgress") as Float
-                    invalidate()
-                }
-                start()
-            }
+            syncRingAnimation()
         }
 
         override fun onDetachedFromWindow() {
             ringAnimator?.cancel()
             ringAnimator = null
             super.onDetachedFromWindow()
+        }
+
+        override fun onVisibilityChanged(changedView: View, visibility: Int) {
+            super.onVisibilityChanged(changedView, visibility)
+            syncRingAnimation()
+        }
+
+        override fun onWindowVisibilityChanged(visibility: Int) {
+            super.onWindowVisibilityChanged(visibility)
+            syncRingAnimation()
         }
 
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -211,9 +230,9 @@ class OeaGameBoostService : Service() {
         private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
     }
 
-    private var lastForegroundEventAt = 0L
-    private var lastForegroundSource = "not-queried"
-    private var lastForegroundQueryError: String? = null
+    @Volatile private var lastForegroundEventAt = 0L
+    @Volatile private var lastForegroundSource = "not-queried"
+    @Volatile private var lastForegroundQueryError: String? = null
     /**
      * True when the latest foreground answer came from an ACTIVITY_RESUMED
      * event (or the cache built from one). Only that kind of answer is treated
@@ -224,13 +243,13 @@ class OeaGameBoostService : Service() {
      * from it is a guess, not a transition. Ending a live session on a guess is
      * what removed the floating control while the user was still in the game.
      */
-    private var lastForegroundEvidenceFresh = false
+    @Volatile private var lastForegroundEvidenceFresh = false
     /**
      * Cold-start value from UsageStats. Kept strictly separate from
      * [lastKnownForegroundPackage] so a coarse guess can never displace a real
      * resumed-event cache and then be treated as fresh on the next poll.
      */
-    private var bootstrapPackage: String? = null
+    @Volatile private var bootstrapPackage: String? = null
 
     // Diagnostics stay in Logcat and are written only on state changes, never
     // on a timer: the old per-tick heartbeat cost binder calls every second.
@@ -243,12 +262,12 @@ class OeaGameBoostService : Service() {
     private var panelView: View? = null
     private var wakeOverlay: View? = null
     private var lastWakeTapAt: Long = 0L
-    private var activeGame: String? = null
-    private var foregroundActivityClass: String? = null
+    @Volatile private var activeGame: String? = null
+    @Volatile private var foregroundActivityClass: String? = null
     // UsageEvents reports lifecycle transitions, not continuous foreground state.
     // Keep the last resumed package so a long-running game does not look like
     // "no foreground app" merely because its last resume was over 30 seconds ago.
-    private var lastKnownForegroundPackage: String? = null
+    @Volatile private var lastKnownForegroundPackage: String? = null
     private var lastLoggedHandleVisibility: Int? = null
     // Continuous spectrum for the "rgb" colour mode (the last Game Boost swatch).
     private var rainbowAnimator: android.animation.ValueAnimator? = null
@@ -263,7 +282,7 @@ class OeaGameBoostService : Service() {
     /** When the running session began (wall clock for Usage events, uptime for the grace period). */
     private var sessionStartedWall = 0L
     private var sessionStartedUptime = 0L
-    private var screenInteractive = true
+    @Volatile private var screenInteractive = true
     private var screenReceiverRegistered = false
     private var usageAccessCheckedAt = 0L
     private var usageAccessCached = false
@@ -295,34 +314,105 @@ class OeaGameBoostService : Service() {
     }
 
 
+    private class OverlayMetricsSnapshot(
+        val usedMb: Double,
+        val totalMb: Double,
+        val lowMemory: Boolean,
+        val includePanel: Boolean,
+        val virtualUsedMb: Double,
+        val virtualTotalMb: Double,
+        val batteryLabel: String,
+        val batteryCaption: String,
+        val networkQuality: OeaNetworkQuality?
+    )
+
+    private val tickRunning = AtomicBoolean(false)
+
+    private fun sampleOverlayMetrics(game: String?, includePanel: Boolean): OverlayMetricsSnapshot {
+        val info = ActivityManager.MemoryInfo()
+        runCatching { getSystemService(ActivityManager::class.java)?.getMemoryInfo(info) }
+        val totalMb = info.totalMem / (1024.0 * 1024.0)
+        val availableMb = info.availMem / (1024.0 * 1024.0)
+        val usedMb = (totalMb - availableMb).coerceAtLeast(0.0)
+        if (!includePanel) {
+            return OverlayMetricsSnapshot(usedMb, totalMb, info.lowMemory, false, 0.0, 0.0, "", "", null)
+        }
+        val virtual = runCatching { virtualRamMb() }.getOrDefault(0.0 to 0.0)
+        val reading = com.oea.launcher.power.OeaBatteryState.read(this)
+        val net = runCatching { networkQualityReader.read(game) }.getOrNull()
+        return OverlayMetricsSnapshot(
+            usedMb = usedMb,
+            totalMb = totalMb,
+            lowMemory = info.lowMemory,
+            includePanel = true,
+            virtualUsedMb = virtual.first,
+            virtualTotalMb = virtual.second,
+            batteryLabel = reading.label,
+            batteryCaption = com.oea.launcher.power.OeaBatteryMath.hudCaption(reading.status, reading.plugged),
+            networkQuality = net
+        )
+    }
+
     /**
      * Session monitor. It runs only while a game session is active and the
-     * screen is on. With OEA Assistant it asks the accessibility service which
-     * window is in front (no Usage access at all); otherwise it reads Usage
-     * access events every two seconds. Window events from OEA Assistant and
-     * OEA Home resuming end a session immediately, without waiting for a poll.
+     * screen is on. Foreground polling and heavy telemetry reads run on
+     * [idleWorker] so the main thread stays responsive during gameplay.
      */
     private val tick = object : Runnable {
         override fun run() {
-            if (activeGame == null || !screenInteractive) return
-            try {
-                val (front, fresh) = pollForeground()
-                evaluateForeground(front, fresh, foregroundActivityClass, polledEvidenceAt)
-                activeGame?.let {
-                    ensureOverlayForActiveGame()
-                    updateOverlay()
-                }
-            } catch (error: Throwable) {
-                // Recorded with the rest of OEA's faults: the monitor is the
-                // busiest loop in the service and repeated failures here feed
-                // the rescue options offered for the game.
-                OeaFaultShield.note("game-boost:monitor", error)
-                diagnostic(android.util.Log.ERROR, "session monitor error=${error.javaClass.name}:${error.message}")
-            } finally {
-                if (activeGame != null && screenInteractive) handler.postDelayed(this, pollIntervalMs())
+            val self = this
+            val game = activeGame
+            if (game == null || !screenInteractive) return
+            val panelVisible = panelView?.visibility == View.VISIBLE
+            if (!tickRunning.compareAndSet(false, true)) {
+                handler.postDelayed(this, pollIntervalMs())
+                return
             }
+            val queued = runCatching {
+                idleWorker.execute {
+                    val result = runCatching {
+                        val (front, fresh) = pollForeground()
+                        val cls = foregroundActivityClass
+                        val evidenceAt = polledEvidenceAt
+                        val metrics = sampleOverlayMetrics(game, panelVisible)
+                        QuadPoll(front, fresh, cls, evidenceAt, metrics)
+                    }
+                    handler.post {
+                        tickRunning.set(false)
+                        result.onSuccess { poll ->
+                            try {
+                                if (activeGame == null || !screenInteractive) return@onSuccess
+                                evaluateForeground(poll.front, poll.fresh, poll.className, poll.evidenceAt)
+                                activeGame?.let {
+                                    ensureOverlayForActiveGame()
+                                    updateOverlay(poll.metrics)
+                                }
+                            } catch (error: Throwable) {
+                                OeaFaultShield.note("game-boost:monitor", error)
+                                diagnostic(android.util.Log.ERROR, "session monitor error=${error.javaClass.name}:${error.message}")
+                            }
+                        }.onFailure { error ->
+                            OeaFaultShield.note("game-boost:monitor", error)
+                            diagnostic(android.util.Log.ERROR, "session monitor error=${error.javaClass.name}:${error.message}")
+                        }
+                        if (activeGame != null && screenInteractive) {
+                            handler.removeCallbacks(self)
+                            handler.postDelayed(self, pollIntervalMs())
+                        }
+                    }
+                }
+            }.isSuccess
+            if (!queued) tickRunning.set(false)
         }
     }
+
+    private class QuadPoll(
+        val front: String?,
+        val fresh: Boolean,
+        val className: String?,
+        val evidenceAt: Long,
+        val metrics: OverlayMetricsSnapshot
+    )
 
     private val screenReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -343,12 +433,18 @@ class OeaGameBoostService : Service() {
                     handler.removeCallbacks(watchForReturn)
                     handler.removeCallbacks(confirmLeave)
                     leaveCandidate = null
+                    stopRainbowAnimation()
+                    panelView?.let(::stopPanelColorAnimation)
                 }
                 Intent.ACTION_SCREEN_ON -> {
                     screenInteractive = true
                     handler.removeCallbacks(tick)
-                    if (activeGame != null) handler.postDelayed(tick, 800L)
-                    else if (waitingForGame) handler.postDelayed(watchForReturn, 800L)
+                    if (activeGame != null) {
+                        restartPaletteAnimation()
+                        handler.postDelayed(tick, 800L)
+                    } else if (waitingForGame) {
+                        handler.postDelayed(watchForReturn, 800L)
+                    }
                 }
             }
         }
@@ -551,7 +647,7 @@ class OeaGameBoostService : Service() {
     private fun pollIntervalMs(): Long = if (OeaAssistant.isConnected()) 5_000L else 2_000L
 
     /** Wall-clock time of the evidence behind the latest [pollForeground] answer. */
-    private var polledEvidenceAt = 0L
+    @Volatile private var polledEvidenceAt = 0L
 
     /** The package in front and whether that answer is real lifecycle evidence. */
     private fun pollForeground(): Pair<String?, Boolean> {
@@ -1379,7 +1475,7 @@ class OeaGameBoostService : Service() {
         }
     }
 
-    private fun updateOverlay() {
+    private fun updateOverlay(snapshot: OverlayMetricsSnapshot? = null) {
         (overlay as? android.widget.LinearLayout)?.getChildAt(0)?.let { applyHandlePalette(it) }
         val root = overlay as? android.widget.LinearLayout
         if (root == null || root.parent == null) {
@@ -1401,37 +1497,31 @@ class OeaGameBoostService : Service() {
         val dnd = rowOne.getChildAt(0) as? TextView ?: return
         val boost = rowOne.getChildAt(1) as? TextView ?: return
 
-        val info = ActivityManager.MemoryInfo()
-        getSystemService(ActivityManager::class.java).getMemoryInfo(info)
-        val totalMb = info.totalMem / (1024.0 * 1024.0)
-        val availableMb = info.availMem / (1024.0 * 1024.0)
-        val usedMb = (totalMb - availableMb).coerceAtLeast(0.0)
+        val panelVisible = panel.visibility == View.VISIBLE
+        val data = snapshot ?: sampleOverlayMetrics(activeGame, includePanel = panelVisible)
+        val totalMb = data.totalMb
+        val usedMb = data.usedMb
         val usedPct = if (totalMb > 0) usedMb / totalMb * 100.0 else 0.0
-        val state = if (info.lowMemory) " • LOW MEMORY" else ""
-        val virtual = virtualRamMb()
-        val virtualUsed = virtual.first
-        val virtualTotal = virtual.second
-        (metrics as? MemoryMetricsView)?.apply {
-            ramUsedMb = usedMb
-            ramTotalMb = totalMb
-            virtualUsedMb = virtualUsed
-            virtualTotalMb = virtualTotal
-            lowMemory = info.lowMemory
-            ramFraction = (if (totalMb > 0) usedMb / totalMb else 0.0).toFloat()
-            virtualFraction = (if (virtualTotal > 0) virtualUsed / virtualTotal else 0.0).toFloat()
+        if (panelVisible && data.includePanel) {
+            (metrics as? MemoryMetricsView)?.apply {
+                ramUsedMb = usedMb
+                ramTotalMb = totalMb
+                virtualUsedMb = data.virtualUsedMb
+                virtualTotalMb = data.virtualTotalMb
+                lowMemory = data.lowMemory
+                ramFraction = (if (totalMb > 0) usedMb / totalMb else 0.0).toFloat()
+                virtualFraction = (if (data.virtualTotalMb > 0) data.virtualUsedMb / data.virtualTotalMb else 0.0).toFloat()
+            }
+            data.networkQuality?.let { net ->
+                device.update(
+                    net,
+                    data.batteryLabel,
+                    data.batteryCaption,
+                    OeaGameBoostStore.prefs(this).getBoolean(PREF_NETWORK_QUALITY, true),
+                    OeaGameBoostStore.prefs(this).getString("network_display_mode", "status") ?: "status"
+                )
+            }
         }
-
-        // One reading for the strip: the sticky broadcast first (falling back to the
-        // BatteryManager properties), so the percentage and the caption can never
-        // disagree with each other or with the phone.
-        val reading = com.oea.launcher.power.OeaBatteryState.read(this)
-        device.update(
-            networkQualityReader.read(activeGame),
-            reading.label,
-            com.oea.launcher.power.OeaBatteryMath.hudCaption(reading.status, reading.plugged),
-            OeaGameBoostStore.prefs(this).getBoolean(PREF_NETWORK_QUALITY, true),
-            OeaGameBoostStore.prefs(this).getString("network_display_mode", "status") ?: "status"
-)
         gameName.text = activeGame?.substringAfterLast('.') ?: "Game"
         updateDndButton(dnd)
         updateBoostButton(boost)
@@ -1677,6 +1767,15 @@ class OeaGameBoostService : Service() {
         }
         applyPanelPalette(panel)
         startPanelColorAnimation(panel)
+        val game = activeGame
+        if (game != null) {
+            runCatching {
+                idleWorker.execute {
+                    val snap = sampleOverlayMetrics(game, includePanel = true)
+                    handler.post { if (activeGame != null) updateOverlay(snap) }
+                }
+            }
+        }
         panel.alpha = 0f
         panel.scaleX = 0.96f
         panel.scaleY = 0.96f

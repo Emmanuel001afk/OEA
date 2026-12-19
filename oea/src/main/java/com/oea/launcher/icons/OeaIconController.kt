@@ -57,6 +57,9 @@ class OeaIconController(private val context: Context) {
     private val packageManager = context.packageManager
     private val store = OeaDataStore.get(context)
 
+    /** Returns the cached icon-pack list without triggering PackageManager IPC, or null if not scanned yet. */
+    fun peekInstalledPacks(): List<IconPack>? = packsCache
+
     fun installedPacks(): List<IconPack> {
         // Scanning every installed app for an appfilter.xml costs hundreds of
         // milliseconds on a phone with many apps, and Settings asks for the
@@ -152,50 +155,76 @@ class OeaIconController(private val context: Context) {
         // answered and would keep the placeholder while only later joiners
         // received the real icon. Seeding (rather than appending after the race)
         // registers the owner atomically with the list becoming visible.
-        val waiting = java.util.Collections.synchronizedList(mutableListOf(onReady))
-        val alreadyLoading = pending.putIfAbsent(key, waiting)
-        if (alreadyLoading != null) {
-            // Lost the race: our seeded list was never published, so the callback
-            // is registered exactly once, on the load that is already running.
-            alreadyLoading += onReady
+        var immediate: Bitmap? = null
+        var waiting: MutableList<(Drawable) -> Unit>? = null
+        synchronized(pendingLock) {
+            val cached = rendered.get(key)
+            if (cached != null) {
+                immediate = cached
+            } else {
+                val alreadyLoading = pending[key]
+                if (alreadyLoading != null) {
+                    alreadyLoading += onReady
+                    return
+                }
+                val list = mutableListOf(onReady)
+                pending[key] = list
+                waiting = list
+            }
+        }
+        immediate?.let { cached ->
+            onReady(BitmapDrawable(context.resources, cached))
             return
         }
-        // A failed resolve must not strand the tiles waiting on it. The first load of a
-        // session can lose a race with the package manager (the app catalogue is ready
-        // before the icon service is) and then the tile would stay blank for the rest
-        // of the session: request() was its only chance, and it had already returned.
-        // One delayed retry covers that, off the main thread. The pending entry is
-        // kept across the retry so callers arriving in between join the same load
-        // instead of starting a competing one, and a second failure answers the
-        // waiters with the default icon rather than leaving them unanswered.
-        fun deliver(drawable: Drawable) {
-            val listeners = synchronized(waiting) { waiting.toList() }
-            main.post { listeners.forEach { listener -> runCatching { listener(drawable) } } }
+        val activeWaiting = waiting ?: return
+        fun finishBitmap(bitmap: Bitmap) {
+            val listeners = synchronized(pendingLock) {
+                if (pending[key] === activeWaiting) pending.remove(key)
+                activeWaiting.toList()
+            }
+            main.post {
+                listeners.forEach { listener ->
+                    runCatching { listener(BitmapDrawable(context.resources, bitmap)) }
+                }
+            }
+        }
+        fun finishFallback(factory: () -> Drawable) {
+            val listeners = synchronized(pendingLock) {
+                if (pending[key] === activeWaiting) pending.remove(key)
+                activeWaiting.toList()
+            }
+            val first = runCatching(factory).getOrElse { BitmapDrawable(context.resources) }
+            val state = first.constantState
+            main.post {
+                listeners.forEachIndexed { index, listener ->
+                    val drawable = when {
+                        index == 0 -> first
+                        state != null -> state.newDrawable(context.resources).mutate()
+                        else -> runCatching(factory).getOrElse { BitmapDrawable(context.resources) }
+                    }
+                    runCatching { listener(drawable) }
+                }
+            }
         }
         fun attempt(tries: Int) {
             runCatching {
                 resolveExecutor.execute {
-                    // load() puts the bitmap in the cache before the waiters are released,
-                    // so a request that races this delivery finds it and is answered at once.
                     val bitmap = runCatching { load(key, packageName, className, style) }.getOrNull()
                     if (bitmap != null) {
-                        pending.remove(key, waiting)
-                        deliver(BitmapDrawable(context.resources, bitmap))
+                        finishBitmap(bitmap)
                     } else if (tries > 0) {
                         main.postDelayed({ attempt(tries - 1) }, 500L)
                     } else {
-                        pending.remove(key, waiting)
-                        deliver(fallbackDrawable(style))
+                        finishFallback { fallbackDrawable(style) }
                     }
                 }
             }.onFailure {
                 // The executor refused the task; this runs on the caller's
                 // thread, so answer with the raw default icon, never a render.
-                pending.remove(key, waiting)
-                deliver(
-                    runCatching { packageManager.defaultActivityIcon }?.getOrNull()
+                finishFallback {
+                    runCatching { packageManager.defaultActivityIcon }.getOrNull()
                         ?: BitmapDrawable(context.resources)
-                )
+                }
             }
         }
         attempt(1)
@@ -347,7 +376,11 @@ class OeaIconController(private val context: Context) {
             if (aggressive) {
                 rendered.evictAll()
                 rawStates.clear()
+                rawFromPack.clear()
                 packMappings.clear()
+                packIconNamesCache.clear()
+                placeholderCache.clear()
+                shapePaths.clear()
             } else {
                 rendered.trimToSize(rendered.maxSize() / 2)
             }
@@ -361,6 +394,7 @@ class OeaIconController(private val context: Context) {
 
     fun invalidatePackage(packageName: String) {
         rawStates.keys.filter { it.contains("|$packageName/") || it.contains("|ov:pack:$packageName:") }.forEach { rawStates.remove(it) }
+        rawFromPack.keys.filter { it.contains("|$packageName/") || it.contains("|ov:pack:$packageName:") }.forEach { rawFromPack.remove(it) }
         rendered.snapshot().keys.filter { it.contains("|$packageName/") || it.contains("|ov:pack:$packageName:") }.forEach { rendered.remove(it) }
         stamps.remove(packageName)
         // The installed-pack list may have gained or lost this package.
@@ -915,6 +949,7 @@ class OeaIconController(private val context: Context) {
         private const val DISK_MAX_FILES = 2400
         private const val DISK_KEEP_FILES = 1600
         private val stamps = ConcurrentHashMap<String, Long>()
+        private val pendingLock = Any()
         /** Icons being resolved off the UI thread, with the callbacks waiting on each. */
         private val pending = ConcurrentHashMap<String, MutableList<(Drawable) -> Unit>>()
         private val main = android.os.Handler(android.os.Looper.getMainLooper())

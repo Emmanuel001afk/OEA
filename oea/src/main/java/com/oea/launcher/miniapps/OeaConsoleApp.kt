@@ -1852,15 +1852,38 @@ object OeaConsoleApp {
                 kit.row(deep, R.drawable.oic_apps, "Apps to suspend", "${OeaDataStore.get(host).lowModeAppList().size} chosen") {
                     // Simple picker
                     kit.sheet("Apps to suspend", "Verified via Android") { p2, d2 ->
-                        val pm = host.packageManager
-                        val apps = pm.getInstalledApplications(0).filterNot { it.packageName == host.packageName }.sortedBy { it.loadLabel(pm).toString().lowercase() }.take(100)
-                        apps.forEach { app ->
-                            val chosen = OeaDataStore.get(host).lowModeAppList().contains(app.packageName)
-                            kit.row(kit.group(p2), R.drawable.oic_apps, app.loadLabel(pm).toString(), app.packageName, value = if (chosen) "✓" else "") {
-                                val next = OeaDataStore.get(host).lowModeAppList().toMutableSet()
-                                if (!next.add(app.packageName)) next.remove(app.packageName)
-                                OeaDataStore.get(host).setLowModeAppList(next)
-                                d2.dismiss()
+                        val loading = kit.text("Loading apps…", 13f, kit.palette.textSecondary)
+                        p2.addView(loading)
+                        val appContext = host.applicationContext
+                        val selfPackage = appContext.packageName
+                        io.execute {
+                            val pm = appContext.packageManager
+                            val entries = runCatching {
+                                pm.getInstalledApplications(0)
+                                    .filterNot { it.packageName == selfPackage }
+                                    .map { app ->
+                                        app.packageName to runCatching { app.loadLabel(pm).toString() }.getOrDefault(app.packageName)
+                                    }
+                                    .sortedBy { it.second.lowercase() }
+                                    .take(100)
+                            }.getOrDefault(emptyList())
+                            host.runOnUiThread {
+                                if (host.isDestroyed || host.isFinishing || !d2.isShowing) return@runOnUiThread
+                                p2.removeView(loading)
+                                if (entries.isEmpty()) {
+                                    p2.addView(kit.text("No apps found.", 13f, kit.palette.textSecondary))
+                                    return@runOnUiThread
+                                }
+                                val group = kit.group(p2)
+                                val chosenSet = OeaDataStore.get(host).lowModeAppList()
+                                entries.forEach { (pkg, label) ->
+                                    kit.row(group, R.drawable.oic_apps, label, pkg, value = if (pkg in chosenSet) "✓" else "") {
+                                        val next = OeaDataStore.get(host).lowModeAppList().toMutableSet()
+                                        if (!next.add(pkg)) next.remove(pkg)
+                                        OeaDataStore.get(host).setLowModeAppList(next)
+                                        d2.dismiss()
+                                    }
+                                }
                             }
                         }
                     }
@@ -2401,9 +2424,20 @@ Examples:
                 if (backend != OeaAppFreezer.Backend.ROOT) return "Root not available. Backend: $backend\nOEA's shell channel needs su binary and root grant. It runs commands scoped to OEA's own package only, verified by reading state back."
                 try {
                     val proc = ProcessBuilder("su", "-c", command).redirectErrorStream(true).start()
-                    val out = proc.inputStream.bufferedReader().readText()
-                    val exit = proc.waitFor()
-                    "Exit: $exit\nOutput:\n$out\n\nVerified: command executed via su, output read back. Scoped to OEA's own operations."
+                    val outRef = java.util.concurrent.atomic.AtomicReference("")
+                    val reader = Thread({
+                        outRef.set(runCatching { proc.inputStream.bufferedReader().use { it.readText() } }.getOrDefault(""))
+                    }, "oea-console-su").apply { isDaemon = true; start() }
+                    val finished = proc.waitFor(10, java.util.concurrent.TimeUnit.SECONDS)
+                    if (!finished) {
+                        proc.destroyForcibly()
+                        runCatching { reader.join(250L) }
+                        "Shell timed out after 10s.\nPartial output:\n${outRef.get()}"
+                    } else {
+                        runCatching { reader.join(500L) }
+                        val exit = proc.exitValue()
+                        "Exit: $exit\nOutput:\n${outRef.get()}\n\nVerified: command executed via su, output read back. Scoped to OEA's own operations."
+                    }
                 } catch (e: Throwable) { "Shell failed: ${e.message}" }
             }
 

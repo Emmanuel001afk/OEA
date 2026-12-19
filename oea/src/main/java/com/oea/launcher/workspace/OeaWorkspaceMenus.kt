@@ -675,6 +675,15 @@ internal class OeaWorkspaceMenus(private val w: OeaWorkspace) {
 
     // ================================================================ widgets
 
+    private class WidgetPickerEntry(
+        val info: AppWidgetProviderInfo,
+        val key: String,
+        val label: String,
+        val labelLower: String,
+        val owner: String,
+        val ownerLower: String
+    )
+
     fun showWidgetPicker(page: Int) {
         val activity = w.hostActivity ?: return
         val k = activityKit() ?: return
@@ -683,23 +692,29 @@ internal class OeaWorkspaceMenus(private val w: OeaWorkspace) {
             w.widgets.pickWidget(activity, page)
             return
         }
-        val pm = context.packageManager
-        val appLabel = HashMap<String, String>()
-        fun ownerLabel(info: AppWidgetProviderInfo): String = appLabel.getOrPut(info.provider.packageName) {
-            runCatching { pm.getApplicationLabel(pm.getApplicationInfo(info.provider.packageName, 0)).toString() }.getOrDefault(info.provider.packageName)
-        }
-        val sorted = providers.sortedWith(compareBy({ ownerLabel(it).lowercase() }, { it.loadLabel(pm).lowercase() }))
-        val previews = HashMap<String, Drawable?>()
+        val appContext = context.applicationContext
+        val pm = appContext.packageManager
+        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        val previews = java.util.Collections.synchronizedMap(HashMap<String, Drawable?>())
+        val loadingKeys = java.util.Collections.synchronizedSet(HashSet<String>())
+        var allEntries: List<WidgetPickerEntry> = emptyList()
+        var visible: List<WidgetPickerEntry> = emptyList()
+        var loaded = false
+        var dismissed = false
         k.sheet("Widgets", "Tap a widget to add it to this page.") { panel, dialog ->
+            dialog.setOnDismissListener { dismissed = true }
             val search = k.field("Search widgets")
             panel.addView(search, LinearLayout.LayoutParams(-1, -2))
-            var visible = sorted
+            val statusText = kit.text("Loading widgets…", 13f, palette.textSecondary).apply {
+                setPadding(dp(12), dp(14), dp(12), dp(10))
+            }
+            panel.addView(statusText, LinearLayout.LayoutParams(-1, -2))
             val adapter = object : BaseAdapter() {
                 override fun getCount() = visible.size
                 override fun getItem(position: Int) = visible[position]
                 override fun getItemId(position: Int) = position.toLong()
                 override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
-                    val info = visible[position]
+                    val entry = visible[position]
                     val row = convertView as? LinearLayout ?: LinearLayout(context).apply {
                         orientation = LinearLayout.HORIZONTAL
                         gravity = Gravity.CENTER_VERTICAL
@@ -712,19 +727,54 @@ internal class OeaWorkspaceMenus(private val w: OeaWorkspace) {
                             addView(kit.text("", 12.5f, palette.textSecondary).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
                         }, LinearLayout.LayoutParams(0, -2, 1f))
                     }
-                    val key = info.provider.flattenToShortString()
-                    val preview = previews.getOrPut(key) {
-                        runCatching { info.loadPreviewImage(context, 0) }.getOrNull()
-                            ?: runCatching { info.loadIcon(context, 0) }.getOrNull()
+                    val iconView = row.getChildAt(0) as ImageView
+                    iconView.tag = entry.key
+                    val hasCached = synchronized(previews) { previews.containsKey(entry.key) }
+                    if (hasCached) {
+                        val cached = synchronized(previews) { previews[entry.key] }
+                        iconView.setImageDrawable(cached?.constantState?.newDrawable(context.resources)?.mutate() ?: cached)
+                    } else {
+                        iconView.setImageDrawable(null)
+                        if (loadingKeys.add(entry.key)) {
+                            runCatching {
+                                widgetLoader.execute {
+                                    if (dismissed) {
+                                        loadingKeys.remove(entry.key)
+                                        return@execute
+                                    }
+                                    val loadedDrawable = runCatching { entry.info.loadPreviewImage(appContext, 0) }.getOrNull()
+                                        ?: runCatching { entry.info.loadIcon(appContext, 0) }.getOrNull()
+                                    previews[entry.key] = loadedDrawable
+                                    loadingKeys.remove(entry.key)
+                                    mainHandler.post {
+                                        if (dismissed) return@post
+                                        if (iconView.tag == entry.key && iconView.isAttachedToWindow) {
+                                            iconView.setImageDrawable(
+                                                loadedDrawable?.constantState?.newDrawable(context.resources)?.mutate()
+                                                    ?: loadedDrawable
+                                            )
+                                        }
+                                    }
+                                }
+                            }.onFailure { loadingKeys.remove(entry.key) }
+                        }
                     }
-                    (row.getChildAt(0) as ImageView).setImageDrawable(preview)
                     val texts = row.getChildAt(1) as LinearLayout
-                    (texts.getChildAt(0) as TextView).text = info.loadLabel(pm)
-                    val (spanX, spanY) = w.defaultWidgetSpans(info)
-                    (texts.getChildAt(1) as TextView).text = "${ownerLabel(info)} • $spanX × $spanY"
+                    (texts.getChildAt(0) as TextView).text = entry.label
+                    val (spanX, spanY) = w.defaultWidgetSpans(entry.info)
+                    (texts.getChildAt(1) as TextView).text = "${entry.owner} • $spanX × $spanY"
                     row.background = kit.ripple(kit.rounded(palette.card, 20), 20)
                     return row
                 }
+            }
+            fun applyFilter(raw: String) {
+                val q = raw.trim().lowercase()
+                visible = if (q.isEmpty()) allEntries else allEntries.filter {
+                    it.labelLower.contains(q) || it.ownerLower.contains(q)
+                }
+                statusText.visibility = if (loaded && visible.isNotEmpty()) View.GONE else View.VISIBLE
+                if (loaded && visible.isEmpty()) statusText.text = "No matching widgets."
+                adapter.notifyDataSetChanged()
             }
             val list = ListView(context).apply {
                 divider = ColorDrawable(Color.TRANSPARENT)
@@ -734,11 +784,9 @@ internal class OeaWorkspaceMenus(private val w: OeaWorkspace) {
                 this.adapter = adapter
             }
             list.setOnItemClickListener { _, _, position, _ ->
-                val info = visible[position]
+                val info = visible[position].info
                 dialog.dismiss()
                 val (spanX, spanY) = w.defaultWidgetSpans(info)
-                // Use this page when it has an empty area of the right size,
-                // otherwise the next page that does (a new page if needed).
                 var target = page.coerceAtLeast(0)
                 while (target < OeaWorkspaceStore.MAX_PAGES - 1 && !w.pageHasRoomForWidget(target, spanX, spanY)) target++
                 if (target >= w.ws.pages()) w.ws.setPages(target + 1)
@@ -748,15 +796,37 @@ internal class OeaWorkspaceMenus(private val w: OeaWorkspace) {
             search.addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                    val q = s?.toString()?.trim().orEmpty()
-                    visible = if (q.isEmpty()) sorted else sorted.filter {
-                        it.loadLabel(pm).contains(q, true) || ownerLabel(it).contains(q, true)
-                    }
-                    adapter.notifyDataSetChanged()
+                    applyFilter(s?.toString().orEmpty())
                 }
                 override fun afterTextChanged(s: Editable?) = Unit
             })
             panel.addView(list, LinearLayout.LayoutParams(-1, (context.resources.displayMetrics.heightPixels * 0.58f).toInt()).apply { topMargin = dp(10) })
+            runCatching {
+                widgetLoader.execute {
+                    val ownerLabels = HashMap<String, String>()
+                    val entries = providers.map { info ->
+                        val pkg = info.provider.packageName
+                        val owner = ownerLabels.getOrPut(pkg) {
+                            runCatching { pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString() }.getOrDefault(pkg)
+                        }
+                        val label = runCatching { info.loadLabel(pm) }.getOrDefault(owner)
+                        WidgetPickerEntry(
+                            info = info,
+                            key = info.provider.flattenToShortString(),
+                            label = label,
+                            labelLower = label.lowercase(),
+                            owner = owner,
+                            ownerLower = owner.lowercase()
+                        )
+                    }.sortedWith(compareBy({ it.ownerLower }, { it.labelLower }))
+                    mainHandler.post {
+                        if (dismissed || activity.isDestroyed) return@post
+                        allEntries = entries
+                        loaded = true
+                        applyFilter(search.text?.toString().orEmpty())
+                    }
+                }
+            }
         }
     }
 
@@ -1055,5 +1125,15 @@ internal class OeaWorkspaceMenus(private val w: OeaWorkspace) {
             panel.addView(k.primaryButton("Start using OEA") { dialog.dismiss() }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(8) })
         }
         dialog.setOnDismissListener { w.store.setOnboardingDone(true) }
+    }
+
+    private companion object {
+        val widgetLoader: java.util.concurrent.ExecutorService =
+            java.util.concurrent.Executors.newFixedThreadPool(2) { task ->
+                Thread(task, "oea-widget-picker").apply {
+                    isDaemon = true
+                    priority = Thread.NORM_PRIORITY - 1
+                }
+            }
     }
 }

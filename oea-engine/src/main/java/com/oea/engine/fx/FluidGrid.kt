@@ -52,6 +52,7 @@ class FluidGrid(
     /** Upward force per unit of temperature. */
     var buoyancy = 3.2f
     private var time = 0f
+    private var active = false
 
     val originX get() = centerX - nx * cell * 0.5f
     val originZ get() = centerZ - nz * cell * 0.5f
@@ -90,6 +91,7 @@ class FluidGrid(
         if (solid[id]) return
         dens[id] = min(1.6f, dens[id] + amount)
         temp[id] = min(2.2f, temp[id] + heat)
+        if (amount > 0f || heat != 0f) active = true
     }
 
     /** Adds momentum at a world point (explosions, gusts, wingbeats). */
@@ -105,6 +107,7 @@ class FluidGrid(
             val fall = 1f - (abs(di) + abs(dj) + abs(dk)).toFloat() / (cr * 3f + 1f)
             if (fall <= 0f) continue
             vx[id] += ix * fall; vy[id] += iy * fall; vz[id] += iz * fall
+            if (ix != 0f || iy != 0f || iz != 0f) active = true
         }
     }
 
@@ -153,9 +156,14 @@ class FluidGrid(
      * so a hitch cannot blow the grid up.
      */
     fun step(dt: Float) {
-        val steps = if (dt > 0.033f) 2 else 1
-        val h = min(dt, 0.05f) / steps
-        repeat(steps) { substep(h) }
+        if (dt <= 0f) return
+        if (!active && windX == 0f && windZ == 0f) {
+            time += dt
+            return
+        }
+        // Cap at one clamped substep so slow frames do not trigger a double-work spiral.
+        val h = min(dt, 0.033f)
+        substep(h)
         time += dt
     }
 
@@ -192,11 +200,18 @@ class FluidGrid(
         advectVec(h)
         advectScalar(dens, densB, h, dissipation)
         advectScalar(temp, tempB, h, dissipation * 1.7f)
-        // 4) Walls win: solids stay solid after transport.
-        for (id in 0 until size) if (solid[id]) {
-            vx[id] = 0f; vy[id] = 0f; vz[id] = 0f
-            dens[id] = 0f; temp[id] = 0f
+        // 4) Walls win: solids stay solid after transport; deactivate once calm.
+        var maxEnergy = 0f
+        for (id in 0 until size) {
+            if (solid[id]) {
+                vx[id] = 0f; vy[id] = 0f; vz[id] = 0f
+                dens[id] = 0f; temp[id] = 0f
+            } else {
+                val e = dens[id] + abs(temp[id])
+                if (e > maxEnergy) maxEnergy = e
+            }
         }
+        if (maxEnergy <= 1e-3f && windX == 0f && windZ == 0f) active = false
     }
 
     private fun advectVec(h: Float) {

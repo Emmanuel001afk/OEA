@@ -42,7 +42,16 @@ let catalog = [];
 let catalogWarning = '';
 let catalogById = new Map();
 let preferenceState = { ...DEFAULT_PREFERENCES };
+const MAX_ICON_CACHE = 400;
+const MAX_ICON_CONCURRENCY = 6;
 let iconCache = new Map();
+let iconInFlight = new Map();
+let iconGeneration = 0;
+let activeIconLoads = 0;
+const iconLoadQueue = [];
+let pendingSavePayload = null;
+let saveFlushPromise = null;
+let quittingAfterFlush = false;
 
 app.setAppUserModelId(APP_ID);
 
@@ -59,19 +68,54 @@ function loadPreferences() {
   }
 }
 
+async function flushPreferences() {
+  if (saveFlushPromise) return saveFlushPromise;
+  saveFlushPromise = (async () => {
+    while (pendingSavePayload !== null) {
+      const payload = pendingSavePayload;
+      pendingSavePayload = null;
+      const destination = stateFile();
+      const temporary = `${destination}.${process.pid}.${Date.now()}.tmp`;
+      try {
+        await fs.promises.mkdir(path.dirname(destination), { recursive: true });
+        await fs.promises.writeFile(temporary, payload, { encoding: 'utf8', mode: 0o600 });
+        await fs.promises.rename(temporary, destination);
+      } catch (error) {
+        try { await fs.promises.rm(temporary, { force: true }); } catch {}
+        console.error('Could not save OEA Desktop preferences:', error.message);
+      }
+    }
+  })().finally(() => {
+    saveFlushPromise = null;
+  });
+  return saveFlushPromise;
+}
+
 function savePreferences(next) {
   preferenceState = sanitizePreferences(next);
-  const destination = stateFile();
-  const temporary = `${destination}.tmp`;
-  try {
-    fs.mkdirSync(path.dirname(destination), { recursive: true });
-    fs.writeFileSync(temporary, JSON.stringify(preferenceState, null, 2), { encoding: 'utf8', mode: 0o600 });
-    fs.renameSync(temporary, destination);
-  } catch (error) {
-    try { fs.rmSync(temporary, { force: true }); } catch {}
-    console.error('Could not save OEA Desktop preferences:', error.message);
-  }
+  pendingSavePayload = JSON.stringify(preferenceState, null, 2);
+  flushPreferences();
   return preferenceState;
+}
+
+function cacheIcon(id, dataUrl) {
+  if (iconCache.has(id)) iconCache.delete(id);
+  iconCache.set(id, dataUrl);
+  while (iconCache.size > MAX_ICON_CACHE) {
+    const oldest = iconCache.keys().next().value;
+    iconCache.delete(oldest);
+  }
+}
+
+function pumpIconQueue() {
+  while (activeIconLoads < MAX_ICON_CONCURRENCY && iconLoadQueue.length > 0) {
+    const job = iconLoadQueue.shift();
+    activeIconLoads += 1;
+    job().finally(() => {
+      activeIconLoads -= 1;
+      pumpIconQueue();
+    });
+  }
 }
 
 async function refreshCatalog() {
@@ -80,7 +124,9 @@ async function refreshCatalog() {
     catalog = result.apps;
     catalogWarning = result.warning || '';
     catalogById = new Map(catalog.map((item) => [item.id, item]));
+    iconGeneration += 1;
     iconCache = new Map();
+    iconInFlight = new Map();
   } catch (error) {
     catalog = [];
     catalogById.clear();
@@ -211,16 +257,36 @@ function registerIpc() {
     if (typeof id !== 'string' || id.length > 240) return '';
     const item = catalogById.get(id);
     if (!item || !item.path) return '';
-    if (iconCache.has(id)) return iconCache.get(id);
-    try {
-      const image = await app.getFileIcon(item.path, { size: 'large' });
-      const dataUrl = image.isEmpty() ? '' : image.toDataURL();
-      iconCache.set(id, dataUrl);
-      return dataUrl;
-    } catch {
-      iconCache.set(id, '');
-      return '';
+    if (iconCache.has(id)) {
+      const hit = iconCache.get(id);
+      cacheIcon(id, hit);
+      return hit;
     }
+    const existing = iconInFlight.get(id);
+    if (existing) return existing;
+    const generation = iconGeneration;
+    const request = new Promise((resolve) => {
+      iconLoadQueue.push(async () => {
+        if (generation !== iconGeneration) {
+          resolve('');
+          return;
+        }
+        try {
+          const image = await app.getFileIcon(item.path, { size: 'large' });
+          const dataUrl = image.isEmpty() ? '' : image.toDataURL();
+          if (generation === iconGeneration) cacheIcon(id, dataUrl);
+          resolve(dataUrl);
+        } catch {
+          if (generation === iconGeneration) cacheIcon(id, '');
+          resolve('');
+        }
+      });
+      pumpIconQueue();
+    }).finally(() => {
+      if (iconInFlight.get(id) === request) iconInFlight.delete(id);
+    });
+    iconInFlight.set(id, request);
+    return request;
   });
 
   ipcMain.handle('oea:launch-app', async (event, id) => {
@@ -397,6 +463,13 @@ app.whenReady().then(() => {
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
+});
+
+app.on('before-quit', (event) => {
+  if (quittingAfterFlush || (!saveFlushPromise && pendingSavePayload === null)) return;
+  event.preventDefault();
+  quittingAfterFlush = true;
+  flushPreferences().finally(() => app.quit());
 });
 
 app.on('window-all-closed', () => {

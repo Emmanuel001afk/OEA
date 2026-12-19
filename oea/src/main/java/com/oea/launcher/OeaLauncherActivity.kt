@@ -106,9 +106,16 @@ class OeaLauncherActivity : Activity() {
             OeaInsets.edgeToEdge(window, lightBars = false)
             OeaRuntime.initialize(application)
             // An app update or a device restore can reset component state, which
-            // silently puts the user's old icon back. Cheap to check, and the
-            // only moment OEA is guaranteed to be running.
-            runCatching { com.oea.launcher.icons.OeaAppIconVariants.repair(this) }
+            // silently puts the user's old icon back. Run off the UI thread so
+            // PackageManager binder IPC never stalls Home's first frame.
+            val appContext = applicationContext
+            runCatching {
+                optionalWork().execute {
+                    OeaFaultShield.guard("home:icon-variant-repair") {
+                        com.oea.launcher.icons.OeaAppIconVariants.repair(appContext)
+                    }
+                }
+            }
             val controller = OeaHomeController(this)
             home = controller
             setContentView(controller.createHomeSurface())
@@ -256,6 +263,7 @@ class OeaLauncherActivity : Activity() {
 
     override fun onPause() {
         resumedAndFocused = false
+        optionalUi.removeCallbacksAndMessages(null)
         OeaFaultShield.guard("home:pause") { home?.onPause() }
         super.onPause()
     }

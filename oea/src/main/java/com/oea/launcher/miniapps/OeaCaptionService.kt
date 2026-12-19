@@ -12,6 +12,7 @@ import android.os.IBinder
 import android.os.PowerManager
 import java.io.File
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -43,6 +44,7 @@ class OeaCaptionService : Service() {
 
         private const val CHANNEL = "vip-subtitles"
         private const val NOTIFICATION_ID = 0x0EA5
+        private const val JOB_TIMEOUT_MS = 50L * 60_000L
 
         /** Adds nothing to the queue; starts the queue running. Safe to call repeatedly. */
         fun start(context: Context) {
@@ -58,8 +60,9 @@ class OeaCaptionService : Service() {
     }
 
     private val stopping = AtomicBoolean(false)
+    private val workerLock = Any()
     private var worker: Thread? = null
-    private var caption: OeaAutoCaption? = null
+    @Volatile private var caption: OeaAutoCaption? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var lastWrite = 0L
 
@@ -107,31 +110,46 @@ class OeaCaptionService : Service() {
      * slower and both wrong. Films are done in the order they were queued.
      */
     private fun drain() {
-        if (worker?.isAlive == true) return
-        val thread = Thread({ work() }, "OeaCaptionQueue")
-        thread.isDaemon = true
-        worker = thread
-        thread.start()
+        synchronized(workerLock) {
+            val current = worker
+            if (current != null && current.isAlive) return
+            val thread = Thread({ work() }, "OeaCaptionQueue")
+            thread.isDaemon = true
+            worker = thread
+            thread.start()
+        }
     }
 
     private fun work() {
         try {
-            acquireWake()
-            while (!stopping.get()) {
-                val job = OeaCaptionQueue.next(this) ?: break
-                transcribe(job)
+            while (true) {
+                try {
+                    acquireWake()
+                    while (!stopping.get()) {
+                        val job = OeaCaptionQueue.next(this) ?: break
+                        transcribe(job)
+                    }
+                } finally {
+                    releaseWake()
+                    caption = null
+                }
+                val shouldContinue = synchronized(workerLock) {
+                    val left = if (stopping.get()) 0 else OeaCaptionQueue.waiting(this)
+                    if (left > 0 && !stopping.get()) {
+                        true
+                    } else {
+                        if (worker === Thread.currentThread()) worker = null
+                        false
+                    }
+                }
+                if (!shouldContinue) break
             }
         } finally {
-            releaseWake()
-            caption = null
-            val left = OeaCaptionQueue.waiting(this)
-            if (left > 0 && !stopping.get()) {
-                // Only reachable if the queue grew while the run was finishing.
-                drain()
-            } else {
-                stopForegroundCompat()
-                stopSelf()
+            synchronized(workerLock) {
+                if (worker === Thread.currentThread()) worker = null
             }
+            stopForegroundCompat()
+            stopSelf()
         }
     }
 
@@ -176,10 +194,22 @@ class OeaCaptionService : Service() {
                 latch.countDown()
             }
         )
-        latch.await()
+        val finished = try {
+            latch.await(JOB_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        }
+        if (!finished) {
+            runCatching { run.stop() }
+        }
         caption = null
         if (stopping.get()) {
             OeaCaptionQueue.requeue(this, job.key, OeaCaptionQueue.stoppedNote(keptCount, done, total))
+            return
+        }
+        if (!finished) {
+            OeaCaptionQueue.requeue(this, job.key, "Timed out waiting for transcription (${keptCount} lines kept)")
             return
         }
         when (val result = outcome) {

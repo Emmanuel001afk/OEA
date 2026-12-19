@@ -571,6 +571,19 @@ def check_no_looper_resumption():
     checks.append("V11 fault handling never resumes the main Looper")
 
 
+# --------------------------------------------------------------------- V12
+
+def check_no_unbounded_process_wait():
+    for path in kt_files():
+        src = strip_comments_and_strings(read(path))
+        for m in re.finditer(r"\.\s*waitFor\s*\(\s*\)", src):
+            problems.append(
+                f"V12 {rel(path)}:{line_of(src, m.start())}: unbounded Process.waitFor() -- "
+                f"pass an explicit timeout and destroyForcibly() if it expires"
+            )
+    checks.append("V12 no unbounded Process.waitFor() without a timeout")
+
+
 def main() -> int:
     check_battery_receiver()
     check_commit_on_main()
@@ -582,6 +595,7 @@ def main() -> int:
     check_manifest_components_exist()
     check_no_legacy_storage_paths()
     check_no_looper_resumption()
+    check_no_unbounded_process_wait()
 
     for c in checks:
         prefix = c.split()[0].split("/")

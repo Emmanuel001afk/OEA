@@ -1,11 +1,15 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const {
   classify,
   desktopEntryArgs,
   desktopEntryValue,
   getLinuxRoots,
   getSearchRoots,
+  launchApp,
   launchQuickTool,
   QUICK_TOOLS,
 } = require('../src/host/apps.cjs');
@@ -120,4 +124,26 @@ test('every platform names its tools in its own words', async () => {
     ok: false,
     error: 'Unknown desktop tool.',
   });
+});
+
+test('Linux launchApp executes parsed Exec arguments instead of spawning the .desktop file', async () => {
+  const missing = await launchApp({ kind: 'desktop', path: '/tmp/empty.desktop', command: '%U' }, {}, 'linux');
+  assert.equal(missing.ok, false);
+
+  const marker = path.join(os.tmpdir(), `oea-desktop-launch-${process.pid}-${Date.now()}.txt`);
+  const desktopPath = path.join(os.tmpdir(), 'oea-sample.desktop');
+  const script = "require('node:fs').writeFileSync(process.argv[1], JSON.stringify(process.argv.slice(2)))";
+  const command = `"${process.execPath}" -e "${script}" "${marker}" %k %F --ok`;
+  try {
+    const result = await launchApp({ kind: 'desktop', path: desktopPath, command }, {}, 'linux');
+    assert.deepEqual(result, { ok: true });
+    const deadline = Date.now() + 3000;
+    while (!fs.existsSync(marker) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.equal(fs.existsSync(marker), true, 'expected launched process to write marker file');
+    assert.deepEqual(JSON.parse(fs.readFileSync(marker, 'utf8')), [desktopPath, '--ok']);
+  } finally {
+    fs.rmSync(marker, { force: true });
+  }
 });

@@ -45,8 +45,6 @@ class OeaGlanceView(context: Context) : LinearLayout(context) {
     private val store = OeaDataStore.get(context)
     private val density = resources.displayMetrics.density
     private val main = Handler(Looper.getMainLooper())
-    /** Usage-stats reads are slow and can fail; the pool guards and names its thread. */
-    private val io = com.oea.engine.core.OeaGuard.pool("glance", 1, "oea-glance")
     private val clock = TextView(context)
     private val date = TextView(context)
     private val chipsScroll = HorizontalScrollView(context)
@@ -64,7 +62,11 @@ class OeaGlanceView(context: Context) : LinearLayout(context) {
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
-                Intent.ACTION_BATTERY_CHANGED -> battery = com.oea.launcher.power.OeaBatteryState.from(intent)
+                Intent.ACTION_BATTERY_CHANGED -> {
+                    val next = com.oea.launcher.power.OeaBatteryState.from(intent)
+                    if (next == battery) return
+                    battery = next
+                }
                 Intent.ACTION_POWER_CONNECTED, Intent.ACTION_POWER_DISCONNECTED -> battery = com.oea.launcher.power.OeaBatteryState.read(context)
                 Intent.ACTION_TIME_CHANGED, Intent.ACTION_TIMEZONE_CHANGED -> { screenTimeDay = 0L; lastScreenTimeQuery = 0L; screenTimeGeneration++ }
             }
@@ -338,6 +340,11 @@ class OeaGlanceView(context: Context) : LinearLayout(context) {
     }.getOrDefault(false)
 
     private fun dp(v: Int) = (v * density + 0.5f).toInt()
+
+    private companion object {
+        /** Shared across Glance view instances so recreating Home never leaks a worker thread. */
+        val io = com.oea.engine.core.OeaGuard.pool("glance", 1, "oea-glance")
+    }
 }
 
 /** Sends a PendingIntent from OEA Home with OEA's foreground launch privilege (Android 14+). */

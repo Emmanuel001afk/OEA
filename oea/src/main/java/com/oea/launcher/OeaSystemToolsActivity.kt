@@ -361,8 +361,12 @@ open class OeaSystemToolsActivity : Activity() {
 
     override fun onDestroy() {
         com.oea.launcher.assistant.OeaAssistant.removeListener(wirelessListener)
+        stopWaveTest()
+        vaultScreen?.dispose()
+        vaultScreen = null
         main.removeCallbacksAndMessages(null)
         appQueryWorker.shutdownNow()
+        doctorWorkers.shutdownNow()
         super.onDestroy()
     }
 
@@ -408,7 +412,7 @@ open class OeaSystemToolsActivity : Activity() {
             // release() also wipes any decrypted copy a preview was showing, so nothing
             // readable is left in the cache for the next app that comes along.
             if (screen != "vault") {
-                vaultScreen?.release()
+                vaultScreen?.dispose()
                 vaultScreen = null
             }
             when (screen) {
@@ -936,15 +940,50 @@ open class OeaSystemToolsActivity : Activity() {
         else -> "System"
     }
 
+    private var iconPacksLoading = false
+
     private fun iconPackLabel(): String {
         val selected = dataStore.iconPackPackage() ?: return "System app icons"
-        return OeaIconController(this).installedPacks()
-            .firstOrNull { it.packageName == selected }?.label
+        val cached = OeaIconController.shared(this).peekInstalledPacks()
+        if (cached == null) {
+            if (!iconPacksLoading) {
+                iconPacksLoading = true
+                val appContext = applicationContext
+                runCatching {
+                    appQueryWorker.execute {
+                        OeaIconController.shared(appContext).installedPacks()
+                        main.post {
+                            iconPacksLoading = false
+                            if (!isDestroyed && !isFinishing) rerender()
+                        }
+                    }
+                }.onFailure { iconPacksLoading = false }
+            }
+            return selected.substringAfterLast('.')
+        }
+        return cached.firstOrNull { it.packageName == selected }?.label
             ?: "Pack unavailable — using system icons"
     }
 
     private fun iconPackDialog() {
-        val packs = OeaIconController(this).installedPacks()
+        val cached = OeaIconController.shared(this).peekInstalledPacks()
+        if (cached != null) {
+            showIconPackChoices(cached)
+            return
+        }
+        toast("Loading icon packs…")
+        val appContext = applicationContext
+        runCatching {
+            appQueryWorker.execute {
+                val packs = OeaIconController.shared(appContext).installedPacks()
+                main.post {
+                    if (!isDestroyed && !isFinishing) showIconPackChoices(packs)
+                }
+            }
+        }
+    }
+
+    private fun showIconPackChoices(packs: List<OeaIconController.IconPack>) {
         val labels = listOf("System app icons") + packs.map { it.label } + listOf("Find icon packs…")
         val selectedPackage = dataStore.iconPackPackage()
         val selected = packs.indexOfFirst { it.packageName == selectedPackage }.let { if (selectedPackage == null || it < 0) 0 else it + 1 }
@@ -2242,6 +2281,7 @@ open class OeaSystemToolsActivity : Activity() {
         val screen = OeaVaultScreen(this, kit, box, onBack = { show("privacy") })
         // show() clears this on any other navigation, so it lives exactly as long as the
         // screen does.
+        vaultScreen?.dispose()
         vaultScreen = screen
         screen.attach()
         present(page)
@@ -3100,29 +3140,45 @@ open class OeaSystemToolsActivity : Activity() {
             ) { OeaFloatingWindows.openSetup(this) }
             return
         }
-        val launchIntent = android.content.Intent(android.content.Intent.ACTION_MAIN)
-            .addCategory(android.content.Intent.CATEGORY_LAUNCHER)
-        val apps = runCatching {
-            @Suppress("DEPRECATION")
-            packageManager.queryIntentActivities(launchIntent, 0)
-                .filter { it.activityInfo.packageName != packageName }
-                .distinctBy { it.activityInfo.packageName }
-                .sortedBy { it.loadLabel(packageManager).toString().lowercase() }
-        }.getOrDefault(emptyList())
-        if (apps.isEmpty()) {
-            toast("No launchable apps found.")
-            return
-        }
-        val labels = apps.map { it.loadLabel(packageManager).toString() }
-        val packages = apps.map { it.activityInfo.packageName }
-        kit.choose(
-            "Run experiment with app",
-            "Starts the app on a private display, measures it (~30s), and closes it without sending input. The report is saved automatically.",
-            labels,
-            -1,
-            packages
-        ) { which ->
-            runProjectionDiagnosticsFor(packages[which], labels[which])
+        toast("Loading apps…")
+        val appContext = applicationContext
+        val selfPackage = packageName
+        runCatching {
+            appQueryWorker.execute {
+                val pm = appContext.packageManager
+                val launchIntent = android.content.Intent(android.content.Intent.ACTION_MAIN)
+                    .addCategory(android.content.Intent.CATEGORY_LAUNCHER)
+                val entries = runCatching {
+                    @Suppress("DEPRECATION")
+                    pm.queryIntentActivities(launchIntent, 0)
+                        .filter { it.activityInfo.packageName != selfPackage }
+                        .distinctBy { it.activityInfo.packageName }
+                        .map { info ->
+                            info.activityInfo.packageName to runCatching {
+                                info.loadLabel(pm).toString()
+                            }.getOrDefault(info.activityInfo.packageName)
+                        }
+                        .sortedBy { it.second.lowercase() }
+                }.getOrDefault(emptyList())
+                main.post {
+                    if (isDestroyed || isFinishing) return@post
+                    if (entries.isEmpty()) {
+                        toast("No launchable apps found.")
+                        return@post
+                    }
+                    val packages = entries.map { it.first }
+                    val labels = entries.map { it.second }
+                    kit.choose(
+                        "Run experiment with app",
+                        "Starts the app on a private display, measures it (~30s), and closes it without sending input. The report is saved automatically.",
+                        labels,
+                        -1,
+                        packages
+                    ) { which ->
+                        runProjectionDiagnosticsFor(packages[which], labels[which])
+                    }
+                }
+            }
         }
     }
 

@@ -153,8 +153,10 @@ object OeaAppIconVariants {
 
     private fun setState(pm: PackageManager, pkg: String, alias: String, state: Int): Boolean =
         runCatching {
+            val component = ComponentName(pkg, "$pkg.$alias")
+            if (pm.getComponentEnabledSetting(component) == state) return true
             pm.setComponentEnabledSetting(
-                ComponentName(pkg, "$pkg.$alias"),
+                component,
                 state,
                 PackageManager.DONT_KILL_APP,
             )
