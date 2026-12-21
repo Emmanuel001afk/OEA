@@ -112,18 +112,18 @@ internal class PocketContext(
      * instead — onReceive receives the guest's own resources, and
      * unregisterReceiver takes the same route so the dispatchers match.
      */
-    override fun registerReceiver(receiver: BroadcastReceiver, filter: IntentFilter): Intent? =
+    override fun registerReceiver(receiver: BroadcastReceiver?, filter: IntentFilter): Intent? =
         environment.sourceContext.registerReceiver(receiver, filter)
 
     override fun registerReceiver(
-        receiver: BroadcastReceiver,
+        receiver: BroadcastReceiver?,
         filter: IntentFilter,
         broadcastPermission: String?,
         scheduler: Handler?
     ): Intent? = environment.sourceContext.registerReceiver(receiver, filter, broadcastPermission, scheduler)
 
     override fun registerReceiver(
-        receiver: BroadcastReceiver,
+        receiver: BroadcastReceiver?,
         filter: IntentFilter,
         broadcastPermission: String?,
         scheduler: Handler?,
@@ -131,7 +131,7 @@ internal class PocketContext(
     ): Intent? = environment.sourceContext.registerReceiver(receiver, filter, broadcastPermission, scheduler, flags)
 
     override fun registerReceiver(
-        receiver: BroadcastReceiver,
+        receiver: BroadcastReceiver?,
         filter: IntentFilter,
         flags: Int
     ): Intent? = environment.sourceContext.registerReceiver(receiver, filter, flags)
