@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
+import android.content.ServiceConnection
 import android.content.SharedPreferences
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
@@ -100,8 +101,39 @@ internal class PocketContext(
         }
 
     override fun createPackageContext(packageName: String, flags: Int): Context =
-        if (packageName == environment.packageName) this
-        else super.createPackageContext(packageName, flags)
+        when {
+            packageName == environment.packageName -> this
+            // GMS code (Dynamite modules, its resources) must not load into a
+            // guest: everything it then calls is identity-checked against
+            // OEA's UID and rejected, which kills the window before the app
+            // shows. Present the same absence a no-GMS phone presents.
+            PocketGmsGate.isGmsPackage(packageName) ->
+                throw android.content.pm.PackageManager.NameNotFoundException(packageName)
+            else -> super.createPackageContext(packageName, flags)
+        }
+
+    /**
+     * Refuse GMS service binds for this guest. Every GMS IPC requires a
+     * bound connection first, so this single door keeps identity-checked
+     * calls from ever being placed; SDKs receive the ordinary "service
+     * unavailable" answer their no-GMS paths are built on. OEA's own
+     * contexts are not wrapped and keep full Play services.
+     */
+    override fun bindService(service: Intent, conn: ServiceConnection, flags: Int): Boolean {
+        val resolved = runCatching {
+            packageManager.resolveService(service, PackageManager.MATCH_DEFAULT_ONLY)
+                ?.serviceInfo?.packageName
+        }.getOrNull()
+        if (PocketGmsGate.isGmsService(service.component?.packageName, service.`package`, resolved)) {
+            android.util.Log.i(
+                "PocketGmsGate",
+                "Refused Google Play services bind for ${environment.packageName}: " +
+                    "a Pocket guest has no GMS identity, so SDKs take their no-GMS path."
+            )
+            return false
+        }
+        return super.bindService(service, conn, flags)
+    }
 
     // ------------------------------------------------------------ preferences
 
