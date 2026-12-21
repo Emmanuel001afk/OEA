@@ -2272,11 +2272,13 @@ jobs:
           grep -Fq 'if (fresh != transcriptStamp) loadSubtitles()' "$PL"
           grep -Fq 'fun stampOf(' "$ROW"
           grep -Fq 'modifiedTimes.size' "$ROW"
-          # The language is decided by the film's own audio track first, then the
-          # user, then the phone — and is stated before a two-hour job starts.
+          # Per-film corrections can repair bad metadata; otherwise recognized
+          # audio tags select a track and defaults apply only when tags are absent.
           grep -Fq 'enum class Source' "$LG"
           grep -Fq 'fun plan(' "$LG"
+          grep -Fq 'Source.FILM_OVERRIDE ->' "$LG"
           grep -Fq 'Source.FILM ->' "$LG"
+          grep -Fq 'unrecognisedTags' "$LG"
           grep -Fq 'fun audioLanguages(' "$MK"
           grep -Fq 'fun audioLanguages(' "$MP"
           grep -Fq 'TRACK_TYPE_AUDIO' "$MK"
@@ -2286,7 +2288,9 @@ jobs:
           grep -Fq 'no lines are on disk' "$ROW"
           grep -Fq 'class OeaCaptionLanguageTest' \
             oea/src/test/java/com/oea/launcher/miniapps/OeaCaptionLanguageTest.kt
-          grep -Fq 'theFilmsOwnAudioTrackDecidesTheLanguageWhenItSaysOne' \
+          grep -Fq 'aSingleAudioTrackTagOutranksTheGlobalDefault' \
+            oea/src/test/java/com/oea/launcher/miniapps/OeaCaptionLanguageTest.kt
+          grep -Fq 'aPresentButUnsupportedTagIsNotSilentlyOverriddenByTheGlobalDefault' \
             oea/src/test/java/com/oea/launcher/miniapps/OeaCaptionLanguageTest.kt
           grep -Fq 'anUnmarkedTrackIsNotALanguage' \
             oea/src/test/java/com/oea/launcher/miniapps/OeaCaptionLanguageTest.kt
