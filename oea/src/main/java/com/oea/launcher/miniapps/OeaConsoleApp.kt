@@ -596,9 +596,25 @@ object OeaConsoleApp {
         }
     }
 
+    /**
+     * The full stability report, not just the record list: session-contained
+     * counts and every Pocket mount note — startup providers skipped during
+     * attach above all — which the plain render omits. Those notes are the
+     * difference between reading "lateinit never initialized" and knowing
+     * which provider never ran in the guest.
+     */
+    private fun report(host: Activity, faults: List<OeaFaultRecord>): String =
+        com.oea.launcher.fault.OeaFaultExport.renderStability(
+            host,
+            faults,
+            com.oea.launcher.fault.OeaFaultShield.sessionCounts(),
+            runCatching { com.oea.engine.core.OeaGuard.faultCounts() }.getOrDefault(emptyMap()),
+            com.oea.launcher.fault.OeaFaultShield.safeMode,
+        )
+
     /** Writes the report into the user's Downloads folder through MediaStore. */
     private fun downloadLog(host: Activity, faults: List<OeaFaultRecord>) {
-        val text = com.oea.launcher.fault.OeaFaultExport.render(host, faults)
+        val text = report(host, faults)
         val name = com.oea.launcher.fault.OeaFaultExport.fileName()
         // Writing a few kilobytes is fast, but the report for a bad session can be
         // hundreds, and this is the one screen that must not stutter.
@@ -618,7 +634,7 @@ object OeaConsoleApp {
 
     /** Hands the same report out as a file, with the read grant the receiver needs. */
     private fun shareLog(host: Activity, faults: List<OeaFaultRecord>) {
-        val text = com.oea.launcher.fault.OeaFaultExport.render(host, faults)
+        val text = report(host, faults)
         val name = com.oea.launcher.fault.OeaFaultExport.fileName()
         val uri = com.oea.launcher.fault.OeaFaultExport.shareableUri(host, text, name)
         if (uri == null) {
@@ -634,7 +650,7 @@ object OeaConsoleApp {
 
     /** The report on screen, for reading or copying. */
     private fun viewLog(host: Activity, kit: OeaKit, faults: List<OeaFaultRecord>) {
-        val text = com.oea.launcher.fault.OeaFaultExport.render(host, faults)
+        val text = report(host, faults)
         kit.sheet("Diagnostics report", "${faults.size} incidents · ${text.length} characters") { p2, _ ->
             kit.note(p2, text)
             p2.addView(kit.buttonRow(

@@ -25,7 +25,26 @@ class PocketStoragePolicyTest {
             val nested = PocketStoragePolicy.child(root, "auth/session.token")
             assertTrue(nested.path.startsWith(root.canonicalPath + File.separator))
 
-            listOf("../outside", "a/../../outside", "/absolute", ".", "").forEach { hostile ->
+            listOf("../outside", "a/../../outside", ".", "").forEach { hostile ->
+                val rejected = runCatching { PocketStoragePolicy.child(root, hostile) }.isFailure
+                assertTrue("expected rejection for '$hostile'", rejected)
+            }
+
+            // Absolute names are honoured the way a Pocket can honour them:
+            // inside the root as they are, outside re-based onto the root —
+            // never rejected, because real apps (Jumia, Gemini, SAI, Device
+            // Info) pass them and a rejection kills the session.
+            val inside = File(root, "databases/owned.db").apply { parentFile?.mkdirs() }
+            assertEquals(
+                inside.canonicalPath,
+                PocketStoragePolicy.child(root, inside.absolutePath).path
+            )
+            val rebased = PocketStoragePolicy.child(root, "/data/data/com.example/databases/orders.db")
+            assertTrue(rebased.path.startsWith(root.canonicalPath + File.separator))
+            assertEquals("orders.db", rebased.name)
+            // An absolute path whose final segment normalizes away leaves no
+            // file name to re-base — still rejected, still inside the root.
+            listOf("/..", "/").forEach { hostile ->
                 val rejected = runCatching { PocketStoragePolicy.child(root, hostile) }.isFailure
                 assertTrue("expected rejection for '$hostile'", rejected)
             }
