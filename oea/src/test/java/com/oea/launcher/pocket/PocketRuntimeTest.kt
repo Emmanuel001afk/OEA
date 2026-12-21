@@ -84,6 +84,25 @@ class PocketRuntimeTest {
     }
 
     @Test
+    fun dexPathAppendsDeclaredSharedLibrariesAndSkipsMissingOnes() {
+        val base = File("/data/app/base.apk")
+        val dir = java.nio.file.Files.createTempDirectory("pocket-libs-").toFile()
+        try {
+            val legacy = File(dir, "org.apache.http.legacy.jar").apply { createNewFile() }
+            val absent = File(dir, "absent.jar")
+            val path = PocketClassLoaderPolicy.dexPath(
+                base, emptyList(), listOf(legacy.absolutePath, absent.absolutePath, "")
+            )
+            assertEquals(
+                listOf(base.absolutePath, legacy.absolutePath).joinToString(File.pathSeparator),
+                path
+            )
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun assetPathsAreBaseFirstThenSplits() {
         val base = File("/data/app/base.apk")
         val splits = listOf(File("/data/app/split1.apk"), File("/data/app/split2.apk"))

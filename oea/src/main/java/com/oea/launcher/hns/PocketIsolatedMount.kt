@@ -144,6 +144,12 @@ internal class PocketIsolatedMount(
         val backs = PocketBackRequests<BackRequest>()
         val textInputs = PocketBackRequests<TextInputRequest>()
 
+        /** One-shot evidence that the embedded input channel delivered a touch. */
+        var guestTouchNoted = false
+
+        /** One-shot evidence that OEA pushed window focus into the guest. */
+        var embeddedFocusNoted = false
+
         /** Fires only when a connected binder never reported a guest PID. */
         val livenessCheck = Runnable {
             if (!active(this@Attempt) || remotePid > 0) return@Runnable
@@ -318,7 +324,16 @@ internal class PocketIsolatedMount(
 
         override fun onGuestTouch(actionMasked: Int) {
             main.post {
-                if (active(owner)) contentTouchListener?.invoke(actionMasked)
+                if (!active(owner)) return@post
+                if (!owner.guestTouchNoted) {
+                    owner.guestTouchNoted = true
+                    PocketMountDiagnostics.note(
+                        record.id, record.displayLabel, "isolated-guest-touch",
+                        "Guest view tree received input (first action=$actionMasked): " +
+                            "the embedded input channel is live end to end."
+                    )
+                }
+                contentTouchListener?.invoke(actionMasked)
             }
         }
 
@@ -819,6 +834,14 @@ internal class PocketIsolatedMount(
         ) return
         if (regrant) surfaceView.clearFocus()
         if (!surfaceView.hasFocus()) surfaceView.requestFocus()
+        if (surfaceView.hasFocus() && !owner.embeddedFocusNoted) {
+            owner.embeddedFocusNoted = true
+            PocketMountDiagnostics.note(
+                record.id, record.displayLabel, "isolated-embedded-focus",
+                "SurfaceView holds focus: grantEmbeddedWindowFocus can now deliver keys " +
+                    "and the IME connection into the guest."
+            )
+        }
     }
 
     fun queryTextInput(callback: (Boolean) -> Unit) {
