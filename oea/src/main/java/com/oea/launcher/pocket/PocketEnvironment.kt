@@ -110,6 +110,7 @@ internal class PocketEnvironment private constructor(
             // Publish before attach: attachBaseContext/onCreate may legitimately
             // ask the context for its Application.
             application = created
+            publishSourceApplication(created)
             try {
                 val appContext = PocketContext(sourceContext, hostAppContext, this)
                 withPocketLoader(loader) {
@@ -117,6 +118,12 @@ internal class PocketEnvironment private constructor(
                         .first { it.name == "attach" && it.parameterTypes.contentEquals(arrayOf(Context::class.java)) }
                         .apply { isAccessible = true }
                     invokeReflectively(attach, created, appContext)
+                    // Answer UID-identity rejections on the three PackageManager
+                    // methods the system refuses under OEA's UID (Gemini,
+                    // SAI) before any guest code — providers included — runs.
+                    // The getter keeps handing out the source ContextImpl's
+                    // real ApplicationPackageManager; only its binder is shimmed.
+                    PocketPackageManagerPolicy.wrapIdentityRejections(sourceContext.packageManager)
                     // Android's handleBindApplication installs main-process
                     // providers after Application.attach and BEFORE onCreate.
                     // FirebaseInitProvider and AndroidX Startup depend on this.
@@ -208,6 +215,33 @@ internal class PocketEnvironment private constructor(
                 .getDeclaredConstructor()
                 .newInstance() as? Application
                 ?: throw IllegalStateException("$className is not an Application")
+        }
+    }
+
+    /**
+     * A foreign package's LoadedApk in this process never receives an
+     * Application, so a raw ContextImpl of the source package answers
+     * getApplicationContext() with the process-wide application — OEA itself.
+     * Device Info's BATTERY_CHANGED receiver resolved a guest string against
+     * OEA's resources and died with Resources$NotFoundException (log
+     * 2026-12-21). Publish the guest Application there so raw source contexts
+     * answer with the guest identity.
+     */
+    private fun publishSourceApplication(created: Application) {
+        runCatching {
+            val contextImpl = Class.forName("android.app.ContextImpl")
+            val loadedApk = PocketFrameworkAccess.declaredField(contextImpl, "mPackageInfo")
+                .apply { isAccessible = true }
+                .get(sourceContext) ?: return
+            PocketFrameworkAccess.declaredField(Class.forName("android.app.LoadedApk"), "mApplication")
+                .apply { isAccessible = true }
+                .set(loadedApk, created)
+        }.onFailure { error ->
+            android.util.Log.w(
+                "PocketEnvironment",
+                "Could not publish guest Application on $packageName LoadedApk",
+                error
+            )
         }
     }
 

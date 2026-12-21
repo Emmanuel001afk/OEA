@@ -1,10 +1,12 @@
 package com.oea.launcher.pocket
 
 import android.app.Activity
+import android.content.BroadcastReceiver
 import android.content.ComponentCallbacks
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.ServiceConnection
 import android.content.SharedPreferences
 import android.content.pm.ApplicationInfo
@@ -15,6 +17,7 @@ import android.content.res.Resources
 import android.database.DatabaseErrorHandler
 import android.database.sqlite.SQLiteDatabase
 import android.os.Bundle
+import android.os.Handler
 import android.view.Display
 import android.view.LayoutInflater
 import java.io.File
@@ -78,6 +81,13 @@ internal class PocketContext(
      * one. Explicit package/certificate queries therefore return the original
      * installed APK's signing identity, including GET_SIGNING_CERTIFICATES.
      *
+     * The instance's binder is shimmed once by [PocketPackageManagerPolicy]
+     * to answer UID-identity rejections on three methods (Gemini's
+     * setComponentEnabledSetting, SAI's canRequestPackageInstalls): the guest
+     * runs as OEA's UID, so the system refuses calls the app's own identity
+     * would pass — rejections the app cannot catch around a framework call.
+     * No identity is rewritten; every other call reaches the real service.
+     *
      * Deliberately do not proxy ApplicationPackageManager.mPM to rewrite a
      * self ApplicationInfo's dataDir: since API 31, getApplicationInfo reads
      * PackageManager's process-wide static cache, whose recompute calls
@@ -91,6 +101,44 @@ internal class PocketContext(
     override fun getPackageManager(): PackageManager = environment.sourceContext.packageManager
 
     override fun getApplicationContext(): Context = environment.application ?: host
+
+    /**
+     * The isolated session's base context is an OEA-owned WindowContext
+     * (display/configuration state for the SurfaceControlViewHost), so the
+     * inherited registerReceiver would anchor receivers to OEA's ContextImpl:
+     * Device Info's BATTERY_CHANGED receiver then resolved a guest string
+     * against OEA's resources and died with Resources$NotFoundException
+     * (log 2026-12-21). Register against the source package's ContextImpl
+     * instead — onReceive receives the guest's own resources, and
+     * unregisterReceiver takes the same route so the dispatchers match.
+     */
+    override fun registerReceiver(receiver: BroadcastReceiver?, filter: IntentFilter): Intent? =
+        environment.sourceContext.registerReceiver(receiver, filter)
+
+    override fun registerReceiver(
+        receiver: BroadcastReceiver?,
+        filter: IntentFilter,
+        broadcastPermission: String?,
+        scheduler: Handler?
+    ): Intent? = environment.sourceContext.registerReceiver(receiver, filter, broadcastPermission, scheduler)
+
+    override fun registerReceiver(
+        receiver: BroadcastReceiver?,
+        filter: IntentFilter,
+        broadcastPermission: String?,
+        scheduler: Handler?,
+        flags: Int
+    ): Intent? = environment.sourceContext.registerReceiver(receiver, filter, broadcastPermission, scheduler, flags)
+
+    override fun registerReceiver(
+        receiver: BroadcastReceiver?,
+        filter: IntentFilter,
+        flags: Int
+    ): Intent? = environment.sourceContext.registerReceiver(receiver, filter, flags)
+
+    override fun unregisterReceiver(receiver: BroadcastReceiver) {
+        environment.sourceContext.unregisterReceiver(receiver)
+    }
 
     /**
      * Component callbacks must not walk down to the raw ContextImpl under
