@@ -94,6 +94,15 @@ internal class PocketEnvironment private constructor(
     private val liveProviders = ArrayList<ContentProvider>()
     private val componentFactory: Any? by lazy { createComponentFactory() }
 
+    /**
+     * The source package's ApplicationPackageManager with identity-rejection
+     * answering installed once (see [PocketPackageManagerPolicy]). Wrapped
+     * lazily on first use; a reflection failure keeps the real manager.
+     */
+    val guestPackageManager: PackageManager by lazy {
+        PocketPackageManagerPolicy.wrapIdentityRejections(sourceContext.packageManager)
+    }
+
     /** Main-thread only: returns the one Application for this Pocket. */
     fun requireApplication(): Application {
         application?.let { return it }
@@ -110,6 +119,7 @@ internal class PocketEnvironment private constructor(
             // Publish before attach: attachBaseContext/onCreate may legitimately
             // ask the context for its Application.
             application = created
+            publishSourceApplication(created)
             try {
                 val appContext = PocketContext(sourceContext, hostAppContext, this)
                 withPocketLoader(loader) {
@@ -208,6 +218,33 @@ internal class PocketEnvironment private constructor(
                 .getDeclaredConstructor()
                 .newInstance() as? Application
                 ?: throw IllegalStateException("$className is not an Application")
+        }
+    }
+
+    /**
+     * A foreign package's LoadedApk in this process never receives an
+     * Application, so a raw ContextImpl of the source package answers
+     * getApplicationContext() with the process-wide application — OEA itself.
+     * Device Info's BATTERY_CHANGED receiver resolved a guest string against
+     * OEA's resources and died with Resources$NotFoundException (log
+     * 2026-12-21). Publish the guest Application there so raw source contexts
+     * answer with the guest identity.
+     */
+    private fun publishSourceApplication(created: Application) {
+        runCatching {
+            val contextImpl = Class.forName("android.app.ContextImpl")
+            val loadedApk = PocketFrameworkAccess.declaredField(contextImpl, "mPackageInfo")
+                .apply { isAccessible = true }
+                .get(sourceContext) ?: return
+            PocketFrameworkAccess.declaredField(Class.forName("android.app.LoadedApk"), "mApplication")
+                .apply { isAccessible = true }
+                .set(loadedApk, created)
+        }.onFailure { error ->
+            android.util.Log.w(
+                "PocketEnvironment",
+                "Could not publish guest Application on $packageName LoadedApk",
+                error
+            )
         }
     }
 
