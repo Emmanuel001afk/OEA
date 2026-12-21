@@ -369,6 +369,7 @@ internal class PocketEnvironment private constructor(
             val libDir = rawInfo.nativeLibraryDir?.takeIf { it.isNotBlank() }?.let { File(it) }
             val loader = PocketRuntime.createClassLoader(
                 apks.first(), apks.drop(1), libDir,
+                sharedLibraries = rawInfo.sharedLibraryFiles?.toList().orEmpty(),
                 nativeLoader = nativeLoader,
                 onNativeLookup = { name, sourceName -> PocketNativeLookupEvidence.lookup(record.id, name, sourceName) }
             )

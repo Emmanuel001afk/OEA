@@ -45,12 +45,19 @@ internal object PocketClassLoaderPolicy {
         else Delegation.APP
 
     /**
-     * The dex path for the loader: base APK first, then splits, in the
-     * platform's path-separator format — the same file set the cloner and
-     * the security scanner read (`sourceDir + splitSourceDirs`).
+     * The dex path for the loader: base APK first, then splits, then the
+     * platform shared libraries the app declares with `uses-library` — in
+     * the platform's path-separator format. `org.apache.http.legacy` is the
+     * one that matters in practice: Find Hub declares it and died with
+     * `NoClassDefFoundError: org.apache.http.client.HttpClient` because the
+     * guest loader knew only the APKs. Files that do not exist are skipped;
+     * an empty list is exactly the old path.
      */
-    fun dexPath(base: File, splits: List<File>): String =
-        (listOf(base) + splits).joinToString(File.pathSeparator) { it.absolutePath }
+    fun dexPath(base: File, splits: List<File>, sharedLibraries: List<String> = emptyList()): String {
+        val apks = (listOf(base) + splits).map { it.absolutePath }
+        val libraries = sharedLibraries.filter { it.isNotBlank() && File(it).isFile }
+        return (apks + libraries).joinToString(File.pathSeparator)
+    }
 
     /**
      * The APKs whose resources a pocket instance must see, base first.
@@ -114,6 +121,7 @@ internal object PocketRuntime {
         base: File,
         splits: List<File>,
         libDir: File?,
+        sharedLibraries: List<String> = emptyList(),
         nativeLoader: ClassLoader? = null,
         onNativeLookup: (String, String) -> Unit = { _, _ -> }
     ): dalvik.system.BaseDexClassLoader {
@@ -124,7 +132,7 @@ internal object PocketRuntime {
         // (the directory has not been used since O — ART handles it) and a
         // non-null value throws at runtime.
         return object : dalvik.system.BaseDexClassLoader(
-            PocketClassLoaderPolicy.dexPath(base, splits),
+            PocketClassLoaderPolicy.dexPath(base, splits, sharedLibraries),
             null,
             PocketClassLoaderPolicy.nativeSearchPath(
                 base, splits, libDir,

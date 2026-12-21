@@ -1,6 +1,7 @@
 package com.oea.launcher.pocket
 
 import android.app.Activity
+import android.content.ComponentCallbacks
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
@@ -90,6 +91,24 @@ internal class PocketContext(
     override fun getPackageManager(): PackageManager = environment.sourceContext.packageManager
 
     override fun getApplicationContext(): Context = environment.application ?: host
+
+    /**
+     * Component callbacks must not walk down to the raw ContextImpl under
+     * this wrapper: a guest process never registers an application with
+     * ActivityThread, so the framework default (`Context.register…` →
+     * `getApplicationContext()`) finds null and throws — Jumia and DeepSeek
+     * both died this way inside Compose's `startObserving`, two wrappers
+     * above the crash. Register on the host application instead: same
+     * process, so delivery of trim/config callbacks is identical, and its
+     * chain is the one Android really bootstrapped.
+     */
+    override fun registerComponentCallbacks(callback: ComponentCallbacks) {
+        host.registerComponentCallbacks(callback)
+    }
+
+    override fun unregisterComponentCallbacks(callback: ComponentCallbacks) {
+        host.unregisterComponentCallbacks(callback)
+    }
 
     override fun getSystemService(name: String): Any? =
         if (name == LAYOUT_INFLATER_SERVICE) {

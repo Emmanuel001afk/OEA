@@ -25,6 +25,7 @@ import com.oea.launcher.fault.OeaFaultShield
 import com.oea.launcher.icons.OeaIconController
 import com.oea.launcher.multitask.OeaFloatingWindowService
 import com.oea.launcher.multitask.OeaMultitaskTarget
+import com.oea.launcher.pocket.PocketMountDiagnostics
 import com.oea.launcher.pocket.supportsIsolatedPocketSurface
 import kotlin.math.abs
 
@@ -73,6 +74,9 @@ object OeaHnsFloatManager {
         internal var contentGesture = false
         internal var contentDownX = 0f
         internal var contentDownY = 0f
+
+        /** One-shot evidence of the first completed text-focus probe. */
+        internal var textProbeNoted = false
         internal var releasingFocus = false
     }
 
@@ -834,11 +838,31 @@ object OeaHnsFloatManager {
         }
         when (session.focusLease.complete(token, editorActive)) {
             OeaFloatFocusLease.State.TYPING -> {
+                if (!session.textProbeNoted) {
+                    session.textProbeNoted = true
+                    PocketMountDiagnostics.note(
+                        session.target.id.removePrefix("pocket:"), session.target.displayLabel,
+                        "isolated-text-probe",
+                        "Text-focus lease granted: editorActive=$editorActive attempt=$attempt — " +
+                            "focus is borrowed, keyboard connection is the next hop."
+                    )
+                }
                 session.focusDeadline?.let(main::removeCallbacks)
                 session.focusDeadline = null
                 scheduleFocusRevalidation(session)
             }
-            OeaFloatFocusLease.State.PHONE -> releaseTextFocus(session)
+            OeaFloatFocusLease.State.PHONE -> {
+                if (!session.textProbeNoted) {
+                    session.textProbeNoted = true
+                    PocketMountDiagnostics.note(
+                        session.target.id.removePrefix("pocket:"), session.target.displayLabel,
+                        "isolated-text-probe",
+                        "Text-focus lease fell back to PHONE: editorActive=$editorActive attempt=$attempt — " +
+                            "the guest answered with no active editor (or never answered)."
+                    )
+                }
+                releaseTextFocus(session)
+            }
             else -> Unit
         }
     }
