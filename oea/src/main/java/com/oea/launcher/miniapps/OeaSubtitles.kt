@@ -18,9 +18,10 @@ import java.util.regex.Pattern
  * decoded (`OeaTextDecoding`), because not every file is UTF-8.
  *
  * It is also where a track learns what language it is: from its file name when
- * that says so ([OeaSubtitleFiles.languageIn]), from the words themselves when it
- * does not (an Arabic cue is not Swedish), and otherwise null, which VIP shows
- * as "language not named" rather than inventing one.
+ * that says so ([OeaSubtitleFiles.languageIn]), from the writing system only
+ * when it reliably identifies the language, and otherwise null. Arabic script,
+ * for example, cannot tell Arabic from Persian, Urdu or Pashto; VIP shows
+ * "language not named" rather than selecting the wrong preference or source.
  *
  * A [Track] is plain data — language, flags and where it came from included — so
  * the player can hold several of them at once, draw two at a time, and put the
@@ -196,7 +197,8 @@ object OeaSubtitles {
      * ASS/SSA script (whose styling is dropped and whose words are kept).
      *
      * The language is taken from [language] when a caller already knows it, from
-     * the file name otherwise, and from the script of the text as a last resort.
+     * the file name otherwise, and from the text only when its script gives a
+     * sufficiently distinctive fallback; a shared script remains unknown.
      * The format is decided by the name first and by the content when the name
      * cannot say — a fansub renamed to `.srt` is still an ASS script.
      */

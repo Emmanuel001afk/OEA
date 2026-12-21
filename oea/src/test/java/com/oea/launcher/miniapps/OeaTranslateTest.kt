@@ -83,6 +83,21 @@ class OeaTranslateTest {
         assertEquals("Second line.", translated.cues[1].text)
     }
 
+    @Test fun translationQualityFindsUnchangedAndMissingSourceLines() {
+        val source = track("Hello there.", "Second line.", "Last line.")
+        val german = OeaSubtitleLanguages.byTag("de")!!
+        val output = OeaTranslate.translated(source, german, listOf("Hallo.", "", ""))
+        val quality = OeaTranslate.quality(source.cues, output.cues)
+        assertEquals(2, quality.unchangedLines)
+        assertEquals(0, quality.missingLines)
+        assertEquals(0, quality.extraLines)
+        assertFalse(quality.complete)
+
+        val short = OeaTranslate.quality(source.cues, output.cues.take(2))
+        assertEquals(1, short.missingLines)
+        assertFalse(short.complete)
+    }
+
     @Test fun aTranslatedTrackDoesNotPretendToBeAFile() {
         val translated = OeaTranslate.translated(
             track("Hello."), OeaSubtitleLanguages.byTag("es")!!, listOf("Hola.")

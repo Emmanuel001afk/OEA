@@ -55,6 +55,7 @@ object OeaVipPip {
     private var startAtMs = 0L
     private var durationMs = 0L
     private var positionMs = 0L
+    private var lastSavedPositionMs = 0L
     private var failed: String? = null
 
     private var audio: AudioManager? = null
@@ -113,6 +114,7 @@ object OeaVipPip {
         val error = pip.show(list[at].title, width, (width * 9f / 16f).toInt(), x, y)
         if (error != null) {
             app = null
+            audio = null
             clips = emptyList()
             return error
         }
@@ -169,7 +171,12 @@ object OeaVipPip {
 
     fun step(delta: Int) {
         if (clips.size < 2) return
-        val target = (index + delta).coerceIn(0, clips.lastIndex)
+        val loop = app?.let { OeaVipStore.loopOf(it) } ?: OeaVipStore.Loop.OFF
+        val target = if (loop == OeaVipStore.Loop.ALL) {
+            (index + delta + clips.size) % clips.size
+        } else {
+            (index + delta).coerceIn(0, clips.lastIndex)
+        }
         if (target == index) return
         saveProgress()
         index = target
@@ -181,18 +188,35 @@ object OeaVipPip {
     private fun expand() {
         val context = app ?: return
         val clip = clips.getOrNull(index) ?: return
-        val at = runCatching { player?.currentPosition?.toLong() }.getOrNull() ?: positionMs
+        val livePosition = if (prepared) {
+            runCatching { player?.currentPosition?.toLong() }.getOrNull()?.takeIf { it > 0L }
+        } else {
+            null
+        }
+        val at = livePosition ?: positionMs.coerceAtLeast(0L)
         val intent = Intent(context, OeaVipPlayerActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             putExtra(OeaVipPlayerActivity.EXTRA_URI, clip.uri.toString())
             putExtra(OeaVipPlayerActivity.EXTRA_TITLE, clip.title)
             putExtra(OeaVipPlayerActivity.EXTRA_START_AT, at)
+            putExtra(OeaVipPlayerActivity.EXTRA_PIP_HANDOFF, true)
             putExtra(OeaVipPlayerActivity.EXTRA_QUEUE, ArrayList(clips.map { it.uri.toString() }))
             putExtra(OeaVipPlayerActivity.EXTRA_QUEUE_TITLES, ArrayList(clips.map { it.title }))
             putExtra(OeaVipPlayerActivity.EXTRA_INDEX, index)
         }
-        stop()
-        runCatching { context.startActivity(intent) }
+        // Keep the floating player alive unless Android accepted the handoff.
+        // Background-activity launch rules can refuse a launch from an overlay;
+        // closing first would turn that refusal into lost playback.
+        val launched = runCatching {
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+        if (!launched) {
+            toast("VIP could not reopen; playback is still running in the floating window.")
+        }
+        // On a successful launch OeaVipPlayerActivity stops this window from
+        // onCreate/onNewIntent. Leaving it alive until then also covers launches
+        // that the platform accepts asynchronously and later declines.
     }
 
     // ---------------------------------------------------------------- playback
@@ -203,6 +227,7 @@ object OeaVipPip {
         failed = null
         durationMs = 0L
         positionMs = startAtMs
+        lastSavedPositionMs = positionMs
         prepared = false
 
         runCatching {
@@ -229,9 +254,12 @@ object OeaVipPip {
         created.setOnPreparedListener { mp ->
             prepared = true
             durationMs = runCatching { mp.duration.toLong() }.getOrDefault(0L).coerceAtLeast(0L)
-            if (startAtMs > 3_000L && durationMs > startAtMs + 15_000L) {
-                runCatching { mp.seekTo(startAtMs.toInt()) }
-                positionMs = startAtMs
+            // This is a live handoff, not a stored "continue watching" choice:
+            // even the final seconds must resume where the full player left off.
+            val seekTo = oeaVipPipSeekTarget(startAtMs, durationMs)
+            if (seekTo != null) {
+                runCatching { mp.seekTo(seekTo, MediaPlayer.SEEK_CLOSEST) }
+                positionMs = seekTo
             }
             applySpeed(mp)
             requestFocus()
@@ -255,15 +283,28 @@ object OeaVipPip {
             publishFailed()
         }
         window?.setTitle(clip.title)
-        window?.setQueueControls(index > 0, index < clips.lastIndex)
+        val queueActions = oeaVipPipQueueActions(
+            index,
+            clips.size,
+            app?.let { OeaVipStore.loopOf(it) } ?: OeaVipStore.Loop.OFF
+        )
+        window?.setQueueControls(queueActions.previous, queueActions.next)
         handler.removeCallbacks(ticker)
         handler.post(ticker)
     }
 
     private fun onFinished() {
+        val context = app ?: return
+        if (durationMs > 0L) positionMs = durationMs
         saveProgress()
-        if (index < clips.lastIndex && OeaVipStore.autoNext(app ?: return)) {
-            index += 1
+        val next = oeaVipPipCompletionIndex(
+            OeaVipStore.loopOf(context),
+            OeaVipStore.autoNext(context),
+            index,
+            clips.size
+        )
+        if (next != null) {
+            index = next
             startAtMs = 0L
             openCurrent()
             return
@@ -286,6 +327,9 @@ object OeaVipPip {
             val mp = player
             if (mp != null && prepared) {
                 positionMs = runCatching { mp.currentPosition.toLong() }.getOrDefault(positionMs)
+                if (kotlin.math.abs(positionMs - lastSavedPositionMs) >= PROGRESS_SAVE_INTERVAL_MS) {
+                    saveProgress()
+                }
             }
             handler.postDelayed(this, 1_000L)
         }
@@ -296,6 +340,7 @@ object OeaVipPip {
         val clip = clips.getOrNull(index) ?: return
         if (durationMs <= 0L) return
         OeaVipStore.rememberPosition(context, clip.uri, positionMs, durationMs)
+        lastSavedPositionMs = positionMs
     }
 
     private fun publishPlayState() {
@@ -430,5 +475,6 @@ object OeaVipPip {
     private fun isAudioOnly(title: String): Boolean =
         title.substringAfterLast('.', "").lowercase(Locale.getDefault()) in AUDIO_ONLY
 
+    private const val PROGRESS_SAVE_INTERVAL_MS = 5_000L
     private val AUDIO_ONLY = setOf("mp3", "m4a", "aac", "flac", "wav", "ogg", "opus", "wma", "amr", "mid")
 }

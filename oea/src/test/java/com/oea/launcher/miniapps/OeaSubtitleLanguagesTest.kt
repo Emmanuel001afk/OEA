@@ -19,8 +19,8 @@ import org.junit.Test
  *  * no two entries claim the same tag, and a language's name is not printed
  *    twice when its native and English spellings agree;
  *  * right-to-left is a property of the language, not a guess;
- *  * the script reader names the writing system when it can, and refuses to
- *    name a Latin-script language from its letters alone.
+ *  * script-only fallback names a language only when the writing system is
+ *    distinctive, and refuses to guess among languages sharing one.
  */
 class OeaSubtitleLanguagesTest {
 
@@ -46,6 +46,30 @@ class OeaSubtitleLanguagesTest {
         assertEquals("zh-Hans", OeaSubtitleLanguages.resolve("zh-SG")?.tag)
         assertEquals("zh-Hant", OeaSubtitleLanguages.resolve("zh-TW")?.tag)
         assertEquals("zh-Hant", OeaSubtitleLanguages.resolve("zh-HK")?.tag)
+        // An explicit script subtag is stronger evidence than a customary region.
+        assertEquals("zh-Hans", OeaSubtitleLanguages.resolve("zh-Hans-HK")?.tag)
+        assertEquals("zh-Hant", OeaSubtitleLanguages.resolve("zh-Hant-CN")?.tag)
+    }
+
+    @Test fun aDeviceLocaleKeepsItsRegionAndScriptWhenAvailable() {
+        assertEquals("pt-BR", OeaSubtitleLanguages.fromLocale(java.util.Locale.forLanguageTag("pt-BR"))?.tag)
+        assertEquals("zh-Hant", OeaSubtitleLanguages.fromLocale(java.util.Locale.forLanguageTag("zh-TW"))?.tag)
+        assertEquals("zh-Hant", OeaSubtitleLanguages.fromLocale(java.util.Locale.forLanguageTag("zh-Hant"))?.tag)
+        assertEquals("zh-Hans", OeaSubtitleLanguages.fromLocale(java.util.Locale.forLanguageTag("zh-SG"))?.tag)
+    }
+
+    @Test fun aGenericLanguageIsAFallbackButConflictingScriptsAreNot() {
+        val portuguese = OeaSubtitleLanguages.byTag("pt")!!
+        val brazilianPortuguese = OeaSubtitleLanguages.byTag("pt-BR")!!
+        val simplified = OeaSubtitleLanguages.byTag("zh-Hans")!!
+        val traditional = OeaSubtitleLanguages.byTag("zh-Hant")!!
+
+        assertEquals(0, OeaSubtitleLanguages.preferenceRank(brazilianPortuguese, brazilianPortuguese))
+        assertEquals(1, OeaSubtitleLanguages.preferenceRank(portuguese, brazilianPortuguese))
+        assertEquals(1, OeaSubtitleLanguages.preferenceRank(brazilianPortuguese, portuguese))
+        assertEquals(2, OeaSubtitleLanguages.preferenceRank(simplified, traditional))
+        assertEquals(2, OeaSubtitleLanguages.preferenceRank(null, brazilianPortuguese))
+        assertEquals(2, OeaSubtitleLanguages.preferenceRank(portuguese, null))
     }
 
     @Test fun aNameMatchesInItsOwnSpellingOrInEnglish() {
@@ -120,16 +144,24 @@ class OeaSubtitleLanguagesTest {
         assertFalse(OeaSubtitleLanguages.byTag("ar")!!.wideGlyphs)
     }
 
-    @Test fun theScriptIsNamedWhenTheLettersGiveItAway() {
-        assertEquals("ar", OeaSubtitleLanguages.scriptOf("مرحبا بكم في البيت")?.tag)
-        assertEquals("he", OeaSubtitleLanguages.scriptOf("שלום לכולם")?.tag)
-        assertEquals("ru", OeaSubtitleLanguages.scriptOf("Привет, как дела")?.tag)
+    @Test fun sharedScriptsDoNotMasqueradeAsOneOfTheirLanguages() {
+        // Arabic script can be Arabic, Persian, Urdu, Pashto and others.
+        assertNull(OeaSubtitleLanguages.scriptOf("مرحبا بكم في البيت"))
+        assertNull(OeaSubtitleLanguages.scriptOf("فارسی زبان زیبا است"))
+        assertNull(OeaSubtitleLanguages.scriptOf("اردو ایک خوبصورت زبان ہے"))
+        // Hebrew and Cyrillic are shared too; none of these justify a language tag.
+        assertNull(OeaSubtitleLanguages.scriptOf("שלום לכולם"))
+        assertNull(OeaSubtitleLanguages.scriptOf("Привет, как дела"))
+        assertNull(OeaSubtitleLanguages.scriptOf("नमस्ते दुनिया"))
+        assertNull(OeaSubtitleLanguages.scriptOf("你好，世界"))
+        assertNull(OeaSubtitleLanguages.scriptOf("བོད་ཡིག་གི་ཚིག"))
+    }
+
+    @Test fun distinctiveScriptsStillProvideUsefulFallbacks() {
         assertEquals("el", OeaSubtitleLanguages.scriptOf("Καλημέρα σε όλους")?.tag)
-        assertEquals("hi", OeaSubtitleLanguages.scriptOf("नमस्ते दुनिया")?.tag)
         assertEquals("th", OeaSubtitleLanguages.scriptOf("สวัสดีทุกคน")?.tag)
         assertEquals("ko", OeaSubtitleLanguages.scriptOf("안녕하세요 여러분")?.tag)
         assertEquals("ja", OeaSubtitleLanguages.scriptOf("こんにちは世界")?.tag)
-        assertEquals("zh-Hans", OeaSubtitleLanguages.scriptOf("你好，世界")?.tag)
     }
 
     @Test fun theCatalogueCoversTheWorldRatherThanAShortlist() {

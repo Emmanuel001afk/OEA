@@ -10,15 +10,17 @@ import java.util.Locale
  * it and WebVTT's is optional. What files *do* carry is their name — every
  * subtitle site and every downloader writes `Movie.en.srt`, `Movie.English.srt`,
  * `Movie.pt-BR.srt` or `Movie.eng.forced.srt` — so the name is where the answer
- * has to come from, with two fallbacks for the files that carry nothing: the
- * text's own script (an Arabic cue cannot be Swedish) and, last, "unknown",
- * which is a label VIP is happy to show rather than a guess it cannot support.
+ * has to come from, with two fallbacks for the files that carry nothing: a
+ * genuinely distinctive writing system, and, last, "unknown". Arabic script
+ * cannot separate Arabic, Persian, Urdu or Pashto; Cyrillic cannot distinguish
+ * Russian, Ukrainian or Bulgarian, so choosing one from script alone is a guess.
  *
- * Two things here are deliberately *not* claims of language detection:
- *  * [scriptOf] answers which writing system a run of text uses. Cyrillic is
- *    Russian, Ukrainian and Bulgarian; Latin is English, Yoruba, French and
- *    eighty others. It is used only to tell right-to-left from left-to-right
- *    and to name an obvious script, never to say "this is French".
+ * The boundaries are deliberate:
+ *  * [scriptOf] examines the writing system but only names a language when the
+ *    text provides enough evidence. Shared scripts return null instead of
+ *    silently selecting the wrong preference or translation source.
+ *  * Latin is English, Yoruba, French and dozens more. Its letters alone cannot
+ *    name a language, and VIP says "unknown" rather than guessing.
  *  * [resolve] handles the codes and names people write in filenames — ISO
  *    639-1, the two 639-2 codes, BCP-47 regions, and the English/native names.
  */
@@ -348,9 +350,24 @@ object OeaSubtitleLanguages {
         if (spelled != null) tagIndex[spelled]?.let { return it }
         tagIndex[cleaned]?.let { return it }
         nameIndex[nameKey(cleaned)]?.let { return it }
-        // Region and script subtags: `fr-CA` is French, `en-US` is English. Only
-        // the primary subtag is used, which is the only thing BCP-47 promises.
+        // Chinese is the exception to blindly dropping subtags: the region and
+        // script distinguish Traditional from Simplified. Looking up only `zh`
+        // first used to label a Traditional-Chinese phone as Simplified.
         val primary = cleaned.substringBefore('-')
+        if (primary == "zh") {
+            val subtags = cleaned.split('-').drop(1)
+            when {
+                "hant" in subtags -> tagIndex["zh-hant"]?.let { return it }
+                "hans" in subtags -> tagIndex["zh-hans"]?.let { return it }
+                subtags.any { it == "tw" || it == "hk" || it == "mo" } ->
+                    tagIndex["zh-hant"]?.let { return it }
+                subtags.any { it == "cn" || it == "sg" || it == "my" } ->
+                    tagIndex["zh-hans"]?.let { return it }
+            }
+        }
+        // Region and script subtags: `fr-CA` is French, `en-US` is English.
+        // For languages without a distinct regional entry, the primary subtag is
+        // the only thing BCP-47 promises.
         if (primary != cleaned) {
             val base = SPELLINGS[primary]
             if (base != null) tagIndex[base]?.let { return it }
@@ -360,10 +377,15 @@ object OeaSubtitleLanguages {
     }
 
     /** The language VIP uses when the setting says "the phone's own". */
-    fun deviceDefault(): Language? {
-        val locale = Locale.getDefault()
-        return resolve(locale.language) ?: resolve("${locale.language}-${locale.country}")
-    }
+    fun deviceDefault(): Language? = fromLocale(Locale.getDefault())
+
+    /**
+     * Resolves a device locale without throwing away its region or script first:
+     * `pt-BR` and `zh-TW` must not collapse to generic Portuguese or Simplified
+     * Chinese just because their primary language subtags match.
+     */
+    fun fromLocale(locale: Locale): Language? =
+        resolve(locale.toLanguageTag()) ?: resolve(locale.language)
 
     /**
      * A catalogue entry by a tag VIP stored. The same lookup as [resolve], so a
@@ -372,19 +394,39 @@ object OeaSubtitleLanguages {
      */
     fun byTag(tag: String?): Language? = resolve(tag)
 
+    /**
+     * How well a track language satisfies a preferred language: `0` is an exact
+     * tag match, `1` is a same-language fallback where one side is unqualified
+     * (for example generic Portuguese for a Brazilian-Portuguese preference),
+     * and `2` is no match. Conflicting script variants such as Simplified and
+     * Traditional Chinese never fall back to one another.
+     */
+    fun preferenceRank(
+        track: Language?,
+        preferred: Language?
+    ): Int = when {
+        track == null || preferred == null -> 2
+        track.tag == preferred.tag -> 0
+        track.primary == preferred.primary &&
+            (track.tag == track.primary || preferred.tag == preferred.primary) -> 1
+        else -> 2
+    }
+
     // ------------------------------------------------------------------- script
 
     /**
-     * Which writing system [text] is mostly written in, expressed as the
-     * language that script immediately implies. Null for Latin text, where the
-     * answer would be a coin toss between English, Yoruba, French and dozens
-     * more — VIP says "unknown language" there instead of picking one.
+     * A language whose writing system is identifiable in [text], or null when the
+     * script is shared by several languages. Script is not language detection:
+     * Arabic script can be Arabic, Persian, Urdu or Pashto; Cyrillic can be
+     * Russian, Ukrainian, Bulgarian and many more. Naming one of those from the
+     * letters alone silently selects the wrong subtitle preference.
      */
     fun scriptOf(text: String): Language? {
         if (text.isBlank()) return null
         val counts = HashMap<String, Int>()
         var letters = 0
         for (ch in text) {
+            if (!Character.isLetter(ch)) continue
             val script = scriptOfChar(ch) ?: continue
             letters++
             counts[script] = (counts[script] ?: 0) + 1
@@ -395,17 +437,29 @@ object OeaSubtitleLanguages {
             val han = counts["zh-Hans"] ?: 0
             if (kana * 4 >= han) return byTag("ja")
         }
-        val best = counts.entries.maxByOrNull { it.value } ?: return null
-        if (best.value * 2 < letters) return null
+        val ranked = counts.entries.sortedWith(
+            compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key }
+        )
+        val best = ranked.firstOrNull() ?: return null
+        // A tie between scripts or a script shared by languages is not enough
+        // evidence to name a track. Deterministic unknown is better than a guess.
+        if (ranked.getOrNull(1)?.value == best.value || best.value * 2 <= letters) return null
+        if (best.key in AMBIGUOUS_SCRIPT_TAGS) return null
         return resolve(best.key)
     }
+
+    /** Script groups which cannot, by themselves, name one language reliably. */
+    private val AMBIGUOUS_SCRIPT_TAGS = setOf(
+        "he", "ar", "syr", "am", "ru", "hi", "bn", "zh-Hans", "bo", "my"
+    )
 
     private fun scriptOfChar(ch: Char): String? {
         val code = ch.code
         return when {
             code in 0x0590..0x05FF || code in 0xFB1D..0xFB4F -> "he"
-            code in 0x0600..0x06FF || code in 0x0750..0x077F || code in 0x08A0..0x08FF -> "ar"
-            code in 0x0700..0x074F -> "sd"
+            code in 0x0600..0x06FF || code in 0x0750..0x077F || code in 0x0870..0x089F ||
+                code in 0x08A0..0x08FF || code in 0xFB50..0xFDFF || code in 0xFE70..0xFEFF -> "ar"
+            code in 0x0700..0x074F -> "syr"
             code in 0x0780..0x07BF -> "dv"
             code in 0x1200..0x137F -> "am"
             code in 0x0400..0x052F -> "ru"

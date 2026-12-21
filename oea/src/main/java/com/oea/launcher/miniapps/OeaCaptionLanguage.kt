@@ -10,12 +10,11 @@ import java.util.Locale
  * it was French; guess from the phone and a French film is transcribed as English
  * mangled beyond use, with nothing on screen saying a guess was made.
  *
- * The answer is neither, and it is the order that matters: **the film says what it
- * is in first** — its audio track carries an ISO language code, which is a fact,
- * not an inference — then the user's own last choice, then the phone's language,
- * and whatever the sheet opened with is always visible before the job starts so it
- * can be changed in one tap. The user always chooses; the system does the work of
- * choosing *for* them, and never hides which.
+ * Audio-track tags are metadata, not recognition from sound. A correction saved for
+ * this film wins when a tag is wrong. Otherwise the global spoken-language default
+ * only selects one of the file's tagged audio tracks; if there is no recognised tag,
+ * that default is the fallback, then the phone's language. The plan keeps that source
+ * visible so a long run is not mistaken for a sound-based guess.
  *
  * There is no attempt to recognise the language from the sound. Short of shipping
  * a language-identification model, a confident guess made from a few seconds of
@@ -26,13 +25,16 @@ object OeaCaptionLanguage {
 
     /** Where a choice came from, and how sure it is allowed to sound. */
     enum class Source(val code: String) {
-        /** The film's own audio track names a language. */
+        /** Audio-track metadata names the language. It is a tag, not speech recognition. */
         FILM("film"),
 
-        /** The language the user last wrote a film in. */
+        /** The user corrected this film's language, including when its metadata is wrong. */
+        FILM_OVERRIDE("film-override"),
+
+        /** The global default, used only when the file has no recognised audio tag. */
         CHOSEN("chosen"),
 
-        /** The phone's own language: the fallback, and what "auto" means. */
+        /** The phone's own language: the final fallback. */
         PHONE("phone"),
 
         /** Nothing is known — the picker must be opened before the job starts. */
@@ -47,14 +49,17 @@ object OeaCaptionLanguage {
      * The outcome of looking at a film: a language tag, where it came from, and
      * every language the film says it has sound in.
      *
-     * [spoken] is empty when the container names no language at all, which is the
-     * normal case for anything re-encoded by a hand-rolled script. [source] then
-     * falls back, and the sheet says so.
+     * [spoken] contains only tags VIP can map to a recognizer language. If the
+     * container has no language tag at all, [source] falls back; if it has a
+     * non-empty unsupported tag, [unrecognisedTags] records it and the user must
+     * correct this film rather than having the global default silently override it.
      */
     data class Plan(
         val tag: String,
         val source: Source,
-        val spoken: List<String>
+        val spoken: List<String>,
+        /** Non-empty container tags this app cannot map to a recognizer language. */
+        val unrecognisedTags: List<String> = emptyList()
     ) {
         /** True when more than one language is on the film and the choice matters. */
         val ambiguous: Boolean get() = spoken.size > 1
@@ -65,40 +70,90 @@ object OeaCaptionLanguage {
          */
         fun summary(): String {
             val named = OeaSubtitleLanguages.resolve(tag)?.english ?: tag.ifBlank { "unknown" }
+            val marked = spoken.firstOrNull()?.let { OeaSubtitleLanguages.resolve(it)?.english ?: it }
             return when (source) {
-                Source.FILM -> "The film's sound is in $named — that is what will be listened for"
-                Source.CHOSEN -> "Listened for as $named, the language you chose last"
-                Source.PHONE -> "Listened for as $named, this phone's language — change it if the film is in another"
-                Source.UNKNOWN -> "The film does not say what language it is in — pick one before this starts"
+                Source.FILM -> if (spoken.size > 1) {
+                    "The file marks ${spoken.joinToString(", ") { OeaSubtitleLanguages.resolve(it)?.english ?: it }} audio tracks — listening for $named"
+                } else {
+                    "The file marks its audio as $named — listening for $named (metadata, not a sound-based guess)"
+                }
+                Source.FILM_OVERRIDE -> if (marked != null && !spoken.contains(tag)) {
+                    "Your correction: listen for $named; the file marks the audio as $marked"
+                } else {
+                    "Your audio-language choice for this film: $named"
+                }
+                Source.CHOSEN -> "No recognised audio tag — using your default $named as the spoken language"
+                Source.PHONE -> "No recognised audio tag — using this phone's language, $named; change it if the film differs"
+                Source.UNKNOWN -> if (unrecognisedTags.isNotEmpty()) {
+                    "The file has unrecognised audio-language tags (${unrecognisedTags.joinToString()}) — correct this film before starting"
+                } else {
+                    "No recognised audio tag or default — choose the language spoken before this starts"
+                }
             }
         }
     }
+
+    /** Well-known metadata values that mean no single spoken-language tag. */
+    private val NO_LANGUAGE_TAGS = setOf("und", "unknown", "mul", "zxx", "auto")
 
     /**
      * Decides what to listen for.
      *
      * [spokenTags] are the audio languages the container reported, in track order.
-     * [chosenTag] is the language the user picked in VIP, or blank/auto for "not
-     * chosen". [phoneTag] is the phone's language. Nothing here touches Android, so
-     * the rule can be tested without one.
+     * [chosenTag] is the global spoken-language default, or blank/auto when it is
+     * not set. It only selects among metadata-listed tracks, and falls back when
+     * metadata is absent. [filmOverrideTag] is a correction for this exact film and
+     * is allowed to override incorrect metadata. [phoneTag] is the last-resort
+     * fallback. Nothing here touches Android, so the rule can be tested without one.
      */
-    fun plan(spokenTags: List<String>, chosenTag: String?, phoneTag: String?): Plan {
+    fun plan(
+        spokenTags: List<String>,
+        chosenTag: String?,
+        phoneTag: String?,
+        filmOverrideTag: String? = null
+    ): Plan {
         val spoken = spokenTags
             .mapNotNull { tag -> normalise(tag) }
             .distinct()
+        val override = normalise(filmOverrideTag)
         val chosen = normalise(chosenTag)
         val phone = normalise(phoneTag)
+        val unrecognised = spokenTags
+            .map { it.trim() }
+            .filter { tag ->
+                val lower = tag.lowercase(Locale.ROOT)
+                tag.isNotBlank() && lower !in NO_LANGUAGE_TAGS && normalise(tag) == null
+            }
+            .distinct()
 
-        // The film is the only party that knows what it sounds like. When it names
-        // several languages (a dual-audio release), the one the user picked wins if
-        // it is among them — otherwise the first track, which is the one that plays.
+        // A correction attached to this exact film is the only choice allowed to
+        // overrule a single metadata tag. The global default is not: it is only a
+        // fallback when no language metadata is present, or a selector among the
+        // recognised audio tracks the file actually lists.
+        if (override != null) return Plan(override, Source.FILM_OVERRIDE, spoken, unrecognised)
         if (spoken.isNotEmpty()) {
             val pick = spoken.firstOrNull { it == chosen } ?: spoken.first()
-            return Plan(pick, Source.FILM, spoken)
+            return Plan(pick, Source.FILM, spoken, unrecognised)
         }
+        // A present but unsupported tag is not absence. Do not silently ignore it
+        // and pretend the user's global default selected that track.
+        if (unrecognised.isNotEmpty()) return Plan("", Source.UNKNOWN, emptyList(), unrecognised)
         if (chosen != null) return Plan(chosen, Source.CHOSEN, emptyList())
         if (phone != null) return Plan(phone, Source.PHONE, emptyList())
         return Plan("", Source.UNKNOWN, emptyList())
+    }
+
+    /**
+     * Selects the audio stream whose metadata matches the planned spoken language.
+     *
+     * The recognizer must be given the same audio that its language tag describes:
+     * asking it for French while decoding the first (English) stream of a dual-audio
+     * file silently produces nonsense. A missing/unknown tag is not a match; callers
+     * may fall back to the first stream only when no matching stream exists.
+     */
+    fun preferredAudioTrackIndex(trackTags: List<String?>, spokenTag: String?): Int? {
+        val wanted = normalise(spokenTag) ?: return null
+        return trackTags.indexOfFirst { normalise(it) == wanted }.takeIf { it >= 0 }
     }
 
     /**

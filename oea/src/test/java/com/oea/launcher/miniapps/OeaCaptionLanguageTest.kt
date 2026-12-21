@@ -14,9 +14,9 @@ import org.junit.Test
  * screen admitting a guess was made; get it wrong in the other and every film
  * needs a language picker before it can be watched. What is pinned here:
  *
- *  * the film's own audio track decides first, because it is the only party that
- *    states a fact rather than an inference;
- *  * a user's choice beats the phone, and the phone is only the last resort;
+ *  * a correction for this film wins when its metadata is wrong;
+ *  * otherwise a global default selects only among tagged tracks, or is a fallback
+ *    when metadata is absent; the phone is the final fallback;
  *  * nothing is ever invented — no language means no language, not an English
  *    guess;
  *  * a multi-audio film says so, and the user's own pick wins when the film
@@ -26,24 +26,62 @@ import org.junit.Test
  */
 class OeaCaptionLanguageTest {
 
-    private fun plan(spoken: List<String> = emptyList(), chosen: String? = null, phone: String? = "en") =
-        OeaCaptionLanguage.plan(spoken, chosen, phone)
+    private fun plan(
+        spoken: List<String> = emptyList(),
+        chosen: String? = null,
+        phone: String? = "en",
+        override: String? = null
+    ) = OeaCaptionLanguage.plan(spoken, chosen, phone, override)
 
     @Test
-    fun theFilmsOwnAudioTrackDecidesTheLanguageWhenItSaysOne() {
+    fun aSingleAudioTrackTagOutranksTheGlobalDefault() {
         val decided = plan(spoken = listOf("fr"), chosen = "en", phone = "en")
-        // The user's stored choice said English; the film says French. The film is
-        // the one being listened to, so the film wins — otherwise the correction is
-        // a two-hour transcription discovered by watching the result.
         assertEquals("fr", decided.tag)
         assertEquals(OeaCaptionLanguage.Source.FILM, decided.source)
     }
 
     @Test
-    fun theUsersChoiceBeatsThePhonesLanguage() {
+    fun theGlobalDefaultSelectsOnlyATaggedTrackThatActuallyExists() {
+        val available = plan(spoken = listOf("en", "fr"), chosen = "fr", phone = "en")
+        assertEquals("fr", available.tag)
+        val unavailable = plan(spoken = listOf("en", "fr"), chosen = "yo", phone = "en")
+        assertEquals("en", unavailable.tag)
+        assertEquals(OeaCaptionLanguage.Source.FILM, unavailable.source)
+    }
+
+    @Test
+    fun aPerFilmCorrectionCanOverrideIncorrectSingleTrackMetadata() {
+        val decided = plan(spoken = listOf("fr"), chosen = "en", phone = "en", override = "en")
+        assertEquals("en", decided.tag)
+        assertEquals(OeaCaptionLanguage.Source.FILM_OVERRIDE, decided.source)
+        assertTrue(decided.summary().contains("Your correction"))
+        assertTrue(decided.summary().contains("French"))
+    }
+
+    @Test
+    fun theUsersDefaultBeatsThePhonesLanguageWhenMetadataIsAbsent() {
         val decided = plan(spoken = emptyList(), chosen = "yo", phone = "en")
         assertEquals("yo", decided.tag)
         assertEquals(OeaCaptionLanguage.Source.CHOSEN, decided.source)
+    }
+
+    @Test
+    fun knownNonLanguageMarkersStillUseTheConfiguredFallback() {
+        for (marker in listOf("und", "unknown", "mul", "zxx")) {
+            val decided = plan(spoken = listOf(marker), chosen = "fr", phone = "en")
+            assertEquals(marker, "fr", decided.tag)
+            assertEquals(OeaCaptionLanguage.Source.CHOSEN, decided.source)
+            assertTrue(decided.unrecognisedTags.isEmpty())
+        }
+    }
+
+    @Test
+    fun aPresentButUnsupportedTagIsNotSilentlyOverriddenByTheGlobalDefault() {
+        val decided = plan(spoken = listOf("xyz"), chosen = "en", phone = "fr")
+        assertEquals("", decided.tag)
+        assertEquals(OeaCaptionLanguage.Source.UNKNOWN, decided.source)
+        assertEquals(listOf("xyz"), decided.unrecognisedTags)
+        assertTrue(decided.summary().contains("unrecognised audio-language tags"))
     }
 
     @Test
@@ -78,6 +116,14 @@ class OeaCaptionLanguageTest {
         val decided = plan(spoken = listOf("en", "fr"), chosen = null, phone = "yo")
         assertEquals("en", decided.tag)
         assertEquals(OeaCaptionLanguage.Source.FILM, decided.source)
+    }
+
+    @Test
+    fun theDecoderCanChooseTheAudioStreamMatchingTheSpokenLanguage() {
+        assertEquals(1, OeaCaptionLanguage.preferredAudioTrackIndex(listOf("eng", "fre"), "fr"))
+        assertEquals(0, OeaCaptionLanguage.preferredAudioTrackIndex(listOf("en-US", "fr-FR"), "en"))
+        assertNull(OeaCaptionLanguage.preferredAudioTrackIndex(listOf("und", null), "fr"))
+        assertNull(OeaCaptionLanguage.preferredAudioTrackIndex(listOf("en", "fr"), "yo"))
     }
 
     @Test

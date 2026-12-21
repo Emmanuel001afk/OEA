@@ -107,6 +107,17 @@ class OeaSubtitleFilesTest {
         assertEquals("Movie.en.srt", OeaSubtitleFiles.best(all, null)?.name)
     }
 
+    @Test fun anUnqualifiedLanguageCanFallbackForARegionalPreference() {
+        val all = found("Movie.mkv", "Movie.en.srt", "Movie.pt.srt")
+        assertEquals("Movie.pt.srt", OeaSubtitleFiles.best(all, OeaSubtitleLanguages.byTag("pt-BR"))?.name)
+    }
+
+    @Test fun conflictingChineseScriptsAreNotTreatedAsAPreferenceMatch() {
+        val all = found("Movie.mkv", "Movie.zh-Hans.srt", "Movie.ar.srt")
+        val best = OeaSubtitleFiles.best(all, OeaSubtitleLanguages.byTag("zh-Hant"))
+        assertEquals("Movie.ar.srt", best?.name)
+    }
+
     @Test fun aCompleteTrackComesBeforeAForcedOneAndANamedOneBeforeAnUnnamedOne() {
         val all = found("Movie.mkv", "Movie.en.forced.srt", "Movie.de.srt", "Movie.srt")
         // A forced track is only the foreign dialogue, so any complete track beats

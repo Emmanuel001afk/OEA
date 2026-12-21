@@ -171,9 +171,16 @@ class OeaSubtitlesTest {
         assertEquals("en", OeaSubtitles.parse("Movie.eng.vtt", srt)!!.language?.tag)
     }
 
-    @Test fun aFileWithNoLanguageInItsNameIsNamedByItsScript() {
-        val arabic = "1\n00:00:01,000 --> 00:00:02,000\nمرحبا بكم"
-        assertEquals("ar", OeaSubtitles.parse("subtitles.srt", arabic)!!.language?.tag)
+    @Test fun aFileWithoutLanguageMetadataDoesNotGuessFromASharedScript() {
+        val arabic = "1\n00:00:01,000 --> 00:00:02,000\nمرحبا بكم في البيت"
+        val cyrillic = "1\n00:00:01,000 --> 00:00:02,000\nПривет, как дела"
+        val persian = "1\n00:00:01,000 --> 00:00:02,000\nفارسی زبان زیبا است"
+
+        assertNull(OeaSubtitles.parse("subtitles.srt", arabic)!!.language)
+        assertNull(OeaSubtitles.parse("subtitles.srt", cyrillic)!!.language)
+        assertNull(OeaSubtitles.parse("subtitles.srt", persian)!!.language)
+        // Explicit metadata remains authoritative, even for an ambiguous script.
+        assertEquals("fa", OeaSubtitles.parse("subtitles.fa.srt", persian)!!.language?.tag)
         // Latin letters cannot name a language, so the track says so instead.
         assertNull(OeaSubtitles.parse("subtitles.srt", srt)!!.language)
     }

@@ -30,6 +30,7 @@ object OeaVipStore {
     private const val KEY_SUB_SECOND = "subtitle_second_language"
     private const val KEY_CAPTION_LANGUAGE = "caption_language"
     private const val KEY_CAPTION_TARGET = "caption_target"
+    private const val KEY_CAPTION_AUDIO_OVERRIDES = "caption_audio_overrides"
 
     /** "the phone's own language" and "no second line" are real choices, not blanks. */
     const val LANGUAGE_AUTO = "auto"
@@ -224,6 +225,38 @@ object OeaVipStore {
         val tag = captionLanguageTag(context)
         if (tag == LANGUAGE_AUTO) return OeaSubtitleLanguages.deviceDefault()
         return OeaSubtitleLanguages.byTag(tag)
+    }
+
+    /**
+     * A correction for the language this exact film's soundtrack is in.
+     *
+     * Audio-track metadata is the automatic default; this per-film value is what
+     * lets somebody correct a bad or missing tag without changing the default for
+     * every other film. It is keyed the same way as the subtitle transcript, so a
+     * MediaStore URI and a later file path still meet when either is known.
+     */
+    fun captionAudioOverride(context: Context, clip: Uri?, path: String?): String? {
+        val key = captionClipKey(clip, path) ?: return null
+        val raw = prefs(context).getString(KEY_CAPTION_AUDIO_OVERRIDES, "").orEmpty()
+        return raw.split(SEP_ROW)
+            .firstOrNull { it.substringBefore(SEP_FIELD) == key }
+            ?.substringAfter(SEP_FIELD)
+            ?.takeIf { it.isNotBlank() }
+    }
+
+    /** Set a film-specific spoken-language correction, or clear it with null/auto. */
+    fun setCaptionAudioOverride(context: Context, clip: Uri?, path: String?, tag: String?) {
+        val key = captionClipKey(clip, path) ?: return
+        val rows = prefs(context).getString(KEY_CAPTION_AUDIO_OVERRIDES, "").orEmpty()
+            .split(SEP_ROW).filter { it.isNotBlank() && it.substringBefore(SEP_FIELD) != key }.toMutableList()
+        val normalized = OeaCaptionLanguage.normalise(tag)
+        if (normalized != null) rows.add(0, "$key$SEP_FIELD$normalized")
+        prefs(context).edit().putString(KEY_CAPTION_AUDIO_OVERRIDES, rows.take(200).joinToString(SEP_ROW)).apply()
+    }
+
+    private fun captionClipKey(clip: Uri?, path: String?): String? {
+        val uri = clip?.toString()?.takeIf { it.isNotBlank() } ?: return null
+        return OeaCaptionQueue.key(uri, path)
     }
 
     /**

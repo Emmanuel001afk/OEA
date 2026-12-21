@@ -37,8 +37,8 @@ object OeaSubtitleFiles {
      * One file that belongs to a clip.
      *
      * [language] is null when the name carries no language — the words inside
-     * will be asked instead, which can tell a script apart but cannot name a
-     * Latin-script language.
+     * can provide a fallback only when their writing system is distinctive; a
+     * shared script is not enough evidence to name one language.
      */
     class Candidate(
         val name: String,
@@ -194,7 +194,7 @@ object OeaSubtitleFiles {
         candidates: List<Candidate>,
         preferred: OeaSubtitleLanguages.Language?
     ): List<Candidate> = candidates.sortedWith(
-        compareBy<Candidate> { if (preferred != null && it.language?.tag == preferred.tag) 0 else 1 }
+        compareBy<Candidate> { OeaSubtitleLanguages.preferenceRank(it.language, preferred) }
             .thenBy { if (it.forced) 1 else 0 }
             .thenBy { if (it.language == null) 1 else 0 }
             .thenBy { it.language?.english ?: "" }
