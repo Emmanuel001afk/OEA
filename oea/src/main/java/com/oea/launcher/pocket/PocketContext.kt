@@ -98,7 +98,7 @@ internal class PocketContext(
      * context.applicationInfo/dataDir are isolated, while a direct self
      * packageManager.getApplicationInfo query retains the source dataDir.
      */
-    override fun getPackageManager(): PackageManager = environment.guestPackageManager
+    override fun getPackageManager(): PackageManager = environment.sourceContext.packageManager
 
     override fun getApplicationContext(): Context = environment.application ?: host
 

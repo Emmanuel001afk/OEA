@@ -94,15 +94,6 @@ internal class PocketEnvironment private constructor(
     private val liveProviders = ArrayList<ContentProvider>()
     private val componentFactory: Any? by lazy { createComponentFactory() }
 
-    /**
-     * The source package's ApplicationPackageManager with identity-rejection
-     * answering installed once (see [PocketPackageManagerPolicy]). Wrapped
-     * lazily on first use; a reflection failure keeps the real manager.
-     */
-    val guestPackageManager: PackageManager by lazy {
-        PocketPackageManagerPolicy.wrapIdentityRejections(sourceContext.packageManager)
-    }
-
     /** Main-thread only: returns the one Application for this Pocket. */
     fun requireApplication(): Application {
         application?.let { return it }
@@ -127,6 +118,12 @@ internal class PocketEnvironment private constructor(
                         .first { it.name == "attach" && it.parameterTypes.contentEquals(arrayOf(Context::class.java)) }
                         .apply { isAccessible = true }
                     invokeReflectively(attach, created, appContext)
+                    // Answer UID-identity rejections on the three PackageManager
+                    // methods the system refuses under OEA's UID (Gemini,
+                    // SAI) before any guest code — providers included — runs.
+                    // The getter keeps handing out the source ContextImpl's
+                    // real ApplicationPackageManager; only its binder is shimmed.
+                    PocketPackageManagerPolicy.wrapIdentityRejections(sourceContext.packageManager)
                     // Android's handleBindApplication installs main-process
                     // providers after Application.attach and BEFORE onCreate.
                     // FirebaseInitProvider and AndroidX Startup depend on this.
