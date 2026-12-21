@@ -790,7 +790,7 @@ jobs:
           grep -Fq 'translated: Boolean = false' "$QUEUE"
           grep -Fq 'fun captionTargetTag(context: Context)' "$STORE"
           grep -Fq 'fun name(key: String, language: String, translated: Boolean = false)' "$QUEUE"
-          grep -Fq 'translate(job, all, target)' "$JOBSVC"
+          grep -Fq 'translate(job, source.lines, target)' "$JOBSVC"
           grep -Fq 'showCaptionTargetSheet' "$PLAYER"
           grep -Fq 'translated = true' "$PLAYER"
           # ASS/SSA is read for its dialogue: field order from the script's own
@@ -846,7 +846,7 @@ jobs:
           grep -Fq 'OeaCaptionGuard.friendlyFailure(error)' "$CAPTION"
           # A failure that could have changed by itself is retried once, by itself.
           grep -Fq 'fun isTransient(reason: String): Boolean' "$GUARD"
-          grep -Fq 'OeaCaptionGuard.isTransient(result.reason)' "$JOBSVC"
+          grep -Fq 'OeaCaptionGuard.isTransient(reason)' "$JOBSVC"
           # The endpointer hints were tried and caused "heard nothing"; they must not
           # come back as a "speed" optimisation.
           if grep -Fq 'EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS' "$CAPTION"; then
