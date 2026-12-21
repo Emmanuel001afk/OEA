@@ -663,8 +663,9 @@ jobs:
           # The background-audio notification can actually be posted on Android 13+.
           grep -Fq 'POST_NOTIFICATIONS' "$PLAYER"
           grep -Fq 'askNotificationPermission()' "$PLAYER"
-          # A PiP refusal that comes back as false falls through to OEA's own window.
-          grep -Fq 'if (!entered) oeaPip()' "$PLAYER"
+          # Unsupported, refused, or throwing system PiP falls through to OEA's own window.
+          grep -Fq 'shouldUseOeaVipPipFallback(platformPipAvailable()) {' "$PLAYER"
+          grep -Fq 'runCatching { oeaPip() }' "$PLAYER"
           # A paused player stops repainting the same position four times a second.
           grep -Fq 'at != lastPaintedMs' "$PLAYER"
           # The gesture hint is a store setting, not a second preferences file.
@@ -757,14 +758,16 @@ jobs:
           grep -Fq 'foregroundServiceType="specialUse"' oea/src/main/AndroidManifest.xml
           grep -Fq 'com.oea.launcher.miniapps.OeaCaptionService' oea/src/main/AndroidManifest.xml
           grep -Fq 'OeaCaptionService.start(this)' "$PLAYER"
-          grep -Fq 'OeaCaptionService.start(host)' "$VIDEO"
+          grep -Fq 'OeaCaptionService.start(app)' "$VIDEO"
           # A finished transcript is found whichever identity the player holds, and
           # the row's "written" is a claim read back from the file.
           grep -Fq 'fun keyCandidates(uri: String, path: String?): List<String>' "$QUEUE"
           grep -Fq 'fun tracksFor(context: Context, uri: String, path: String?): List<OeaSubtitles.Track>' "$QUEUE"
           grep -Fq 'fun stamp(context: Context, uri: String, path: String?): Long' "$QUEUE"
           grep -Fq 'fun storeVerified(' "$QUEUE"
-          grep -Fq 'class Written(val file: File, val cues: Int' "$QUEUE"
+          grep -Fq 'class Written(' "$QUEUE"
+          grep -Fq 'val cues: Int' "$QUEUE"
+          grep -Fq 'val lines: List<OeaSubtitles.Cue>' "$QUEUE"
           grep -Fq 'OeaCaptionQueue.tracksFor(app, entry.uri.toString(), clip?.absolutePath)' "$PLAYER"
           grep -Fq 'OeaCaptionQueue.storeVerified(' "$JOBSVC"
           grep -Fq 'transcriptStamp = OeaCaptionQueue.stamp(app' "$PLAYER"
