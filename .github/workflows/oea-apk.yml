@@ -663,8 +663,9 @@ jobs:
           # The background-audio notification can actually be posted on Android 13+.
           grep -Fq 'POST_NOTIFICATIONS' "$PLAYER"
           grep -Fq 'askNotificationPermission()' "$PLAYER"
-          # A PiP refusal that comes back as false falls through to OEA's own window.
-          grep -Fq 'if (!entered) oeaPip()' "$PLAYER"
+          # Unsupported, refused, or throwing system PiP falls through to OEA's own window.
+          grep -Fq 'shouldUseOeaVipPipFallback(platformPipAvailable()) {' "$PLAYER"
+          grep -Fq 'runCatching { oeaPip() }' "$PLAYER"
           # A paused player stops repainting the same position four times a second.
           grep -Fq 'at != lastPaintedMs' "$PLAYER"
           # The gesture hint is a store setting, not a second preferences file.
@@ -757,14 +758,16 @@ jobs:
           grep -Fq 'foregroundServiceType="specialUse"' oea/src/main/AndroidManifest.xml
           grep -Fq 'com.oea.launcher.miniapps.OeaCaptionService' oea/src/main/AndroidManifest.xml
           grep -Fq 'OeaCaptionService.start(this)' "$PLAYER"
-          grep -Fq 'OeaCaptionService.start(host)' "$VIDEO"
+          grep -Fq 'OeaCaptionService.start(app)' "$VIDEO"
           # A finished transcript is found whichever identity the player holds, and
           # the row's "written" is a claim read back from the file.
           grep -Fq 'fun keyCandidates(uri: String, path: String?): List<String>' "$QUEUE"
           grep -Fq 'fun tracksFor(context: Context, uri: String, path: String?): List<OeaSubtitles.Track>' "$QUEUE"
           grep -Fq 'fun stamp(context: Context, uri: String, path: String?): Long' "$QUEUE"
           grep -Fq 'fun storeVerified(' "$QUEUE"
-          grep -Fq 'class Written(val file: File, val cues: Int' "$QUEUE"
+          grep -Fq 'class Written(' "$QUEUE"
+          grep -Fq 'val cues: Int' "$QUEUE"
+          grep -Fq 'val lines: List<OeaSubtitles.Cue>' "$QUEUE"
           grep -Fq 'OeaCaptionQueue.tracksFor(app, entry.uri.toString(), clip?.absolutePath)' "$PLAYER"
           grep -Fq 'OeaCaptionQueue.storeVerified(' "$JOBSVC"
           grep -Fq 'transcriptStamp = OeaCaptionQueue.stamp(app' "$PLAYER"
@@ -787,7 +790,7 @@ jobs:
           grep -Fq 'translated: Boolean = false' "$QUEUE"
           grep -Fq 'fun captionTargetTag(context: Context)' "$STORE"
           grep -Fq 'fun name(key: String, language: String, translated: Boolean = false)' "$QUEUE"
-          grep -Fq 'translate(job, all, target)' "$JOBSVC"
+          grep -Fq 'translate(job, source.lines, target)' "$JOBSVC"
           grep -Fq 'showCaptionTargetSheet' "$PLAYER"
           grep -Fq 'translated = true' "$PLAYER"
           # ASS/SSA is read for its dialogue: field order from the script's own
@@ -843,7 +846,7 @@ jobs:
           grep -Fq 'OeaCaptionGuard.friendlyFailure(error)' "$CAPTION"
           # A failure that could have changed by itself is retried once, by itself.
           grep -Fq 'fun isTransient(reason: String): Boolean' "$GUARD"
-          grep -Fq 'OeaCaptionGuard.isTransient(result.reason)' "$JOBSVC"
+          grep -Fq 'OeaCaptionGuard.isTransient(reason)' "$JOBSVC"
           # The endpointer hints were tried and caused "heard nothing"; they must not
           # come back as a "speed" optimisation.
           if grep -Fq 'EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS' "$CAPTION"; then
@@ -2269,11 +2272,13 @@ jobs:
           grep -Fq 'if (fresh != transcriptStamp) loadSubtitles()' "$PL"
           grep -Fq 'fun stampOf(' "$ROW"
           grep -Fq 'modifiedTimes.size' "$ROW"
-          # The language is decided by the film's own audio track first, then the
-          # user, then the phone — and is stated before a two-hour job starts.
+          # Per-film corrections can repair bad metadata; otherwise recognized
+          # audio tags select a track and defaults apply only when tags are absent.
           grep -Fq 'enum class Source' "$LG"
           grep -Fq 'fun plan(' "$LG"
+          grep -Fq 'Source.FILM_OVERRIDE ->' "$LG"
           grep -Fq 'Source.FILM ->' "$LG"
+          grep -Fq 'unrecognisedTags' "$LG"
           grep -Fq 'fun audioLanguages(' "$MK"
           grep -Fq 'fun audioLanguages(' "$MP"
           grep -Fq 'TRACK_TYPE_AUDIO' "$MK"
@@ -2283,7 +2288,9 @@ jobs:
           grep -Fq 'no lines are on disk' "$ROW"
           grep -Fq 'class OeaCaptionLanguageTest' \
             oea/src/test/java/com/oea/launcher/miniapps/OeaCaptionLanguageTest.kt
-          grep -Fq 'theFilmsOwnAudioTrackDecidesTheLanguageWhenItSaysOne' \
+          grep -Fq 'aSingleAudioTrackTagOutranksTheGlobalDefault' \
+            oea/src/test/java/com/oea/launcher/miniapps/OeaCaptionLanguageTest.kt
+          grep -Fq 'aPresentButUnsupportedTagIsNotSilentlyOverriddenByTheGlobalDefault' \
             oea/src/test/java/com/oea/launcher/miniapps/OeaCaptionLanguageTest.kt
           grep -Fq 'anUnmarkedTrackIsNotALanguage' \
             oea/src/test/java/com/oea/launcher/miniapps/OeaCaptionLanguageTest.kt

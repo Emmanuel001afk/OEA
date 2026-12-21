@@ -27,14 +27,16 @@ class OeaCaptionQueueTest {
         done: Int = 0,
         total: Int = 0,
         cues: Int = 0,
-        note: String = ""
-    ) = OeaCaptionQueue.Job(uri, title, path, language, state, done, total, cues, note)
+        note: String = "",
+        targetLanguage: String? = null
+    ) = OeaCaptionQueue.Job(uri, title, path, language, state, done, total, cues, note, targetLanguage)
 
     @Test fun aJobSurvivesTheRoundTripThroughStorage() {
         val original = listOf(
             job(),
-            job(uri = "file:///mnt/card/Two.mp4", title = "Two.mp4", path = null, language = "yo"),
-            job(state = OeaCaptionQueue.State.DONE, done = 40, total = 40, cues = 118, note = "Read on this phone")
+            job(uri = "file:///mnt/card/Two.mp4", title = "Two.mp4", path = null, language = "yo", targetLanguage = ""),
+            job(uri = "partial", path = "/partial", state = OeaCaptionQueue.State.PARTIAL, cues = 118, note = "Translation failed"),
+            job(state = OeaCaptionQueue.State.DONE, done = 40, total = 40, cues = 118, note = "Read on this phone", targetLanguage = "fr")
         )
         val decoded = OeaCaptionQueue.decode(OeaCaptionQueue.encode(original))
         assertEquals(original, decoded)
@@ -63,6 +65,34 @@ class OeaCaptionQueueTest {
         assertEquals("b", OeaCaptionQueue.nextOf(rows)?.uri)
     }
 
+    @Test fun writeNowMovesAJobToTheFirstWaitingPositionWithoutInterruptingTheRun() {
+        val rows = listOf(
+            job(uri = "done", path = "/done", state = OeaCaptionQueue.State.DONE),
+            job(uri = "running", path = "/running", state = OeaCaptionQueue.State.RUNNING),
+            job(uri = "first", path = "/first"),
+            job(uri = "later", path = "/later", done = 8, total = 10, note = "Retry", targetLanguage = "fr")
+        )
+        val moved = OeaCaptionQueue.prioritized(rows, job(uri = "later", path = "/later").key)!!
+        assertEquals(listOf("done", "running", "later", "first"), moved.map { it.uri })
+        assertEquals("later", OeaCaptionQueue.nextOf(moved)?.uri)
+        assertEquals(0, moved[2].done)
+        assertEquals("", moved[2].note)
+        assertEquals("fr", moved[2].targetLanguage)
+        assertNull(OeaCaptionQueue.prioritized(rows, job(uri = "running", path = "/running", state = OeaCaptionQueue.State.RUNNING).key))
+    }
+
+    @Test fun aJobCanUseTheGlobalTargetOrExplicitlyTurnTranslationOff() {
+        val inherit = job(targetLanguage = null)
+        val off = job(uri = "off", path = "/off", targetLanguage = "")
+        val custom = job(uri = "custom", path = "/custom", targetLanguage = "fr")
+        assertEquals("en", OeaCaptionQueue.targetTag(inherit, "en"))
+        assertNull(OeaCaptionQueue.targetTag(off, "en"))
+        assertEquals("fr", OeaCaptionQueue.targetTag(custom, "en"))
+        // The serialization distinguishes the old/inherited value from explicit off.
+        val roundTrip = OeaCaptionQueue.decode(OeaCaptionQueue.encode(listOf(inherit, off, custom)))
+        assertEquals(listOf(null, "", "fr"), roundTrip.map { it.targetLanguage })
+    }
+
     @Test fun nothingWaitingMeansTheQueueIsFinished() {
         assertNull(
             OeaCaptionQueue.nextOf(
@@ -85,10 +115,14 @@ class OeaCaptionQueueTest {
         )
         // The language is part of the claim: "written" is only useful if you know
         // in what, and a queue held several films in different ones.
-        assertEquals("118 subtitles written in EN", OeaCaptionQueue.progressText(job(state = OeaCaptionQueue.State.DONE, cues = 118)))
+        assertEquals("118 source subtitles saved in EN", OeaCaptionQueue.progressText(job(state = OeaCaptionQueue.State.DONE, cues = 118)))
         assertEquals(
-            "118 subtitles written in FR",
+            "118 source subtitles saved in FR",
             OeaCaptionQueue.progressText(job(state = OeaCaptionQueue.State.DONE, cues = 118, language = "fr"))
+        )
+        assertTrue(
+            OeaCaptionQueue.progressText(job(state = OeaCaptionQueue.State.PARTIAL, note = "Source saved; EN translation failed"))
+                .contains("EN translation failed")
         )
         // Done with nothing on disk is not a clean result, and must not read like one.
         val empty = OeaCaptionQueue.progressText(job(state = OeaCaptionQueue.State.DONE))

@@ -91,6 +91,30 @@ object OeaTranslate {
         return languages().filter { code(it.tag) != from }
     }
 
+    /** A conservative check for blank/unchanged lines or a cue-count mismatch. */
+    data class Quality(
+        val unchangedLines: Int,
+        val missingLines: Int,
+        val extraLines: Int
+    ) {
+        val complete: Boolean get() = unchangedLines == 0 && missingLines == 0 && extraLines == 0
+    }
+
+    fun quality(source: List<OeaSubtitles.Cue>, translated: List<OeaSubtitles.Cue>): Quality {
+        val compared = minOf(source.size, translated.size)
+        val unchanged = (0 until compared).count { index ->
+            normaliseLine(source[index].text) == normaliseLine(translated[index].text)
+        }
+        return Quality(
+            unchangedLines = unchanged,
+            missingLines = (source.size - translated.size).coerceAtLeast(0),
+            extraLines = (translated.size - source.size).coerceAtLeast(0)
+        )
+    }
+
+    private fun normaliseLine(value: String): String =
+        value.trim().replace(Regex("\\s+"), " ").lowercase(Locale.ROOT)
+
     /**
      * A translated track: same cues, same clock, new words.
      *

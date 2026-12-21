@@ -178,8 +178,16 @@ class OeaAutoCaption(
                 finish(Outcome.Cancelled)
                 return
             }
-            if (bytes < 0L) {
-                finish(Outcome.Failed("Reading could not start at that point in the clip."))
+            if (bytes == SEEK_FAILED) {
+                finish(Outcome.Failed("The audio decoder could not seek to that point in the clip."))
+                return
+            }
+            if (bytes == READ_FAILED) {
+                finish(Outcome.Failed("The film's audio could not be decoded completely. Nothing was marked as a finished transcript."))
+                return
+            }
+            if (bytes == DECODE_TIMEOUT) {
+                finish(Outcome.Failed("Reading the soundtrack timed out before the requested part was complete. Try again; partial audio was not reported as finished."))
                 return
             }
             if (bytes == NO_ROOM) {
@@ -503,15 +511,23 @@ class OeaAutoCaption(
             extractor.setDataSource(context, clip, null)
             var trackIndex = -1
             var format: MediaFormat? = null
+            var firstAudio: Pair<Int, MediaFormat>? = null
+            val trackLanguages = ArrayList<String?>()
+            val trackIndices = ArrayList<Int>()
             for (index in 0 until extractor.trackCount) {
                 val candidate = extractor.getTrackFormat(index)
                 val mime = runCatching { candidate.getString(MediaFormat.KEY_MIME) }.getOrNull()
                 if (mime != null && mime.startsWith("audio/")) {
-                    trackIndex = index
-                    format = candidate
-                    break
+                    if (firstAudio == null) firstAudio = index to candidate
+                    trackIndices += index
+                    trackLanguages += runCatching { candidate.getString(MediaFormat.KEY_LANGUAGE) }.getOrNull()
                 }
             }
+            val preferred = OeaCaptionLanguage.preferredAudioTrackIndex(trackLanguages, languageTag)
+            val selected = preferred?.let { trackIndices.getOrNull(it)?.let { index -> index to extractor.getTrackFormat(index) } }
+                ?: firstAudio
+            trackIndex = selected?.first ?: -1
+            format = selected?.second
             val chosen = format ?: return 0L
             if (trackIndex < 0) return 0L
             extractor.selectTrack(trackIndex)
@@ -524,7 +540,7 @@ class OeaAutoCaption(
                     extractor.seekTo(fromUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
                     true
                 }.getOrDefault(false)
-                if (!seeked) return -1L
+                if (!seeked) return SEEK_FAILED
             }
             expectedBytes = runCatching {
                 val durationUs = chosen.getLong(MediaFormat.KEY_DURATION)
@@ -625,9 +641,10 @@ class OeaAutoCaption(
                     }
                 }
             }
+            if (!outputDone && !stopped.get()) return DECODE_TIMEOUT
             return written
         } catch (error: Throwable) {
-            return written
+            return READ_FAILED
         } finally {
             runCatching { codec?.stop() }
             runCatching { codec?.release() }
@@ -722,6 +739,15 @@ class OeaAutoCaption(
 
         /** Room kept free beyond the working audio, so the phone is not filled to the brim. */
         private const val FREE_HEADROOM = 150L * 1024L * 1024L
+
+        /** `decode`'s answer when seeking to the requested clip time failed. */
+        private const val SEEK_FAILED = -1L
+
+        /** `decode`'s answer when reading or decoding failed after partial output. */
+        private const val READ_FAILED = -3L
+
+        /** `decode`'s answer when it did not reach the requested end in time. */
+        private const val DECODE_TIMEOUT = -4L
 
         /** `decode`'s answer when the volume has no room for the working audio. */
         private const val NO_ROOM = -2L

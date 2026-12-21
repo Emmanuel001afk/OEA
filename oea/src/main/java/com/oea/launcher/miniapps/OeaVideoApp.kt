@@ -26,6 +26,11 @@ import java.lang.ref.WeakReference
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executors
+
+private val VIP_CAPTION_PLANNER = Executors.newSingleThreadExecutor { task ->
+    Thread(task, "OeaVipCaptionPlanner").apply { isDaemon = true }
+}
 
 /**
  * VIP — the library half of "Video Instant Player".
@@ -137,6 +142,7 @@ internal class VipScreen(val host: Activity, val palette: OeaPalette) {
     private var subscription: OeaMediaLibrary.Subscription? = null
     private val rows = ArrayList<Item>()
     private var pendingDelete: List<Item> = emptyList()
+    private var captionQueueing = false
     private val videos = VideoAdapter()
     private val albums = AlbumAdapter()
     private val playlists = PlaylistAdapter()
@@ -766,15 +772,10 @@ internal class VipScreen(val host: Activity, val palette: OeaPalette) {
      */
     private fun queueCaptions(items: List<Item>) {
         if (items.isEmpty()) return
-        // Asked here, not twenty minutes later in the shade: a phone without
-        // Android 13 or without a recognizer is told so when the button is tapped.
         OeaAutoCaption.blocker(host)?.let { reason ->
             snack.show(reason)
             return
         }
-        // The recognizer will not run without the microphone permission even though
-        // VIP hands it the film's own audio, so it is asked for here rather than
-        // discovered by a failed job an hour from now.
         if (!OeaSpeechSupport.granted(host)) {
             runCatching {
                 host.requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), 2202)
@@ -782,24 +783,48 @@ internal class VipScreen(val host: Activity, val palette: OeaPalette) {
             snack.show("Allow the microphone permission the recognizer asks for, then tap again — nothing is recorded from the room")
             return
         }
-        // The *resolved* tag, not the raw setting: the player queues the same film
-        // under the resolved one, and a job whose language is written two ways can
-        // never find the checkpoints the other one wrote.
-        val language = OeaVipStore.captionLanguage(host)?.tag.orEmpty()
-        var added = 0
-        items.forEach { item ->
-            val uri = OeaMediaLibrary.externalUri(host, item)?.toString() ?: item.uri.toString()
-            if (OeaCaptionQueue.enqueue(host, uri, item.name, item.localPath, language)) added++
-        }
-        if (added == 0) {
-            snack.show("Already in the subtitle queue")
+        if (captionQueueing) {
+            snack.show("Already checking audio-language tags")
             return
         }
-        OeaCaptionService.start(host)
-        snack.show(
-            if (added == 1) "Writing ${items.first().name} in the background"
-            else "Writing $added films in the background"
-        )
+        val request = items.toList()
+        val app = host.applicationContext
+        val defaults = OeaCaptionQueue.planDefaults(app)
+        captionQueueing = true
+        snack.show("Checking each film's audio-track tags")
+        VIP_CAPTION_PLANNER.execute {
+            var added = 0
+            var eligible = 0
+            var needsChoice = 0
+            request.forEach { item ->
+                val uri = OeaMediaLibrary.externalUri(app, item) ?: item.uri
+                val planned = runCatching {
+                    OeaCaptionQueue.enqueuePlanned(app, uri, item.name, item.localPath, defaults)
+                }.getOrNull()
+                when {
+                    planned == null -> needsChoice++
+                    planned.needsLanguageChoice -> needsChoice++
+                    else -> {
+                        eligible++
+                        if (planned.added) added++
+                    }
+                }
+            }
+            if (eligible > 0) OeaCaptionService.start(app)
+            host.runOnUiThread {
+                captionQueueing = false
+                if (!root.isAttachedToWindow) return@runOnUiThread
+                when {
+                    added == 0 && needsChoice == 0 -> snack.show("Already in the subtitle queue")
+                    added == 0 -> snack.show("No new films queued • $needsChoice need a spoken-language choice")
+                    needsChoice > 0 -> snack.show(
+                        "$added films queued • $needsChoice skipped: choose a spoken language for those films"
+                    )
+                    added == 1 -> snack.show("Writing ${request.first().name} in the background")
+                    else -> snack.show("Writing $added films in the background")
+                }
+            }
+        }
     }
 
     private fun addToPlaylist(item: Item) {

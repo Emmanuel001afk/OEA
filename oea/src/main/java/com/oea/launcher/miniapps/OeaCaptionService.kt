@@ -10,7 +10,6 @@ import android.content.Intent
 import android.net.Uri
 import android.os.IBinder
 import android.os.PowerManager
-import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -155,6 +154,15 @@ class OeaCaptionService : Service() {
 
     private fun transcribe(job: OeaCaptionQueue.Job) {
         OeaCaptionQueue.update(this, job.key, state = OeaCaptionQueue.State.RUNNING, done = 0, total = 0, note = "")
+        val existing = OeaCaptionQueue.readVerified(this, job.key, job.language)
+        if (existing != null) {
+            // A source transcript may already exist after a translation/export
+            // failure. Retry only the missing output; do not decode and transcribe
+            // the whole film a second time.
+            OeaCaptionQueue.clearPartial(this, job.key, job.language)
+            finishWritten(job, existing, "Existing source transcript")
+            return
+        }
         notify(headline(), "${OeaCaptionQueue.titleOf(job)} — listening to the sound", 0, true)
         val run = OeaAutoCaption(this, Uri.parse(job.uri), job.language)
         caption = run
@@ -209,7 +217,7 @@ class OeaCaptionService : Service() {
             return
         }
         if (!finished) {
-            OeaCaptionQueue.requeue(this, job.key, "Timed out waiting for transcription (${keptCount} lines kept)")
+            failOrRetry(job, "Timed out waiting for transcription", keptCount)
             return
         }
         when (val result = outcome) {
@@ -224,8 +232,8 @@ class OeaCaptionService : Service() {
                 val resumeAt = OeaCaptionQueue.resumeFrom(kept)
                 val fresh = if (kept.isEmpty()) result.cues else result.cues.filter { it.startMs >= resumeAt }
                 val all = OeaCaptions.pace(kept + fresh)
-                // Saved, then read back: the number the row shows is the number of
-                // cues the file really holds, not the number held in memory.
+                // Saved, then read back: only the cues that parse from the actual
+                // file are allowed to be called finished or translated.
                 val written = OeaCaptionQueue.storeVerified(
                     this,
                     job.key,
@@ -247,52 +255,10 @@ class OeaCaptionService : Service() {
                         "Read with the phone's online recognizer"
                     }
                     OeaCaptionQueue.clearPartial(this, job.key, job.language)
-                    val target = OeaVipStore.captionTarget(this)
-                    val translated = if (target != null && OeaTranslate.canTranslate(job.language, target.tag)) {
-                        translate(job, all, target)
-                    } else {
-                        null
-                    }
-                    // The row states the artefact: how many lines are in the file,
-                    // and the span they cover. A subtitle that says "written" and
-                    // shows nothing is the worst kind of wrong, so this is read back.
-                    val span = "${clock(written.firstMs)}–${clock(written.lastMs)}"
-                    // A copy the user can find: the queue folder is OEA's own and no
-                    // file manager shows it, so a finished run that only lived there
-                    // was a file nobody could reach. Downloads is where the film and
-                    // its subtitles are expected to sit side by side.
-                    val published = OeaCaptionQueue.publishCopy(
-                        this, OeaCaptionQueue.titleOf(job), job.language, all
-                    )
-                    val copies = if (published != null) " • saved as ${published.name}" else ""
-                    OeaCaptionQueue.update(
-                        this,
-                        job.key,
-                        state = OeaCaptionQueue.State.DONE,
-                        cues = written.cues,
-                        total = written.cues,
-                        done = written.cues,
-                        note = if (translated != null) {
-                            "$read • ${written.cues} lines, $span • translated into ${target?.english}$copies"
-                        } else {
-                            "$read • ${written.cues} lines, $span$copies"
-                        }
-                    )
+                    finishWritten(job, written, read)
                 }
             }
-            is OeaAutoCaption.Outcome.Failed -> {
-                // A failure keeps what was written, and a failure that could have
-                // changed by itself — storage reclaimed, recognizer busy, network
-                // dropped — is tried once more before the row is called failed.
-                // "Try again" is one tap, but needing it because the phone hiccuped
-                // at 3 a.m. is not something to hand the user.
-                val note = if (keptCount > 0) "${result.reason} (${keptCount} lines kept)" else result.reason
-                if (OeaCaptionGuard.isTransient(result.reason) && !job.note.startsWith(RETRY_MARK)) {
-                    OeaCaptionQueue.requeue(this, job.key, "$RETRY_MARK — ${result.reason}")
-                } else {
-                    OeaCaptionQueue.update(this, job.key, state = OeaCaptionQueue.State.FAILED, note = note)
-                }
-            }
+            is OeaAutoCaption.Outcome.Failed -> failOrRetry(job, result.reason, keptCount)
             OeaAutoCaption.Outcome.Cancelled ->
                 OeaCaptionQueue.requeue(this, job.key, OeaCaptionQueue.stoppedNote(keptCount, done, total))
             null ->
@@ -305,30 +271,172 @@ class OeaCaptionService : Service() {
         }
     }
 
+    /** A translation is only complete once both VIP's file and the public copy read back. */
+    private data class TranslationResult(
+        val written: OeaCaptionQueue.Written?,
+        val copy: OeaCaptionQueue.Copy?,
+        val quality: OeaTranslate.Quality = OeaTranslate.Quality(0, 0, 0),
+        val failure: String? = null
+    )
+
     /**
-     * Puts a finished transcript into the language the viewer reads, on the phone,
-     * keeping the cues' measured timings — and keeps the result, so the next time
-     * this film opens there is nothing left to do.
+     * Completes the output contract from the source SRT already read back from disk.
+     *
+     * A requested translation is independent of recognition: if it fails, the
+     * source SRT remains usable and the job is marked partial with the reason. A
+     * public-copy failure is reported too; VIP can still play its private file, but
+     * it is not claimed to be easy to find in Downloads.
+     */
+    private fun finishWritten(job: OeaCaptionQueue.Job, source: OeaCaptionQueue.Written, provenance: String) {
+        val title = OeaCaptionQueue.titleOf(job)
+        val sourceCopy = OeaCaptionQueue.publishCopy(this, title, job.language, source.lines)
+        val targetTag = OeaCaptionQueue.targetTag(job, OeaVipStore.captionTargetTag(this))
+        var translationSummary: String? = null
+        var incomplete = sourceCopy?.isPublic != true
+
+        if (!targetTag.isNullOrBlank()) {
+            val target = OeaSubtitleLanguages.resolve(targetTag)
+            if (target == null) {
+                translationSummary = "Requested subtitle language '$targetTag' is not recognised"
+                incomplete = true
+            } else {
+                val sourceCode = OeaTranslate.code(job.language)
+                val targetCode = OeaTranslate.code(target.tag)
+                if (sourceCode != null && sourceCode == targetCode) {
+                    translationSummary = "Output is already in ${target.english}; no translation was needed"
+                } else {
+                    val prior = OeaCaptionQueue.readVerified(this, job.key, target.tag, translated = true)
+                    val priorQuality = prior?.let { OeaTranslate.quality(source.lines, it.lines) }
+                    val translated = if (prior != null && priorQuality?.complete == true) {
+                        val copy = OeaCaptionQueue.publishCopy(this, title, target.tag, prior.lines)
+                        TranslationResult(
+                            written = prior,
+                            copy = copy,
+                            quality = priorQuality,
+                            failure = if (copy == null || !copy.isPublic) {
+                                "Translated subtitles are in VIP, but their Downloads copy could not be verified"
+                            } else null
+                        )
+                    } else {
+                        // An older or interrupted translation file can parse as SRT
+                        // and still have unchanged/missing lines. Retry translation
+                        // from the verified source cues instead of calling it done.
+                        translate(job, source.lines, target)
+                    }
+                    if (translated.written == null) {
+                        translationSummary = translated.failure ?: "Translation into ${target.english} did not produce a usable file"
+                        incomplete = true
+                    } else {
+                        val copy = translated.copy
+                        translationSummary = buildString {
+                            append("Translated into ${target.english}")
+                            if (copy?.isPublic == true) {
+                                append(" • saved as ${copy.name} in ${copy.described}")
+                            } else if (copy != null) {
+                                append(" • app-specific copy at ${copy.described}; not in public Downloads")
+                                incomplete = true
+                            } else {
+                                append(" • VIP file saved, but its public Downloads copy could not be verified")
+                                incomplete = true
+                            }
+                            if (translated.quality.unchangedLines > 0) {
+                                append(" • ${translated.quality.unchangedLines} lines stayed in the source language")
+                                incomplete = true
+                            }
+                            if (translated.quality.missingLines > 0) {
+                                append(" • ${translated.quality.missingLines} source lines are missing from the translation")
+                                incomplete = true
+                            }
+                            if (translated.quality.extraLines > 0) {
+                                append(" • translation has ${translated.quality.extraLines} unexpected extra lines")
+                                incomplete = true
+                            }
+                        }
+                        if (!translated.quality.complete) incomplete = true
+                    }
+                }
+            }
+        }
+
+        val sourceLocation = when {
+            sourceCopy?.isPublic == true -> "saved as ${sourceCopy.name} in ${sourceCopy.described}"
+            sourceCopy != null -> "source saved; app-specific copy at ${sourceCopy.described}, not in public Downloads"
+            else -> "source saved inside VIP; no verified public copy could be created"
+        }
+        val span = "${clock(source.firstMs)}–${clock(source.lastMs)}"
+        val note = listOfNotNull(
+            provenance,
+            "${source.cues} source lines, $span",
+            sourceLocation,
+            translationSummary
+        ).joinToString(" • ")
+        val state = if (incomplete) OeaCaptionQueue.State.PARTIAL else OeaCaptionQueue.State.DONE
+        OeaCaptionQueue.update(
+            this,
+            job.key,
+            state = state,
+            cues = source.cues,
+            total = source.cues,
+            done = source.cues,
+            note = note
+        )
+        notify(headline(), "${title} — ${if (state == OeaCaptionQueue.State.DONE) "subtitles saved" else "source subtitles saved; check the output"}", 100, false)
+    }
+
+    /** One transient failure gets one automatic retry; after that the row is useful failure, not a loop. */
+    private fun failOrRetry(job: OeaCaptionQueue.Job, reason: String, kept: Int) {
+        val tried = job.note.startsWith(RETRY_MARK)
+        val keptNote = if (kept > 0) " ($kept lines kept; retry resumes from there)" else ""
+        if (OeaCaptionGuard.isTransient(reason) && !tried) {
+            OeaCaptionQueue.requeue(this, job.key, "$RETRY_MARK — $reason$keptNote")
+        } else {
+            val retryNote = if (tried) "Failed after one automatic retry: " else ""
+            val keptFinal = if (kept > 0) " ($kept lines kept; use Write now to resume)" else ""
+            OeaCaptionQueue.update(
+                this,
+                job.key,
+                state = OeaCaptionQueue.State.FAILED,
+                note = "$retryNote$reason$keptFinal"
+            )
+        }
+    }
+
+    /**
+     * Translates the read-back source cues, then verifies the translated SRT before
+     * it is published. A failed download/model/write is returned as a reason; it
+     * cannot be mistaken for a successful translated job.
      */
     private fun translate(
         job: OeaCaptionQueue.Job,
         cues: List<OeaSubtitles.Cue>,
         target: OeaSubtitleLanguages.Language
-    ): File? {
+    ): TranslationResult {
+        if (!OeaTranslate.canTranslate(job.language, target.tag)) {
+            return TranslationResult(null, null, failure = "No on-device translation model supports ${job.language} to ${target.tag}")
+        }
+        val spoken = OeaSubtitleLanguages.resolve(job.language)
+            ?: return TranslationResult(null, null, failure = "The source subtitle language is not recognised by the translator")
         notify(headline(), "${OeaCaptionQueue.titleOf(job)} — translating into ${target.english}", 99, true)
-        val spoken = OeaSubtitleLanguages.resolve(job.language) ?: return null
         val written = OeaSubtitles.Track(OeaCaptionQueue.titleOf(job), cues, spoken)
-        val translated = OeaTranslate.translate(written, target) ?: return null
-        // The translated lines are a subtitle file of their own, so they get a copy
-        // the user can find too, named in the language it is written in.
-        OeaCaptionQueue.publishCopy(this, OeaCaptionQueue.titleOf(job), target.tag, translated.cues)
-        return OeaCaptionQueue.store(
+        val translated = OeaTranslate.translate(written, target)
+            ?: return TranslationResult(null, null, failure = "Translation into ${target.english} failed or its model could not be downloaded")
+        val saved = OeaCaptionQueue.storeVerified(
             this,
             job.key,
             target.tag,
             translated.cues,
             OeaCaptionQueue.titleOf(job),
             translated = true
+        ) ?: return TranslationResult(null, null, failure = "Translation was returned, but the translated SRT could not be saved and read back")
+        val quality = OeaTranslate.quality(cues, saved.lines)
+        val copy = OeaCaptionQueue.publishCopy(this, OeaCaptionQueue.titleOf(job), target.tag, saved.lines)
+        return TranslationResult(
+            written = saved,
+            copy = copy,
+            quality = quality,
+            failure = if (copy == null || !copy.isPublic) {
+                "The translated SRT is in VIP, but its public Downloads copy could not be verified"
+            } else null
         )
     }
 
