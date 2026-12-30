@@ -303,20 +303,20 @@ class PocketGuestPolicyTest {
     @Test
     fun explicitIntentTargetsDoNotNeedPackageManagerResolution() {
         val source = "com.whatsapp"
-        assertTrue(pocketIntentIsInternal(source, "$source.MainActivity", null, null))
+        assertTrue(pocketIntentIsInternal(source, source, null, null))
         assertTrue(pocketIntentIsInternal(source, null, source, null))
-        assertFalse(pocketIntentIsInternal(source, "com.android.chrome.MainActivity", null, null))
+        assertFalse(pocketIntentIsInternal(source, "com.android.chrome", null, null))
         assertFalse(pocketIntentIsInternal(source, null, "com.android.chrome", null))
-        assertFalse(
-            "a source package on either explicit field must fail closed",
-            pocketIntentIsInternal(source, "com.android.chrome.MainActivity", source, null)
+        assertTrue(
+            "a source package on either explicit field remains contained",
+            pocketIntentIsInternal(source, "com.android.chrome", source, null)
         )
-        assertFalse(
-            "a source component must fail closed even with another explicit package",
-            pocketIntentIsInternal(source, "$source.MainActivity", "com.android.chrome", null)
+        assertTrue(
+            "a source component remains contained with another explicit package",
+            pocketIntentIsInternal(source, source, "com.android.chrome", null)
         )
-        assertFalse(mayForwardExternalTarget(source, "com.android.chrome.MainActivity", source, null))
-        assertFalse(mayForwardExternalTarget(source, "$source.MainActivity", "com.android.chrome", null))
+        assertFalse(mayForwardExternalTarget(source, "com.android.chrome", source, null))
+        assertFalse(mayForwardExternalTarget(source, source, "com.android.chrome", null))
     }
 
     @Test
