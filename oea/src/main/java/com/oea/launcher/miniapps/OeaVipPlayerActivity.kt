@@ -2498,6 +2498,18 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
         )
     )
 
+    /**
+     * The viewer's chosen output language for a film written from the sound, when
+     * this phone can actually translate the spoken language into it. The
+     * background queue has done write-then-translate in one run for a while; the
+     * player does the same now instead of leaving the second half as an extra tap.
+     */
+    private fun captionTargetLanguage(fromTag: String): OeaSubtitleLanguages.Language? {
+        val tag = OeaVipStore.captionTargetTag(this).takeIf { it.isNotBlank() } ?: return null
+        val target = OeaSubtitleLanguages.resolve(tag) ?: return null
+        return target.takeIf { OeaTranslate.canTranslate(fromTag, it.tag) }
+    }
+
     // ------------------------------------------------- searching the internet
 
     /**
@@ -2905,7 +2917,30 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
             )
             applySubtitles(track)
             OeaVipStore.setSubtitlesOn(this, true)
-            toast("Reused the verified source SRT — the film was not transcribed again")
+            // Hand in hand, as in the queue: a chosen output language is part of
+            // "written from the sound", not a second manual errand afterwards.
+            val target = captionTargetLanguage(spokenTag)
+            if (target != null) {
+                val done = captionKey?.let {
+                    OeaCaptionQueue.readVerified(this, it, target.tag, translated = true)
+                }
+                if (done != null) {
+                    applySubtitles(
+                        OeaSubtitles.Track(
+                            name = OeaSubtitles.trackName(title, target, translated = true),
+                            cues = done.lines,
+                            language = target,
+                            origin = Uri.fromFile(done.file).toString()
+                        )
+                    )
+                    toast("Reused the verified source and its ${target.english} translation")
+                } else {
+                    toast("Reused the verified source SRT — translating into ${target.english} next")
+                    translateInto(track, target, persistResult = true)
+                }
+            } else {
+                toast("Reused the verified source SRT — the film was not transcribed again")
+            }
             return
         }
         val job = OeaAutoCaption(this, uri, spokenTag)
@@ -3033,7 +3068,8 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
             panel.note(
                 "Translation is on-device after the model is available. VIP offers ${OeaTranslate.TAGS.size} target languages; " +
                     "unsupported languages such as Yoruba are not offered as translation targets. The source transcript is kept " +
-                    "even when a requested translation cannot be produced."
+                    "even when a requested translation cannot be produced. It also needs a model for the film's spoken " +
+                        "language: a film spoken in Yoruba or Malayalam is transcribed in its own language and kept that way."
             )
         }
     }
@@ -3288,6 +3324,14 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
             )
             val group = panel.group()
             fun choose(tag: String?) {
+                if (!tag.isNullOrBlank() && !OeaTranslate.canTranslate(job.language, tag)) {
+                    toast(
+                        "This phone cannot translate ${spokenLabel(job)} into " +
+                            "${OeaSubtitleLanguages.resolve(tag)?.english ?: tag} — no on-device model for one side. " +
+                            "The source SRT will still be written."
+                    )
+                    return
+                }
                 panel.dismiss()
                 if (job.targetLanguage == tag) {
                     toast("That output choice is already set")
@@ -3608,13 +3652,28 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
                     saveSubtitleFile(track)
                 }
             )
+            val defaultTarget = if (wholeFilm && written != null) {
+                track.language?.tag?.let { captionTargetLanguage(it) }
+            } else null
             panel.row(
                 group, R.drawable.oic_public,
-                if (wholeFilm) "Translate it into another language" else "Translate this section",
-                if (wholeFilm) "On the phone, keeping these timings" else "In the player only; not saved as a full-film track",
+                when {
+                    defaultTarget != null -> "Translate into ${defaultTarget.english} — your output default"
+                    wholeFilm -> "Translate it into another language"
+                    else -> "Translate this section"
+                },
+                when {
+                    defaultTarget != null -> "Runs now, on the phone, keeping these timings — like the background queue"
+                    wholeFilm -> "On the phone, keeping these timings"
+                    else -> "In the player only; not saved as a full-film track"
+                },
                 onClick = {
                     panel.dismiss()
-                    showTranslateSheet(track, persistResult = wholeFilm)
+                    if (defaultTarget != null) {
+                        translateInto(track, defaultTarget, persistResult = true)
+                    } else {
+                        showTranslateSheet(track, persistResult = wholeFilm)
+                    }
                 }
             )
             panel.row(group, R.drawable.oic_close, "Use it as it is", "Nothing else asked of it", onClick = {
@@ -3673,11 +3732,17 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
             this, OeaTheme.resolve(this), "Translating",
             "Into ${target.english} • on the phone"
         )
-        sheet.status("Downloading the model, if this is the first time")
-        sheet.buttons("Stop" to { })
+        val status = sheet.status("Downloading the model, if this is the first time")
+        val stopped = java.util.concurrent.atomic.AtomicBoolean(false)
+        sheet.buttons("Stop" to { stopped.set(true) })
         sheet.show()
         PROBE.execute {
-            val translated = OeaTranslate.translate(track, target)
+            val translated = OeaTranslate.translate(track, target,
+                onProgress = { done, total ->
+                    handler.post { if (!isDestroyed) status.text = "Translating $done of $total cues" }
+                },
+                cancelled = { stopped.get() }
+            )
             val quality = translated?.let { OeaTranslate.quality(track.cues, it.cues) }
             val saved = if (persistResult && sourceKey != null && translated != null) {
                 OeaCaptionQueue.storeVerified(
@@ -3690,7 +3755,10 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
             handler.post {
                 sheet.dismiss()
                 if (translated == null || quality == null) {
-                    toast("That translation could not be completed on this phone")
+                    toast(
+                        if (stopped.get()) "Translation stopped — nothing was saved or changed"
+                        else "That translation could not be completed on this phone"
+                    )
                     return@post
                 }
                 if (sourceUri == null || current()?.uri == sourceUri) applySubtitles(translated)

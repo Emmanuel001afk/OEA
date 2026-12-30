@@ -85,9 +85,15 @@ object OeaTranslate {
         return from != to
     }
 
-    /** The language rows to show for a track in [source]: everything it is not. */
+    /**
+     * The language rows to show for a track in [source]: everything it is not.
+     *
+     * Empty when the source itself has no model (Yoruba, Malayalam, ...): listing
+     * targets then would offer rows that can only fail, which is how a track
+     * written from the sound in such a language ended in a dead Translate sheet.
+     */
     fun targets(source: OeaSubtitleLanguages.Language?): List<OeaSubtitleLanguages.Language> {
-        val from = code(source?.tag)
+        val from = code(source?.tag) ?: return emptyList()
         return languages().filter { code(it.tag) != from }
     }
 
@@ -149,7 +155,13 @@ object OeaTranslate {
      * a model over the network. Returns null when the phone cannot do it, which
      * the caller should say out loud rather than show as an empty track.
      */
-    fun translate(track: OeaSubtitles.Track, target: OeaSubtitleLanguages.Language): OeaSubtitles.Track? {
+    fun translate(
+        track: OeaSubtitles.Track,
+        target: OeaSubtitleLanguages.Language,
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
+        cancelled: () -> Boolean = { false }
+    ): OeaSubtitles.Track? {
+        if (cancelled()) return null
         val source = code(track.language?.tag) ?: return null
         val destination = code(target.tag) ?: return null
         if (source == destination) return null
@@ -165,13 +177,18 @@ object OeaTranslate {
                 Tasks.await(translator.downloadModelIfNeeded(), MODEL_SECONDS, TimeUnit.SECONDS)
             }.isSuccess
             if (!ready) return null
-            val texts = track.cues.map { cue ->
+            val texts = ArrayList<String>(track.cues.size)
+            track.cues.forEachIndexed { index, cue ->
+                // Checked between cues: a film has thousands, and a translation
+                // that cannot be stopped is a long wait behind a dead button.
+                if (cancelled()) return null
                 // One cue at a time: joining them into a paragraph lets the model
                 // reflow the sentences, and then the words no longer belong to
                 // the moments they were timed for.
-                runCatching {
+                texts += runCatching {
                     Tasks.await(translator.translate(cue.text.replace('\n', ' ')), CUE_SECONDS, TimeUnit.SECONDS)
                 }.getOrDefault("")
+                onProgress(index + 1, track.cues.size)
             }
             translated(track, target, texts)
         } catch (error: Throwable) {

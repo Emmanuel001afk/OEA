@@ -370,6 +370,17 @@ class OeaCaptionService : Service() {
             sourceLocation,
             translationSummary
         ).joinToString(" • ")
+        if (stopping.get()) {
+            // Stopped from the shade mid-translation: the source SRT is already
+            // saved and verified, so the job goes back to waiting. The retry
+            // finds that source (and any finished translation) on disk and only
+            // ever redoes the missing output.
+            OeaCaptionQueue.requeue(
+                this, job.key,
+                OeaCaptionQueue.stoppedNote(source.cues, source.cues, source.cues)
+            )
+            return
+        }
         val state = if (incomplete) OeaCaptionQueue.State.PARTIAL else OeaCaptionQueue.State.DONE
         OeaCaptionQueue.update(
             this,
@@ -418,8 +429,23 @@ class OeaCaptionService : Service() {
             ?: return TranslationResult(null, null, failure = "The source subtitle language is not recognised by the translator")
         notify(headline(), "${OeaCaptionQueue.titleOf(job)} — translating into ${target.english}", 99, true)
         val written = OeaSubtitles.Track(OeaCaptionQueue.titleOf(job), cues, spoken)
-        val translated = OeaTranslate.translate(written, target)
-            ?: return TranslationResult(null, null, failure = "Translation into ${target.english} failed or its model could not be downloaded")
+        val translated = OeaTranslate.translate(
+            written, target,
+            onProgress = { done, total ->
+                val percent = if (total > 0) 90 + (done * 9 / total) else 99
+                notify(
+                    headline(),
+                    "${OeaCaptionQueue.titleOf(job)} — translating into ${target.english} ($done of $total cues)",
+                    percent.coerceIn(0, 100),
+                    false
+                )
+            },
+            cancelled = { stopping.get() }
+        ) ?: return TranslationResult(
+            null, null,
+            failure = if (stopping.get()) "Translation stopped before it finished"
+            else "Translation into ${target.english} failed or its model could not be downloaded"
+        )
         val saved = OeaCaptionQueue.storeVerified(
             this,
             job.key,

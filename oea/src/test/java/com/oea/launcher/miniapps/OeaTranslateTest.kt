@@ -139,4 +139,18 @@ class OeaTranslateTest {
         val english = OeaSubtitleLanguages.byTag("en")!!
         assertNull(OeaTranslate.translate(track("Hello."), english))
     }
+
+    @Test fun aTrackInALanguageWithNoModelHasNoTargetsToOffer() {
+        // A film heard in Yoruba is written from the sound perfectly well; it
+        // just cannot be put into another language on this phone. Offering
+        // targets anyway produced a sheet of rows that could only fail.
+        val yoruba = OeaSubtitleLanguages.byTag("yo")!!
+        assertTrue(OeaTranslate.targets(yoruba).isEmpty())
+        assertTrue(OeaTranslate.targets(null).isEmpty())
+    }
+
+    @Test fun aCancelledTranslationStopsBeforeItStarts() {
+        val french = OeaSubtitleLanguages.byTag("fr")!!
+        assertNull(OeaTranslate.translate(track("Hello."), french, cancelled = { true }))
+    }
 }
