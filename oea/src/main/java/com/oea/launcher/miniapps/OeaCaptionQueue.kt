@@ -355,11 +355,14 @@ object OeaCaptionQueue {
         val keys = ArrayList<String>(3)
         val known = path?.takeIf { it.isNotBlank() }
         if (known != null) keys += key(uri, known)
-        // A `file:` URI carries its own path. A `content:` one does not, which is
-        // exactly the case where the queue and the player cannot agree by themselves.
-        if (uri.startsWith("file:")) {
-            val derived = uri.removePrefix("file:").substringBefore('?')
-            if (derived.isNotBlank()) keys += key(uri, derived)
+        // A `file:` URI carries its own path. Parse it as a URI rather than
+        // stripping the scheme: `file:///storage/...` must become `/storage/...`,
+        // not `///storage/...`. A `content:` URI has no local path to derive.
+        if (uri.startsWith("file:", ignoreCase = true)) {
+            val derived = runCatching { java.net.URI(uri).path }
+                .getOrNull()
+                ?.takeIf { it.isNotBlank() }
+            if (derived != null) keys += key(uri, derived)
         }
         keys += key(uri, null)
         return keys.distinct()

@@ -171,7 +171,11 @@ object OeaCaptionLanguage {
         // one tag the recognizer is given. A tag the catalogue has never heard of
         // is not turned into a recognizer request — an unknown language is exactly
         // the silent wrong guess this is meant to remove.
-        return OeaSubtitleLanguages.resolve(raw)?.tag
+        val language = OeaSubtitleLanguages.resolve(raw) ?: return null
+        // Speech recognition accepts the base Portuguese tag, not the subtitle
+        // catalogue's regional `pt-BR` variant. Keep Chinese script variants,
+        // which identify distinct recognizer locales, but drop ordinary regions.
+        return if (language.tag.startsWith("zh-")) language.tag else language.primary
     }
 
     /**
