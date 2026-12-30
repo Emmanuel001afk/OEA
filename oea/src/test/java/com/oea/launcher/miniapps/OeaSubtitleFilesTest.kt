@@ -152,4 +152,18 @@ class OeaSubtitleFilesTest {
         assertEquals("en", found.first { it.name == "Film.en.ass" }.language?.tag)
         assertEquals("fr", found.first { it.name == "Film.fr.ssa" }.language?.tag)
     }
+
+    @Test fun aFileVipItselfWroteFromTheSoundIsFoundByItsOwnNameRule() {
+        // The published source name carries its origin: Moonlight.ja.vip.src.srt.
+        // "vip" and "src" are not languages, so the file must still read as the
+        // film's Japanese subtitle — to VIP's own matching, and to any other
+        // player's.
+        val found = OeaSubtitleFiles.candidates(
+            "Moonlight.mkv",
+            listOf("Moonlight.ja.vip.src.srt", "Moonlight.en.srt", "Other.ja.vip.src.srt")
+        )
+        assertEquals(2, found.size)
+        assertEquals("ja", found.first { it.name == "Moonlight.ja.vip.src.srt" }.language?.tag)
+        assertEquals("en", found.first { it.name == "Moonlight.en.srt" }.language?.tag)
+    }
 }

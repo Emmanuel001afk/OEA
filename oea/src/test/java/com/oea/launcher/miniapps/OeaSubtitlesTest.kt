@@ -227,6 +227,9 @@ class OeaSubtitlesTest {
             "1\n00:00:01,000 --> 00:00:02,500\nBonjour\n\n2\n00:00:03,000 --> 00:00:04,000\nDeux"
         )!!
         assertEquals("Hello\nBonjour", OeaSubtitles.together(english, french, 1_500L))
+        // Either line can be drawn first: the player hands the on-top track
+        // first when the second language is chosen to sit above the first.
+        assertEquals("Bonjour\nHello", OeaSubtitles.together(french, english, 1_500L))
         assertEquals("Two\nDeux", OeaSubtitles.together(english, french, 3_500L))
         // One language alone still draws.
         assertEquals("Hello", OeaSubtitles.together(english, null, 1_500L))

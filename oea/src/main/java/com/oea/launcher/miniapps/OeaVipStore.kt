@@ -28,6 +28,7 @@ object OeaVipStore {
     private const val KEY_SUBTITLES = "subtitle_files"
     private const val KEY_SUB_LANGUAGE = "subtitle_language"
     private const val KEY_SUB_SECOND = "subtitle_second_language"
+    private const val KEY_SUB_SECOND_TOP = "subtitle_second_on_top"
     private const val KEY_CAPTION_LANGUAGE = "caption_language"
     private const val KEY_CAPTION_TARGET = "caption_target"
     private const val KEY_CAPTION_AUDIO_OVERRIDES = "caption_audio_overrides"
@@ -205,6 +206,18 @@ object OeaVipStore {
         if (tag == LANGUAGE_OFF) return null
         return OeaSubtitleLanguages.byTag(tag)
     }
+
+    /**
+     * Which of the two subtitle lines is drawn on top. Off (the default) puts
+     * the film's own language first and the chosen second language under it;
+     * on reverses them, for a viewer who reads the second language faster
+     * than the spoken one.
+     */
+    fun secondSubtitleOnTop(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_SUB_SECOND_TOP, false)
+
+    fun setSecondSubtitleOnTop(context: Context, value: Boolean) =
+        prefs(context).edit().putBoolean(KEY_SUB_SECOND_TOP, value).apply()
 
     /**
      * The language spoken in the films you watch — what a written-from-sound
