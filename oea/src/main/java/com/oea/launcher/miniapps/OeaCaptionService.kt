@@ -153,7 +153,15 @@ class OeaCaptionService : Service() {
     }
 
     private fun transcribe(job: OeaCaptionQueue.Job) {
-        OeaCaptionQueue.update(this, job.key, state = OeaCaptionQueue.State.RUNNING, done = 0, total = 0, note = "")
+        OeaCaptionQueue.update(
+            this,
+            job.key,
+            state = OeaCaptionQueue.State.RUNNING,
+            done = 0,
+            total = 0,
+            cues = 0,
+            note = ""
+        )
         val existing = OeaCaptionQueue.readVerified(this, job.key, job.language)
         if (existing != null) {
             // A source transcript may already exist after a translation/export
@@ -190,6 +198,7 @@ class OeaCaptionService : Service() {
         // hours — and if this is the first attempt there is nothing here at all.
         val kept = OeaCaptionQueue.partialCues(this, job.key, job.language)
         var keptCount = kept.size
+        OeaCaptionQueue.update(this, job.key, cues = keptCount)
         var done = 0
         var total = 0
         run.start(
@@ -210,9 +219,13 @@ class OeaCaptionService : Service() {
             },
             onCheckpoint = { cues ->
                 // Written to disk as it goes: a flat battery, a killed process or a
-                // stop button now costs the last minute, not the whole film.
-                keptCount = kept.size + cues.size
-                OeaCaptionQueue.savePartial(this, job.key, job.language, kept + cues)
+                // stop button now costs the last minute, not the whole film. Only
+                // publish a line count after the SRT has been read back successfully.
+                val checkpoint = kept + cues
+                if (OeaCaptionQueue.savePartial(this, job.key, job.language, checkpoint)) {
+                    keptCount = checkpoint.size
+                    OeaCaptionQueue.update(this, job.key, cues = keptCount)
+                }
             },
             onDone = { result ->
                 outcome = result

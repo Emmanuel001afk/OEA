@@ -98,7 +98,7 @@ class OeaCaptionLanguageTest {
         val decided = plan(spoken = emptyList(), chosen = null, phone = null)
         assertEquals("", decided.tag)
         assertEquals(OeaCaptionLanguage.Source.UNKNOWN, decided.source)
-        assertTrue(decided.summary().contains("pick one"))
+        assertTrue(decided.summary().contains("choose the language spoken"))
     }
 
     @Test
@@ -142,6 +142,8 @@ class OeaCaptionLanguageTest {
         }
         // A region on a language the catalogue knows by its base tag still resolves.
         assertEquals("pt", OeaCaptionLanguage.normalise("pt-BR"))
+        // Chinese script variants are distinct speech-recognition locales.
+        assertEquals("zh-hant", OeaCaptionLanguage.normalise("zh-TW"))
     }
 
     @Test

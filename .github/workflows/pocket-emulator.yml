@@ -19,8 +19,10 @@ jobs:
       matrix:
         api: [33, 35]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Set up Java
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '21'
@@ -84,7 +86,8 @@ jobs:
               except Exception as error:
                   print('::warning::Unable to read Android test result: ' + str(error))
           PYCODE
-      - uses: actions/upload-artifact@v4
+      - name: Upload emulator reports
+        uses: actions/upload-artifact@v4
         if: always()
         with:
           name: pocket-api-${{ matrix.api }}

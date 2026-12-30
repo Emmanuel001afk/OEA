@@ -55,8 +55,10 @@ object OeaCaptionQueue {
         val path: String?,
         val language: String,
         val state: State,
+        /** Speech-like audio sections processed in the current pass, not subtitle cues. */
         val done: Int,
         val total: Int,
+        /** Verified source subtitle cues on disk (checkpointed while running). */
         val cues: Int,
         val note: String,
         /** null inherits the global default; blank explicitly requests source-language only. */
@@ -193,6 +195,7 @@ object OeaCaptionQueue {
         save(context, jobs(context).filter { it.state == State.QUEUED || it.state == State.RUNNING })
     }
 
+    @Synchronized
     fun update(
         context: Context,
         key: String,
@@ -352,11 +355,14 @@ object OeaCaptionQueue {
         val keys = ArrayList<String>(3)
         val known = path?.takeIf { it.isNotBlank() }
         if (known != null) keys += key(uri, known)
-        // A `file:` URI carries its own path. A `content:` one does not, which is
-        // exactly the case where the queue and the player cannot agree by themselves.
-        if (uri.startsWith("file:")) {
-            val derived = uri.removePrefix("file:").substringBefore('?')
-            if (derived.isNotBlank()) keys += key(uri, derived)
+        // A `file:` URI carries its own path. Parse it as a URI rather than
+        // stripping the scheme: `file:///storage/...` must become `/storage/...`,
+        // not `///storage/...`. A `content:` URI has no local path to derive.
+        if (uri.startsWith("file:", ignoreCase = true)) {
+            val derived = runCatching { java.net.URI(uri).path }
+                .getOrNull()
+                ?.takeIf { it.isNotBlank() }
+            if (derived != null) keys += key(uri, derived)
         }
         keys += key(uri, null)
         return keys.distinct()
@@ -999,17 +1005,36 @@ object OeaCaptionQueue {
     fun partialName(key: String, language: String): String =
         name(key, language).removeSuffix(".srt") + PARTIAL_SUFFIX
 
-    /** Writes the cues written so far. Called from the run, every few regions. */
-    fun savePartial(context: Context, key: String, language: String, cues: List<OeaSubtitles.Cue>) {
-        if (cues.isEmpty()) return
-        runCatching {
-            val file = partialFile(context, key, language)
-            file.parentFile?.mkdirs()
-            file.writeText(
-                OeaSubtitles.toSrt(
-                    OeaSubtitles.Track("Partial", cues, OeaSubtitleLanguages.resolve(language))
-                )
-            )
+    /**
+     * Writes and reads back the cues written so far. Called every few regions.
+     * A line is counted as saved only after the partial SRT parses from disk.
+     */
+    fun savePartial(context: Context, key: String, language: String, cues: List<OeaSubtitles.Cue>): Boolean {
+        if (cues.isEmpty()) return false
+        val file = partialFile(context, key, language)
+        val parent = file.parentFile ?: return false
+        val subtitleLanguage = OeaSubtitleLanguages.resolve(language)
+        val text = OeaSubtitles.toSrt(OeaSubtitles.Track("Partial", cues, subtitleLanguage))
+        val before = OeaSubtitles.parse(file.name, text, subtitleLanguage) ?: return false
+        if (before.isEmpty || before.cues.size != cues.size) return false
+        val temp = File(parent, ".${file.name}.${System.nanoTime()}.tmp")
+        return try {
+            if (!parent.isDirectory && !parent.mkdirs() && !parent.isDirectory) return false
+            FileOutputStream(temp).use { stream ->
+                stream.write(text.toByteArray(Charsets.UTF_8))
+                stream.fd.sync()
+            }
+            // Replace the last checkpoint atomically: a killed run must not leave
+            // a truncated SRT that looks like the lines were safely kept.
+            android.system.Os.rename(temp.absolutePath, file.absolutePath)
+            val savedText = file.takeIf { it.isFile && it.length() > 0L }
+                ?.readText(Charsets.UTF_8) ?: return false
+            val saved = OeaSubtitles.parse(file.name, savedText, subtitleLanguage) ?: return false
+            !saved.isEmpty && saved.cues.size == cues.size
+        } catch (_: Throwable) {
+            false
+        } finally {
+            runCatching { temp.delete() }
         }
     }
 
@@ -1078,13 +1103,19 @@ object OeaCaptionQueue {
 
     // -------------------------------------------------------------- how a row reads
 
-    /** "Waiting", "3 of 40 (8%)", "124 cues", or the reason it failed. */
+    /** Waiting, recognized speech sections and saved checkpoint lines, or the failure. */
     fun progressText(job: Job): String = when (job.state) {
         State.QUEUED -> if (job.note.isNotBlank()) "Waiting — ${job.note}" else "Waiting"
-        State.RUNNING -> if (job.total <= 0) {
-            "Listening to the sound"
-        } else {
-            "${job.done} of ${job.total} lines (${(job.fraction * 100).toInt()}%)"
+        State.RUNNING -> {
+            val activity = if (job.total <= 0) {
+                "Reading the soundtrack"
+            } else {
+                "Recognizing ${job.done.coerceIn(0, job.total)} of ${job.total} speech sections (${(job.fraction * 100).toInt()}%)"
+            }
+            if (job.cues <= 0) activity else {
+                val noun = if (job.cues == 1) "subtitle line" else "subtitle lines"
+                "$activity • ${job.cues} $noun saved"
+            }
         }
         State.DONE -> when {
             job.cues > 0 -> "${job.cues} source subtitles saved in ${job.language.uppercase(Locale.ROOT)}"

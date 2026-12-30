@@ -52,8 +52,13 @@ class OeaCaptionGuardTest {
     @Test fun aHiccupIsRetriedButAPropertyOfThePhoneIsNot() {
         // Things that can be different a second later: worth one more attempt.
         assertTrue(OeaCaptionGuard.isTransient("The working audio went missing while it was being read"))
-        assertTrue(OeaCaptionGuard.isTransient("The recognizer heard no words it could transcribe"))
+        assertTrue(OeaCaptionGuard.isTransient("The online recognizer could not reach its network service"))
         assertTrue(OeaCaptionGuard.isTransient("The soundtrack could not be read (IOException)"))
+        // Repeating a whole film after a clear no-text result only wastes time;
+        // the viewer needs to correct the spoken-language/model choice instead.
+        assertFalse(OeaCaptionGuard.isTransient("The recognizer heard no words it could transcribe"))
+        assertFalse(OeaCaptionGuard.isTransient("No speech was found in that part of the clip"))
+        assertFalse(OeaCaptionGuard.isTransient("The recognizer returned no text for Japanese"))
         // Things that cannot: retrying them is noise, and hides the real answer.
         assertFalse(OeaCaptionGuard.isTransient("Writing subtitles from the sound needs Android 13 or newer."))
         assertFalse(OeaCaptionGuard.isTransient("This phone has no speech recognizer installed."))

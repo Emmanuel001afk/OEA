@@ -43,12 +43,21 @@ object OeaCaptionGuard {
      */
     fun isTransient(reason: String): Boolean {
         val why = reason.lowercase(java.util.Locale.ROOT)
+        // A run that decoded the film, tried the selected language and then got
+        // no text is not a transient service hiccup. Replaying every speech region
+        // for another hour cannot fix a wrong language, music-only audio, or a
+        // recognizer that has no pack. Only retry this after the user changes the
+        // language/model or explicitly asks for another attempt.
         val permanent = listOf(
             "android 13",
             "no speech recognizer",
             "microphone permission",
             "has no sound to read",
-            "not enough free space"
+            "not enough free space",
+            "no words",
+            "no speech was found",
+            "returned no text",
+            "no text was returned"
         )
         return permanent.none { why.contains(it) }
     }
