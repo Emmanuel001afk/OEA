@@ -171,6 +171,23 @@ class OeaCaptionService : Service() {
             finishWritten(job, existing, "Existing source transcript")
             return
         }
+        // The recognizer refuses every session without the permission — even
+        // though VIP hands it the clip's own audio, Android's speech service
+        // still treats the caller as a microphone client. The player-side
+        // sheet can ask for it; a background queue cannot. Without this check
+        // the job listened to the whole film in silence (twice, with the
+        // automatic retry) and reported a language problem that was never
+        // the problem. Fail at once, in words that say what to do.
+        if (!OeaSpeechSupport.granted(this)) {
+            OeaCaptionQueue.update(
+                this,
+                job.key,
+                state = OeaCaptionQueue.State.FAILED,
+                note = "Microphone permission is off. Android requires it for the recognizer even though VIP hands it the film's own sound — allow it once from the film's Subtitles sheet, then retry."
+            )
+            notify(headline(), "${OeaCaptionQueue.titleOf(job)} — microphone permission is off", 0, true)
+            return
+        }
         notify(headline(), "${OeaCaptionQueue.titleOf(job)} — listening to the sound", 0, true)
         val run = OeaAutoCaption(this, Uri.parse(job.uri), job.language)
         caption = run
@@ -242,6 +259,19 @@ class OeaCaptionService : Service() {
                 // reading-speed pass — that pass is applied here, once, over the
                 // whole track, so a resumed film is paced like a film written in
                 // one go.
+                // The run may have switched its listening language after
+                // its samples heard nothing in the planned one. The cues are
+                // in the language that heard them, so the row, the saved file
+                // and the translation's source all follow that language — a
+                // transcript filed under the wrong tag is translated from the
+                // wrong source and badged wrong in the player.
+                val heardLanguage = result.language.takeIf { it.isNotBlank() } ?: job.language
+                val effectiveJob = if (heardLanguage != job.language) {
+                    OeaCaptionQueue.update(this, job.key, language = heardLanguage)
+                    job.copy(language = heardLanguage)
+                } else {
+                    job
+                }
                 val resumeAt = OeaCaptionQueue.resumeFrom(kept)
                 val fresh = if (kept.isEmpty()) result.cues else result.cues.filter { it.startMs >= resumeAt }
                 val all = OeaCaptions.pace(kept + fresh)
@@ -250,7 +280,7 @@ class OeaCaptionService : Service() {
                 val written = OeaCaptionQueue.storeVerified(
                     this,
                     job.key,
-                    job.language,
+                    effectiveJob.language,
                     all,
                     OeaCaptionQueue.titleOf(job)
                 )
@@ -267,8 +297,8 @@ class OeaCaptionService : Service() {
                     } else {
                         "Read with the phone's online recognizer"
                     }
-                    OeaCaptionQueue.clearPartial(this, job.key, job.language)
-                    finishWritten(job, written, read)
+                    OeaCaptionQueue.clearPartial(this, job.key, effectiveJob.language)
+                    finishWritten(effectiveJob, written, read)
                 }
             }
             is OeaAutoCaption.Outcome.Failed -> failOrRetry(job, result.reason, keptCount)
@@ -302,7 +332,7 @@ class OeaCaptionService : Service() {
      */
     private fun finishWritten(job: OeaCaptionQueue.Job, source: OeaCaptionQueue.Written, provenance: String) {
         val title = OeaCaptionQueue.titleOf(job)
-        val sourceCopy = OeaCaptionQueue.publishCopy(this, title, job.language, source.lines)
+        val sourceCopy = OeaCaptionQueue.publishCopy(this, title, job.language, source.lines, written = true)
         val targetTag = OeaCaptionQueue.targetTag(job, OeaVipStore.captionTargetTag(this))
         var translationSummary: String? = null
         var incomplete = sourceCopy?.isPublic != true
@@ -383,6 +413,17 @@ class OeaCaptionService : Service() {
             sourceLocation,
             translationSummary
         ).joinToString(" • ")
+        if (stopping.get()) {
+            // Stopped from the shade mid-translation: the source SRT is already
+            // saved and verified, so the job goes back to waiting. The retry
+            // finds that source (and any finished translation) on disk and only
+            // ever redoes the missing output.
+            OeaCaptionQueue.requeue(
+                this, job.key,
+                OeaCaptionQueue.stoppedNote(source.cues, source.cues, source.cues)
+            )
+            return
+        }
         val state = if (incomplete) OeaCaptionQueue.State.PARTIAL else OeaCaptionQueue.State.DONE
         OeaCaptionQueue.update(
             this,
@@ -431,8 +472,23 @@ class OeaCaptionService : Service() {
             ?: return TranslationResult(null, null, failure = "The source subtitle language is not recognised by the translator")
         notify(headline(), "${OeaCaptionQueue.titleOf(job)} — translating into ${target.english}", 99, true)
         val written = OeaSubtitles.Track(OeaCaptionQueue.titleOf(job), cues, spoken)
-        val translated = OeaTranslate.translate(written, target)
-            ?: return TranslationResult(null, null, failure = "Translation into ${target.english} failed or its model could not be downloaded")
+        val translated = OeaTranslate.translate(
+            written, target,
+            onProgress = { done, total ->
+                val percent = if (total > 0) 90 + (done * 9 / total) else 99
+                notify(
+                    headline(),
+                    "${OeaCaptionQueue.titleOf(job)} — translating into ${target.english} ($done of $total cues)",
+                    percent.coerceIn(0, 100),
+                    false
+                )
+            },
+            cancelled = { stopping.get() }
+        ) ?: return TranslationResult(
+            null, null,
+            failure = if (stopping.get()) "Translation stopped before it finished"
+            else "Translation into ${target.english} failed or its model could not be downloaded"
+        )
         val saved = OeaCaptionQueue.storeVerified(
             this,
             job.key,

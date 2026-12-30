@@ -693,7 +693,7 @@ jobs:
           grep -Fq 'fun languageIn(fileName: String)' "$FILES"
           grep -Fq 'fun subtitleFilesFor(clip: File?' "$SRC/OeaMediaProbe.kt"
           grep -Fq 'OeaMediaProbe.subtitleFilesFor(clip, preferred)' "$PLAYER"
-          grep -Fq 'OeaSubtitles.together(subtitleTrack, secondaryTrack, positionMs)' "$PLAYER"
+          grep -Fq 'OeaSubtitles.together(top, bottom, positionMs)' "$PLAYER"
           grep -Fq 'fun preferredSubtitleLanguage(context: Context)' "$STORE"
           grep -Fq 'fun secondSubtitleLanguage(context: Context)' "$STORE"
           grep -Fq 'EXTRA_QUEUE_PATHS' "$PLAYER"
@@ -778,8 +778,10 @@ jobs:
           grep -Fq 'OeaCaptionQueue.storeVerified(' "$JOBSVC"
           grep -Fq 'val stampAtStart = OeaCaptionQueue.stamp(app' "$PLAYER"
           grep -Fq 'checkForBackgroundTranscript()' "$PLAYER"
-          grep -Fq 'postDelayed(refreshRows, 1_000L)' "$PLAYER"
-          grep -Fq 'fun updateRowDetail(row: View, detail: String?)' "$SRC/OeaVipSheet.kt"
+          # The open queue sheet rebuilds its rows from persisted job progress.
+          grep -Fq 'captionQueueGroup = group' "$PLAYER"
+          grep -Fq 'fillCaptionQueue(group, panel)' "$PLAYER"
+          grep -Fq 'handler.postDelayed(refresh, 2_500L)' "$PLAYER"
           grep -Fq 'showTranscriptCheck' "$PLAYER"
           # A finished film is found again by its key: no second transcription.
           # The player asks for a clip's transcripts under every identity it may have,
@@ -802,6 +804,7 @@ jobs:
           grep -Fq 'fun captionTargetTag(context: Context)' "$STORE"
           grep -Fq 'fun name(key: String, language: String, translated: Boolean = false)' "$QUEUE"
           grep -Fq 'translate(job, source.lines, target)' "$JOBSVC"
+          grep -Fq 'cancelled = { stopping.get() }' "$JOBSVC"
           grep -Fq 'showCaptionTargetSheet' "$PLAYER"
           grep -Fq 'translated = true' "$PLAYER"
           # ASS/SSA is read for its dialogue: field order from the script's own
@@ -910,7 +913,8 @@ jobs:
           grep -Fq 'object OeaTranslate' "$TRANSLATE"
           grep -Fq 'TranslatorOptions.Builder()' "$TRANSLATE"
           grep -Fq 'fun translated(' "$TRANSLATE"
-          grep -Fq 'OeaTranslate.translate(track, target)' "$PLAYER"
+          grep -Fq 'OeaTranslate.translate(track, target,' "$PLAYER"
+          grep -Fq 'cancelled = { stopped.get() }' "$PLAYER"
           grep -Fq 'fun captionLanguageTag(context: Context)' "$STORE"
           grep -Fq 'fun setCaptionLanguageTag(context: Context, tag: String)' "$STORE"
           grep -Fq 'OeaCaptions.provenance(outcome.onDevice)' "$PLAYER"
@@ -2295,7 +2299,7 @@ jobs:
           grep -Fq 'if (subtitleTracks.none { it.name == track.name })' "$PL"
           # A run that finishes while the player is open is noticed even when the
           # clip had no transcript at all when the player first looked.
-          grep -Fq 'if (fresh != transcriptStamp) loadSubtitles()' "$PL"
+          grep -Fq 'if (!subtitleLoadInFlight && fresh != transcriptStamp) loadSubtitles()' "$PL"
           grep -Fq 'fun stampOf(' "$ROW"
           grep -Fq 'modifiedTimes.size' "$ROW"
           # Per-film corrections can repair bad metadata; otherwise recognized

@@ -195,9 +195,10 @@ require(
 )
 require("environment.activeRouting" in context and "routing?.external" in context and "routing?.fault" in context,
         "Context navigation must use one contained atomic routing snapshot")
-require("else if (!mayForwardExternalIntent(environment.packageName, intent))" in context and
+require("else if (!mayForwardExternalIntent(" in context and
+        "resolvePocketIntent(environment.sourceContext.packageManager, intent)" in context and
         "Contained navigation after Pocket teardown" in context,
-        "an absent router after teardown must consume self-intents and contain late failures")
+        "an absent router after teardown must consume resolved self-intents and contain late failures")
 require("environment.uninstallRouting(environmentRouting)" in stack,
         "closing a newer window must restore the surviving window router")
 require("resourceOverride = windowResources" in stack and "windowResources.updateConfiguration" in stack,

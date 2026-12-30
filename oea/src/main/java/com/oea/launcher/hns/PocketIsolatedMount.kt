@@ -21,6 +21,7 @@ import android.widget.FrameLayout
 import androidx.annotation.RequiresApi
 import com.oea.launcher.R
 import com.oea.launcher.fault.OeaFaultShield
+import com.oea.launcher.multitask.OeaMultitaskMode
 import com.oea.launcher.pocket.CrashReport
 import com.oea.launcher.pocket.IPocketGuestCallback
 import com.oea.launcher.pocket.IPocketGuestService
@@ -50,6 +51,7 @@ import com.oea.launcher.pocket.PocketResultRouter
 import com.oea.launcher.pocket.PocketStore
 import com.oea.launcher.pocket.Stage
 import com.oea.launcher.pocket.mayForwardExternalIntent
+import com.oea.launcher.pocket.resolvePocketIntent
 import com.oea.launcher.pocket.pocketGuestExitDetail
 import com.oea.launcher.pocket.pocketGuestExitMessage
 import com.oea.launcher.pocket.pocketGuestProcessOrigin
@@ -78,7 +80,8 @@ internal class PocketIsolatedMount(
     private val hostActivity: Activity?,
     private val hostActivityProvider: (() -> Activity?)?,
     private val onRequestClose: () -> Unit,
-    private val onRequestBackground: () -> Unit
+    private val onRequestBackground: () -> Unit,
+    private val mode: OeaMultitaskMode = OeaMultitaskMode.FULLSCREEN
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val container = FrameLayout(themedCtx).apply {
@@ -143,6 +146,12 @@ internal class PocketIsolatedMount(
         val heartbeat = PocketGuestHeartbeat()
         val backs = PocketBackRequests<BackRequest>()
         val textInputs = PocketBackRequests<TextInputRequest>()
+
+        /** One-shot evidence that the embedded input channel delivered a touch. */
+        var guestTouchNoted = false
+
+        /** One-shot evidence that OEA pushed window focus into the guest. */
+        var embeddedFocusNoted = false
 
         /** Fires only when a connected binder never reported a guest PID. */
         val livenessCheck = Runnable {
@@ -318,7 +327,16 @@ internal class PocketIsolatedMount(
 
         override fun onGuestTouch(actionMasked: Int) {
             main.post {
-                if (active(owner)) contentTouchListener?.invoke(actionMasked)
+                if (!active(owner)) return@post
+                if (!owner.guestTouchNoted) {
+                    owner.guestTouchNoted = true
+                    PocketMountDiagnostics.note(
+                        record.id, record.displayLabel, "isolated-guest-touch",
+                        "Guest view tree received input (first action=$actionMasked): " +
+                            "the embedded input channel is live end to end."
+                    )
+                }
+                contentTouchListener?.invoke(actionMasked)
             }
         }
 
@@ -780,7 +798,8 @@ internal class PocketIsolatedMount(
                 palette = palette,
                 report = failure.report,
                 onRetry = ::retry,
-                onClose = onRequestClose
+                onClose = onRequestClose,
+                mode = mode
             ),
             FrameLayout.LayoutParams(-1, -1)
         )
@@ -806,7 +825,16 @@ internal class PocketIsolatedMount(
     /** SurfaceView.onFocusChanged is what calls grantEmbeddedWindowFocus for SCVH. */
     fun setEmbeddedInputFocus(focused: Boolean) {
         embeddedFocusRequested = focused
-        if (focused) syncEmbeddedFocus(regrant = false) else {
+        if (focused) {
+            // Force a fresh grant cycle: AOSP SurfaceView only calls
+            // grantEmbeddedWindowFocus on a focus *change*, so a SurfaceView that
+            // gained local focus while Home's overlay was still NOT_FOCUSABLE has
+            // already spent its one grant on a window WMS could not focus.
+            // Clear + request re-fires onFocusChanged now that the host window
+            // is focusable, instead of waiting for a window-focus callback that
+            // may never come again.
+            syncEmbeddedFocus(regrant = true)
+        } else {
             surfaceView.clearFocus()
             container.clearFocus()
         }
@@ -819,6 +847,26 @@ internal class PocketIsolatedMount(
         ) return
         if (regrant) surfaceView.clearFocus()
         if (!surfaceView.hasFocus()) surfaceView.requestFocus()
+        if (!surfaceView.hasFocus()) {
+            // requestFocus can be deferred until the window-focus traversal
+            // lands; retry once after it instead of silently dropping the grant.
+            surfaceView.postDelayed(
+                {
+                    if (embeddedFocusRequested && !closed && !surfaceView.hasFocus()) {
+                        surfaceView.requestFocus()
+                    }
+                },
+                EMBEDDED_FOCUS_RETRY_MS
+            )
+        }
+        if (surfaceView.hasFocus() && !owner.embeddedFocusNoted) {
+            owner.embeddedFocusNoted = true
+            PocketMountDiagnostics.note(
+                record.id, record.displayLabel, "isolated-embedded-focus",
+                "SurfaceView holds focus: grantEmbeddedWindowFocus can now deliver keys " +
+                    "and the IME connection into the guest."
+            )
+        }
     }
 
     fun queryTextInput(callback: (Boolean) -> Unit) {
@@ -863,6 +911,9 @@ internal class PocketIsolatedMount(
         if (!current.terminal) {
             runCatching { current.service?.releaseTextInput(current.sessionId) }
         }
+        // container.clearFocus() alone does not unfocus the descendant
+        // SurfaceView, so its last grantEmbeddedWindowFocus(true) would linger.
+        surfaceView.clearFocus()
         container.clearFocus()
     }
 
@@ -1088,7 +1139,11 @@ internal class PocketIsolatedMount(
         forResult: Boolean
     ) {
         try {
-            if (!mayForwardExternalIntent(record.sourcePackage, incoming)) {
+            if (!mayForwardExternalIntent(
+                record.sourcePackage,
+                incoming,
+                resolvePocketIntent(appCtx.packageManager, incoming)
+            )) {
                 externalFailure(owner, navigationId, "Containment refused a self-package Intent at the Home boundary")
                 return
             }
@@ -1237,6 +1292,7 @@ internal class PocketIsolatedMount(
         const val HEARTBEAT_INTERVAL_MS = 4_000L
         const val BACK_REPLY_TIMEOUT_MS = 1_000L
         const val TEXT_INPUT_REPLY_TIMEOUT_MS = 240L
+        const val EMBEDDED_FOCUS_RETRY_MS = 150L
         const val PROCESS_EXIT_TIMEOUT_MS = 1_300L
         const val GRACEFUL_CLOSE_MS = 650L
         /** How long a connected guest binder has to report its PID before it is dead. */

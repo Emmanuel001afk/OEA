@@ -76,7 +76,11 @@ object OeaSubtitleFiles {
     private val NOISE = setOf(
         "sub", "subs", "subtitle", "subtitles", "caption", "captions", "closedcaption",
         "default", "full", "dialog", "dialogue", "dialogs", "sdh", "cc", "hoh",
-        "forced", "foreign", "und", "unknown", "multi", "multisub", "multilang"
+        "forced", "foreign", "und", "unknown", "multi", "multisub", "multilang",
+        // Marks a transcript VIP wrote from the sound itself
+        // (`Moonlight.ja.vip.src.srt`); neither word is a language, and a file
+        // carrying them must still be recognised as the film's Japanese track.
+        "vip", "src"
     )
 
     /** True for a file VIP could read: `.srt`, `.vtt`, `.ass` or `.ssa`, in any case. */

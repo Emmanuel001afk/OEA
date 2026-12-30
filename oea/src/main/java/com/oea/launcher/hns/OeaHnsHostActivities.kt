@@ -21,6 +21,7 @@ import android.widget.TextView
 import com.oea.launcher.R
 import com.oea.launcher.fault.OeaFaultShield
 import com.oea.launcher.icons.OeaIconController
+import com.oea.launcher.multitask.OeaMultitaskMode
 import com.oea.launcher.multitask.OeaMultitaskTarget
 import com.oea.launcher.pocket.PocketStore
 import com.oea.launcher.split.OeaSplitLauncher
@@ -352,8 +353,10 @@ class OeaHnsSplitActivity : Activity() {
             finish()
             return
         }
-        topId = topRec.id
-        bottomId = botRec.id
+        val topTargetId = topRec.id
+        val bottomTargetId = botRec.id
+        topId = topTargetId
+        bottomId = bottomTargetId
 
         val palette = OeaTheme.resolve(this)
         OeaInsets.edgeToEdge(window, lightBars = !palette.dark)
@@ -374,15 +377,20 @@ class OeaHnsSplitActivity : Activity() {
             baseContext = this,
             target = topRec,
             hostActivity = this,
-            onRequestClose = ::closeTopPane,
-            onRequestBackground = { moveTaskToBack(true) }
+            // Capture the app identity, not the current slot. Swap reuses this
+            // controller in the opposite pane; a late guest Close must still
+            // close this app and keep its peer, not close the other app.
+            onRequestClose = { closePaneForTarget(topTargetId) },
+            onRequestBackground = { moveTaskToBack(true) },
+            mode = OeaMultitaskMode.SPLIT
         )
         val c2 = bottomController ?: OeaHnsRuntime.mount(
             baseContext = this,
             target = botRec,
             hostActivity = this,
-            onRequestClose = ::closeBottomPane,
-            onRequestBackground = { moveTaskToBack(true) }
+            onRequestClose = { closePaneForTarget(bottomTargetId) },
+            onRequestBackground = { moveTaskToBack(true) },
+            mode = OeaMultitaskMode.SPLIT
         )
         topController = c1
         bottomController = c2
@@ -480,6 +488,10 @@ class OeaHnsSplitActivity : Activity() {
                     when (ev.actionMasked) {
                         MotionEvent.ACTION_DOWN -> seedDrag(ev)
                         MotionEvent.ACTION_MOVE -> if (moveDrag(ev)) return true
+                        // A tap is delivered to the child TextView, so the
+                        // handle's own OnTouchListener never sees UP. Clear the
+                        // seeded gesture here or the next stray MOVE can resize.
+                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> endDrag()
                         else -> Unit
                     }
                     return false
@@ -505,6 +517,12 @@ class OeaHnsSplitActivity : Activity() {
                 )
                 setOnTouchListener { _, ev ->
                     when (ev.actionMasked) {
+                        MotionEvent.ACTION_DOWN -> {
+                            // Also cover a direct touch on the handle itself;
+                            // child-delivered gestures are seeded by intercept.
+                            seedDrag(ev)
+                            true
+                        }
                         MotionEvent.ACTION_MOVE -> {
                             moveDrag(ev)
                             true
@@ -546,6 +564,14 @@ class OeaHnsSplitActivity : Activity() {
         root.addView(paneB)
         applyWeights(splitRatio)
         setContentView(root)
+    }
+
+    private fun closePaneForTarget(targetId: String) {
+        // A controller survives Swap and configuration relayouts. Resolve its
+        // current slot from the captured target ID instead of using the slot
+        // callback it was originally mounted with.
+        val keepId = OeaSplitLauncher.remainingPaneId(topId, bottomId, targetId) ?: return
+        closePaneAndKeep(keepId)
     }
 
     private fun closeTopPane() = closePaneAndKeep(bottomId)

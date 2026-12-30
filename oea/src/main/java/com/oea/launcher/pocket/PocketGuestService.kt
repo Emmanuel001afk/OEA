@@ -491,6 +491,21 @@ abstract class PocketGuestService : Service() {
         // fallback IMM. This is the decisive check for WebView and Compose: both
         // can be text-capable views when no HTML/editor field is actually active.
         if (imm?.isActive(focused) == true) return true
+        if (focused.onCheckIsTextEditor() && focused.hasWindowFocus()) {
+            // The editor gained local focus before this embedded window was
+            // granted window focus, so IMM never promoted it to served view
+            // (InputMethodManager.onViewFocusChangedInternal ignores unfocused
+            // windows) and the IME connection was never started. Once window
+            // focus lands, restartInput re-runs checkFocus and creates the
+            // connection; showSoftInput then asks IMMS to actually show it.
+            // Bounded by Home's probe/revalidation cadence, and a no-op in
+            // IMM until the view is served, so it cannot spin on its own.
+            runCatching {
+                imm?.restartInput(focused)
+                imm?.showSoftInput(focused, 0)
+            }
+            if (imm?.isActive(focused) == true) return true
+        }
         // Some OEM IMEs publish their served connection a frame after a native
         // EditText gains focus. Keep that ordinary case working during the short
         // bounded probe, without treating every focused WebView as a text editor.

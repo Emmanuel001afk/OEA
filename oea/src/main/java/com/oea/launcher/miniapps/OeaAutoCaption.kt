@@ -65,7 +65,13 @@ class OeaAutoCaption(
 
     /** What came of it. */
     sealed class Outcome {
-        class Done(val cues: List<OeaSubtitles.Cue>, val onDevice: Boolean, val heard: Int) : Outcome()
+        class Done(
+            val cues: List<OeaSubtitles.Cue>,
+            val onDevice: Boolean,
+            val heard: Int,
+            /** The language the words were actually heard in; blank only on paths that never switched. */
+            val language: String = ""
+        ) : Outcome()
         class Failed(val reason: String) : Outcome()
         object Cancelled : Outcome()
     }
@@ -80,6 +86,17 @@ class OeaAutoCaption(
 
     /** Which errors the recognizer reported, so a refusal can be named. */
     private val refusals = ConcurrentLinkedQueue<Int>()
+
+    /**
+     * The language this run is actually listening in. It starts as the planned
+     * language, and [transcribe] may switch it once — before the first region
+     * is transcribed for keeps — when measured samples say the planned
+     * language hears nothing and the phone's own language hears words. That
+     * is the untagged foreign film planned in the phone's language by default.
+     * Callers file the result under this tag, not the plan's.
+     */
+    @Volatile
+    private var effectiveLanguage: String = languageTag
     private var worker: Thread? = null
 
     /**
@@ -284,7 +301,7 @@ class OeaAutoCaption(
                 )
                 return
             }
-            finish(Outcome.Done(cues, onDevice, heard))
+            finish(Outcome.Done(cues, onDevice, heard, effectiveLanguage))
         } catch (error: Throwable) {
             // A path and an errno are not an explanation; see friendlyFailure.
             finish(Outcome.Failed(OeaCaptionGuard.friendlyFailure(error)))
@@ -343,14 +360,10 @@ class OeaAutoCaption(
         engine = run
         try {
             RandomAccessFile(audioFile, "r").use { reader ->
-                regions.forEachIndexed { index, region ->
-                    if (stopped.get()) return@forEachIndexed
-                    // A phone that has been at this for an hour throttles, and a
-                    // throttled recognizer starts dropping sessions. The run parks
-                    // itself until the phone cools instead of filling the film
-                    // with holes; nothing here is lost, the region is still ahead.
-                    waitForCooling(index, regions.size)
-                    if (stopped.get()) return@forEachIndexed
+                // One place that turns a region into the bytes the recognizer
+                // hears. The probe below and the loop itself share it, so the
+                // probe can never test different audio than the run transcribes.
+                fun pcmOf(region: OeaSpeechRegions.Region): ByteArray? {
                     // The file starts where the span started, so a region's own
                     // clip time is moved back onto the file's clock.
                     val offset = (region.startMs - spanStart).coerceAtLeast(0L)
@@ -358,17 +371,82 @@ class OeaAutoCaption(
                     val to = (region.endMs - spanStart) * OeaAudio.CAPTION_BYTES_PER_SECOND / 1000L
                     val available = (reader.length() - from).coerceAtLeast(0L)
                     val length = minOf(to - from, available, MAX_BYTES_PER_REGION).toInt()
-                    if (length < 2) {
-                        out.add(null)
-                        return@forEachIndexed
-                    }
+                    if (length < 2) return null
                     val pcm = ByteArray(length)
                     val read = runCatching {
                         reader.seek(from)
                         reader.readFully(pcm)
                         true
                     }.getOrDefault(false)
-                    if (!read) {
+                    return if (read) pcm else null
+                }
+                // Wrong-language insurance, bought before the long pass commits
+                // to a language. The plan trusts the container's audio tags,
+                // and a file with no usable tag is planned in the phone's own
+                // language — a Japanese film on an English phone then gets a
+                // whole film of English listening and not one word back, twice
+                // (the offline pass, then the online one). Three measured
+                // stretches are asked in the planned language first; only when
+                // all three come back empty is the phone's language tried on
+                // the same audio, and the run switches only when it
+                // demonstrably hears words. A planned language that hears
+                // anything at all is never second-guessed.
+                val device = OeaSubtitleLanguages.deviceDefault()?.tag.orEmpty()
+                if (
+                    !stopped.get() && languageTag.isNotBlank() && regions.size >= 3 &&
+                    device.isNotEmpty() &&
+                    OeaSubtitleLanguages.resolve(device) != OeaSubtitleLanguages.resolve(languageTag)
+                ) {
+                    val samples = listOf(
+                        regions[regions.size / 10],
+                        regions[regions.size / 2],
+                        regions[regions.lastIndex * 9 / 10]
+                    ).distinct()
+                    fun hears(tag: String): Boolean {
+                        run.retag(tag)
+                        return samples.any { sample ->
+                            if (stopped.get()) {
+                                false
+                            } else {
+                                val samplePcm = pcmOf(sample)
+                                samplePcm != null &&
+                                    !listen(run, samplePcm, sample.lengthMs + SESSION_EXTRA_MS).isNullOrBlank()
+                            }
+                        }
+                    }
+                    if (!hears(languageTag) && !stopped.get()) {
+                        if (hears(device)) {
+                            effectiveLanguage = device
+                            report(
+                                Progress(
+                                    0,
+                                    regions.size,
+                                    0,
+                                    "The planned language heard nothing here — listening in " +
+                                        (OeaSubtitleLanguages.resolve(device)?.english ?: device),
+                                    0.01f
+                                )
+                            )
+                        } else {
+                            run.retag(languageTag)
+                        }
+                    }
+                }
+                var heardCount = 0
+                var bailed = false
+                regions.forEachIndexed { index, region ->
+                    if (stopped.get() || bailed) {
+                        out.add(null)
+                        return@forEachIndexed
+                    }
+                    // A phone that has been at this for an hour throttles, and a
+                    // throttled recognizer starts dropping sessions. The run parks
+                    // itself until the phone cools instead of filling the film
+                    // with holes; nothing here is lost, the region is still ahead.
+                    waitForCooling(index, regions.size)
+                    if (stopped.get()) return@forEachIndexed
+                    val pcm = pcmOf(region)
+                    if (pcm == null) {
                         out.add(null)
                         return@forEachIndexed
                     }
@@ -382,6 +460,26 @@ class OeaAutoCaption(
                         heard = listen(run, pcm, region.lengthMs + SESSION_EXTRA_MS + RETRY_EXTRA_MS)
                     }
                     out.add(heard)
+                    if (!heard.isNullOrBlank()) heardCount++
+                    // Half the film asked and not one word heard: the rest of
+                    // this pass — and the online pass after it — would only
+                    // repeat the same silence at full length. Stop early and
+                    // let the failure name it in minutes, not after two whole
+                    // passes. Regions are measured speech, so a dialogue film
+                    // cannot reach halfway empty; a genuinely wordless
+                    // soundtrack still fails, just sooner.
+                    if (heardCount == 0 && (index + 1) * 2 >= regions.size && index + 1 >= 60) {
+                        bailed = true
+                        report(
+                            Progress(
+                                index + 1,
+                                regions.size,
+                                0,
+                                "No words heard in half the film — stopping early instead of listening to all of it",
+                                (index + 1).toFloat() / regions.size
+                            )
+                        )
+                    }
                     report(
                         Progress(
                             index + 1,
@@ -792,7 +890,7 @@ class OeaAutoCaption(
  */
 private class OeaCaptionEngine(
     private val context: Context,
-    private val languageTag: String,
+    private var languageTag: String,
     private val onDevice: Boolean
 ) {
 
@@ -836,6 +934,17 @@ private class OeaCaptionEngine(
     }
 
     fun close() = forget()
+
+    /**
+     * Points the next session at another language and throws the current
+     * recognizer away. The intent is built per session, so retagging alone
+     * would do; the fresh recognizer is belt and braces against an engine
+     * that cached the language it was created with.
+     */
+    fun retag(tag: String) {
+        languageTag = tag
+        forget()
+    }
 
     private fun own(): SpeechRecognizer? {
         recognizer?.let { return it }

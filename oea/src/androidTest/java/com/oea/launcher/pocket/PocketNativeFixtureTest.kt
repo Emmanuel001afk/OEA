@@ -48,7 +48,8 @@ class PocketNativeFixtureTest {
         // host APK as base, to exercise ZIP lookup without a source-loader fallback.
         val fixtureApk = File(info.sourceDir)
         val loader = PocketRuntime.createClassLoader(
-            File(context.applicationInfo.sourceDir), listOf(fixtureApk), null, null,
+            File(context.applicationInfo.sourceDir), listOf(fixtureApk),
+            libDir = null, sharedLibraries = emptyList(),
             onNativeLookup = { name, origin -> PocketNativeLookupEvidence.lookup(evidenceId, name, origin) }
         )
         val nativePath = loader.findLibrary("oea_jni_fixture")

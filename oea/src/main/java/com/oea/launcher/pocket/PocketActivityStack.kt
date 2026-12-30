@@ -23,6 +23,21 @@ import java.util.concurrent.atomic.AtomicInteger
 /** A failure whose stage belongs to the exact Activity operation that threw. */
 internal class PocketStepException(val stage: Stage, cause: Throwable) : RuntimeException(cause)
 
+/**
+ * Bounded delays before re-running a create that died on
+ * UnsatisfiedLinkError: Chrome posts libchrome's load to a background
+ * thread from ChromeApplicationImpl.onCreate (log 2026-12-21, 71 records)
+ * and Pocket reaches instantiateActivity before that thread finishes.
+ * Null means the budget is spent and the ordinary fault path takes over.
+ */
+internal fun nativeLoadRetryDelayMs(attempt: Int): Long? = when (attempt) {
+    0 -> 500L
+    1 -> 1_000L
+    2 -> 1_500L
+    3 -> 2_500L
+    else -> null
+}
+
 /** Isolated sessions hand genuinely external navigation to Home without a blocking Binder call. */
 internal fun interface PocketExternalTransport {
     fun launch(
@@ -81,6 +96,9 @@ internal class PocketActivityStack(
     private var opening = false
     private var readyToNavigate = false
     private var closed = false
+
+    /** Budget for native-load races; reset once an activity is created. */
+    private var nativeLoadRetries = 0
     private var reportingFault = false
 
     private val root = object : PocketDecorFrameLayout(baseContext) {
@@ -188,7 +206,22 @@ internal class PocketActivityStack(
         requestCode: Int,
         options: Bundle?
     ): Boolean {
-        when (pocketNavigationDisposition(closed, isInternal(intent))) {
+        val resolution = pocketResolution(intent)
+        val internal = isInternal(intent, resolution)
+        if (!internal && !mayForwardExternalIntent(environment.packageName, intent, resolution)) {
+            // A mixed implicit Intent can make Android choose the real installed
+            // app even when another app is also a candidate. Do not forward it:
+            // either keep the app alive with a contained navigation fault, or
+            // consume a late intent after this Pocket has closed.
+            if (!closed) {
+                reportFault(
+                    Stage.NAVIGATE,
+                    SecurityException("Pocket refused an ambiguous Intent involving ${environment.packageName}")
+                )
+            }
+            return true
+        }
+        when (pocketNavigationDisposition(closed, internal)) {
             PocketNavigationDisposition.FORWARD_EXTERNAL -> return false
             // Lifecycle teardown may still call startActivity. Never let that
             // intent escape into the phone's original app after this Pocket closed.
@@ -227,18 +260,41 @@ internal class PocketActivityStack(
         opening = true
         try {
             openInternal(intent, caller, requestCode, options)
+            nativeLoadRetries = 0
         } catch (error: Throwable) {
             val step = error as? PocketStepException
-            reportFault(step?.stage ?: Stage.NAVIGATE, step?.cause ?: error)
+            val cause = step?.cause ?: error
+            if (cause is UnsatisfiedLinkError && scheduleNativeLoadRetry(intent, caller, requestCode, options)) {
+                // Guest native libraries are still loading on their bootstrap
+                // thread; the delayed retry re-enters through openRouted.
+            } else {
+                reportFault(step?.stage ?: Stage.NAVIGATE, cause)
+            }
         } finally {
             opening = false
         }
         drainPendingLaunches()
     }
 
-    private fun isInternal(intent: Intent): Boolean =
-        intent.component?.packageName == environment.packageName ||
-            (intent.component == null && intent.`package` == environment.packageName)
+    private fun pocketResolution(intent: Intent): PocketIntentResolution? {
+        // Explicit targets are already known. An implicit Intent needs the
+        // source package's own resolution table: without it, a same-app action
+        // such as an internal VIEW/MAIN navigation is incorrectly sent to the
+        // real installed app under OEA's UID.
+        return if (intent.component == null && intent.`package` == null) {
+            resolvePocketIntent(environment.sourceContext.packageManager, intent)
+        } else null
+    }
+
+    private fun isInternal(intent: Intent): Boolean = isInternal(intent, pocketResolution(intent))
+
+    private fun isInternal(intent: Intent, resolution: PocketIntentResolution?): Boolean =
+        pocketIntentIsInternal(
+            environment.packageName,
+            intent.component?.packageName,
+            intent.`package`,
+            resolution
+        )
 
     private fun openInternal(
         intent: Intent,
@@ -544,6 +600,36 @@ internal class PocketActivityStack(
         deliverResultToCaller(finished, explicitResult(code, data) ?: resultOf(finished.activity))
     }
 
+    /**
+     * Chrome loads libchrome on a background thread posted from
+     * ChromeApplicationImpl.onCreate; real Android has seconds of
+     * bindApplication tail before the first activity, Pocket races it and
+     * dies with "is the library loaded?" (71 records, log 2026-12-21). Retry
+     * the launch on bounded delays instead of killing the window; exhausting
+     * the budget falls back to the ordinary fault path.
+     */
+    private fun scheduleNativeLoadRetry(
+        intent: Intent,
+        caller: Activity?,
+        requestCode: Int,
+        options: Bundle?
+    ): Boolean {
+        if (closed) return false
+        val attempt = nativeLoadRetries
+        val delay = nativeLoadRetryDelayMs(attempt) ?: return false
+        nativeLoadRetries = attempt + 1
+        PocketMountDiagnostics.note(
+            record.id, record.displayLabel, "native-load-wait",
+            "create_activity hit UnsatisfiedLinkError; guest native libraries are still " +
+                "loading — retry #${attempt + 1} in ${delay}ms."
+        )
+        val copy = Intent(intent)
+        main.postDelayed({
+            if (!closed) openRouted(copy, caller, requestCode, options)
+        }, delay)
+        return true
+    }
+
     private fun drainPendingLaunches() {
         while (!closed && !opening && pendingLaunches.isNotEmpty()) {
             val next = pendingLaunches.removeFirst()
@@ -789,12 +875,35 @@ internal class PocketActivityStack(
     }
 
     private fun resolveComponent(intent: Intent): ComponentName {
-        intent.component?.let { return it }
+        intent.component?.let { component ->
+            if (component.packageName != environment.packageName ||
+                (intent.`package` != null && intent.`package` != environment.packageName)
+            ) {
+                throw PocketStepException(
+                    Stage.RESOLVE,
+                    IllegalArgumentException("Explicit Intent target is outside ${environment.packageName}")
+                )
+            }
+            return component
+        }
         val resolved = environment.sourceContext.packageManager.resolveActivity(intent, 0)
             ?: throw PocketStepException(
                 Stage.RESOLVE, IllegalArgumentException("No Activity resolves ${intent.action}")
             )
-        return ComponentName(resolved.activityInfo.packageName, resolved.activityInfo.name)
+        val info = resolved.activityInfo
+            ?: throw PocketStepException(
+                Stage.RESOLVE, IllegalArgumentException("The resolved Activity has no component info")
+            )
+        // Routing and construction are separate PM calls. Never instantiate an
+        // external Activity in the guest if the installed package table changed
+        // between those calls.
+        if (info.packageName != environment.packageName) {
+            throw PocketStepException(
+                Stage.RESOLVE,
+                IllegalArgumentException("Implicit Intent resolved outside ${environment.packageName}")
+            )
+        }
+        return ComponentName(info.packageName, info.name)
     }
 
     private fun attach(
@@ -881,24 +990,41 @@ internal class PocketActivityStack(
 
     /** Synthesizes Android-version-specific lifecycle parameters (API 35/36 added reason strings). */
     private fun invokeLifecycle(activity: Activity, performName: String, fallbackName: String) {
-        val method = PocketLifecyclePolicy.selectLifecycleMethod(
-            PocketFrameworkAccess.declaredMethods(Activity::class.java), performName
-        )
-        if (method != null) {
-            method.isAccessible = true
-            invokeFramework(
-                method, activity, PocketLifecyclePolicy.lifecycleArguments(performName, method)
-            )
-            return
-        }
-        val parameterTypes = if (fallbackName == "onCreate") arrayOf(Bundle::class.java) else emptyArray()
-        val fallback = Activity::class.java.getDeclaredMethod(fallbackName, *parameterTypes)
-            .apply { isAccessible = true }
         try {
-            if (parameterTypes.isEmpty()) fallback.invoke(activity)
-            else fallback.invoke(activity, null as Bundle?)
-        } catch (error: InvocationTargetException) {
-            throw error.targetException
+            val method = PocketLifecyclePolicy.selectLifecycleMethod(
+                PocketFrameworkAccess.declaredMethods(Activity::class.java), performName
+            )
+            if (method != null) {
+                method.isAccessible = true
+                invokeFramework(
+                    method, activity, PocketLifecyclePolicy.lifecycleArguments(performName, method)
+                )
+                return
+            }
+            val parameterTypes = if (fallbackName == "onCreate") arrayOf(Bundle::class.java) else emptyArray()
+            val fallback = Activity::class.java.getDeclaredMethod(fallbackName, *parameterTypes)
+                .apply { isAccessible = true }
+            try {
+                if (parameterTypes.isEmpty()) fallback.invoke(activity)
+                else fallback.invoke(activity, null as Bundle?)
+            } catch (error: InvocationTargetException) {
+                throw error.targetException
+            }
+        } catch (error: IllegalArgumentException) {
+            // Pocket decor is re-parented into OEA's host tree, never
+            // registered with WindowManagerGlobal: Window.setFlags during
+            // resume reaches Activity.onWindowAttributesChanged, which cannot
+            // find the view and throws. The Window keeps the flags either
+            // way; Phormi hit this on every resume (log 2026-12-21).
+            if (error.message.orEmpty().contains("not attached to window manager")) {
+                PocketMountDiagnostics.note(
+                    record.id, record.displayLabel, "lifecycle-window-attrs",
+                    "$performName: swallowed window-attributes IAE — the Pocket decor is " +
+                        "hosted by OEA's view tree, not WindowManagerGlobal."
+                )
+                return
+            }
+            throw error
         }
     }
 

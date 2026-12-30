@@ -16,6 +16,18 @@ object OeaSplitLauncher {
         hostPackage: String
     ): Boolean = first.sourcePackage != hostPackage && first.sourcePackage == second.sourcePackage
 
+    /**
+     * Returns the pane that should remain when [closingId] asks to close.
+     * Target IDs, rather than the current top/bottom roles, are important here:
+     * Swap reuses both live controllers in opposite slots, so a guest callback
+     * captured for its original mount must still close that same app afterwards.
+     */
+    internal fun remainingPaneId(topId: String, bottomId: String, closingId: String): String? = when {
+        closingId == topId && closingId != bottomId -> bottomId
+        closingId == bottomId && closingId != topId -> topId
+        else -> null
+    }
+
     fun launchPair(context: Context, first: String, second: String): Result {
         if (first.isBlank() || second.isBlank() || first == second) {
             return Result(false, "Choose two different original apps.")

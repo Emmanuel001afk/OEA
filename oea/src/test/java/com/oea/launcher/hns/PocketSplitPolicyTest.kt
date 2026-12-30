@@ -43,6 +43,17 @@ class PocketSplitPolicyTest {
     }
 
     @Test
+    fun guestCloseFollowsTheAppAfterPanesAreSwapped() {
+        // Before Swap: A is top and B is bottom. After Swap the live controllers
+        // are reused as B/top and A/bottom. Each close must keep its peer.
+        assertEquals("pocket:b", OeaSplitLauncher.remainingPaneId("pocket:a", "pocket:b", "pocket:a"))
+        assertEquals("pocket:a", OeaSplitLauncher.remainingPaneId("pocket:a", "pocket:b", "pocket:b"))
+        assertEquals("pocket:a", OeaSplitLauncher.remainingPaneId("pocket:b", "pocket:a", "pocket:b"))
+        assertEquals("pocket:b", OeaSplitLauncher.remainingPaneId("pocket:b", "pocket:a", "pocket:a"))
+        assertEquals(null, OeaSplitLauncher.remainingPaneId("pocket:b", "pocket:a", "pocket:old"))
+    }
+
+    @Test
     fun dividerRatioRebasesOntoThePaddedContentBoxAndTracksTheFinger() {
         // 1000px root with a 48px status bar and a 26px fixed divider: the
         // panes share only (1000 - 48) - 26 = 926px, measured from y=48.

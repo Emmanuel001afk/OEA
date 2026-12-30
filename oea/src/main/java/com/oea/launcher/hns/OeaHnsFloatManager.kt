@@ -1,8 +1,10 @@
 package com.oea.launcher.hns
 
 import android.annotation.SuppressLint
+import android.content.ComponentCallbacks
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -24,7 +26,9 @@ import com.oea.launcher.R
 import com.oea.launcher.fault.OeaFaultShield
 import com.oea.launcher.icons.OeaIconController
 import com.oea.launcher.multitask.OeaFloatingWindowService
+import com.oea.launcher.multitask.OeaMultitaskMode
 import com.oea.launcher.multitask.OeaMultitaskTarget
+import com.oea.launcher.pocket.PocketMountDiagnostics
 import com.oea.launcher.pocket.supportsIsolatedPocketSurface
 import kotlin.math.abs
 
@@ -73,11 +77,54 @@ object OeaHnsFloatManager {
         internal var contentGesture = false
         internal var contentDownX = 0f
         internal var contentDownY = 0f
+
+        /** One-shot evidence of the first completed text-focus probe. */
+        internal var textProbeNoted = false
         internal var releasingFocus = false
     }
 
     private val sessions = mutableListOf<FloatingSession>()
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
+
+    /*
+     * API 33+ isolated Pocket floats do not need a transparent Activity host.
+     * Without an application-level callback, rotating such a float has no
+     * Activity on which to deliver onConfigurationChanged: the overlay can be
+     * left off-screen and its guest surface can keep stale dimensions. Keep the
+     * callback registered only while at least one float owns a session.
+     */
+    private val configurationCallback = object : ComponentCallbacks {
+        override fun onConfigurationChanged(newConfig: Configuration) {
+            OeaHnsFloatManager.onConfigurationChanged(newConfig)
+        }
+
+        override fun onLowMemory() = Unit
+    }
+    private var configurationCallbackRegistered = false
+
+    private fun registerConfigurationCallback(context: Context) {
+        if (configurationCallbackRegistered) return
+        runCatching {
+            context.applicationContext.registerComponentCallbacks(configurationCallback)
+        }.onSuccess {
+            configurationCallbackRegistered = true
+        }.onFailure {
+            // Host/Service callbacks remain a fallback on OEMs that refuse the
+            // application callback registration.
+            OeaFaultShield.note("hns.float-config-register", it)
+        }
+    }
+
+    private fun unregisterConfigurationCallbackIfIdle(context: Context) {
+        if (!configurationCallbackRegistered || synchronized(sessions) { sessions.isNotEmpty() }) return
+        val unregistered = runCatching {
+            context.applicationContext.unregisterComponentCallbacks(configurationCallback)
+        }.onFailure {
+            OeaFaultShield.note("hns.float-config-unregister", it)
+        }.isSuccess
+        if (unregistered) configurationCallbackRegistered = false
+    }
+
     private const val CONTENT_FOCUS_TIMEOUT_MS = 900L
     private const val POST_TAP_PROBE_MS = 80L
     private const val FOCUS_RETRY_DELAY_MS = 110L
@@ -307,8 +354,14 @@ object OeaHnsFloatManager {
         val initH = (metrics.heightPixels * defaultSize.heightFraction).toInt()
             .coerceIn(dp(320).coerceAtMost(maxInitH), maxInitH)
         val cascade = dp(18) * slotIndex
-        val initX = ((metrics.widthPixels - initW) / 2 + cascade).coerceIn(0, (metrics.widthPixels - initW).coerceAtLeast(0))
-        val initY = ((metrics.heightPixels - initH) / 4 + cascade).coerceIn(dp(24), (metrics.heightPixels - initH).coerceAtLeast(0))
+        val requestedX = (metrics.widthPixels - initW) / 2 + cascade
+        val requestedY = (metrics.heightPixels - initH) / 4 + cascade
+        val initialPosition = OeaHnsFloatWindowPolicy.clampPosition(
+            requestedX, requestedY, initW, initH,
+            metrics.widthPixels, metrics.heightPixels, topInset = dp(24)
+        )
+        val initX = initialPosition.x
+        val initY = initialPosition.y
 
         var sessionRef: FloatingSession? = null
 
@@ -330,7 +383,8 @@ object OeaHnsFloatManager {
             onRequestClose = {
                 sessionRef?.let { closeSession(overlayCtx.applicationContext, it) }
             },
-            onRequestBackground = { sessionRef?.let(::minimiseSession) }
+            onRequestBackground = { sessionRef?.let(::minimiseSession) },
+            mode = OeaMultitaskMode.FLOAT
         )
         controller.setOverlayInputMode(true)
         controller.setContentTouchListener { action ->
@@ -664,6 +718,7 @@ object OeaHnsFloatManager {
             bubbleAttached = true
             if (Build.VERSION.SDK_INT >= 33) installOverlayBack(created)
             synchronized(sessions) { sessions += created }
+            registerConfigurationCallback(overlayCtx)
             windowRoot.pivotX = initW / 2f
             windowRoot.pivotY = dp(24).toFloat()
             windowRoot.alpha = 0f
@@ -679,16 +734,25 @@ object OeaHnsFloatManager {
         } catch (t: Throwable) {
             releaseOverlayBack(created)
             synchronized(sessions) { sessions.remove(created) }
-            if (windowAttached) runCatching { wm.removeViewImmediate(windowRoot) }
-            if (bubbleAttached) runCatching { wm.removeViewImmediate(bubbleRoot) }
+            if (windowAttached || windowRoot.parent != null) {
+                runCatching { wm.removeViewImmediate(windowRoot) }
+            }
+            if (bubbleAttached || bubbleRoot.parent != null) {
+                runCatching { wm.removeViewImmediate(bubbleRoot) }
+            }
             controller.destroy()
+            unregisterConfigurationCallbackIfIdle(overlayCtx)
             OeaHnsKeepAliveService.sync(overlayCtx.applicationContext)
             FloatOutcome(false, "Could not attach floating window: ${t.message ?: t.javaClass.simpleName}")
         }
     }
 
     /** Keeps overlays reachable after rotation and relays the change into Pocket. */
-    fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+    fun onConfigurationChanged(newConfig: Configuration) {
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            main.post { onConfigurationChanged(Configuration(newConfig)) }
+            return
+        }
         activeSessions().forEach { session ->
             releaseTextFocus(session)
             session.controller.onConfigurationChanged(newConfig)
@@ -834,11 +898,37 @@ object OeaHnsFloatManager {
         }
         when (session.focusLease.complete(token, editorActive)) {
             OeaFloatFocusLease.State.TYPING -> {
+                if (!session.textProbeNoted) {
+                    session.textProbeNoted = true
+                    PocketMountDiagnostics.note(
+                        session.target.id.removePrefix("pocket:"), session.target.displayLabel,
+                        "isolated-text-probe",
+                        "Text-focus lease granted: editorActive=$editorActive attempt=$attempt — " +
+                            "focus is borrowed, keyboard connection is the next hop."
+                    )
+                }
                 session.focusDeadline?.let(main::removeCallbacks)
                 session.focusDeadline = null
+                // Do not rely on windowRoot.onWindowFocusChanged having fired
+                // (or firing again): if Home's window was already focused, no
+                // new callback arrives, and the guest's embedded window may
+                // never have been granted focus. Re-assert it now that an
+                // editor is confirmed active; the mount re-grants in place.
+                runCatching { session.controller.onOverlayWindowFocus() }
                 scheduleFocusRevalidation(session)
             }
-            OeaFloatFocusLease.State.PHONE -> releaseTextFocus(session)
+            OeaFloatFocusLease.State.PHONE -> {
+                if (!session.textProbeNoted) {
+                    session.textProbeNoted = true
+                    PocketMountDiagnostics.note(
+                        session.target.id.removePrefix("pocket:"), session.target.displayLabel,
+                        "isolated-text-probe",
+                        "Text-focus lease fell back to PHONE: editorActive=$editorActive attempt=$attempt — " +
+                            "the guest answered with no active editor (or never answered)."
+                    )
+                }
+                releaseTextFocus(session)
+            }
             else -> Unit
         }
     }
@@ -949,6 +1039,7 @@ object OeaHnsFloatManager {
         OeaHnsKeepAliveService.sync(context.applicationContext)
         // The host exists only for the windows; with the last one gone it would
         // otherwise sit in its own task for as long as OEA runs.
+        unregisterConfigurationCallbackIfIdle(context)
         if (synchronized(sessions) { sessions.isEmpty() } && !OeaHnsFloatHostActivity.hasPending()) {
             OeaHnsFloatHostActivity.release()
         }
@@ -967,6 +1058,7 @@ object OeaHnsFloatManager {
             runCatching { s.wm.removeView(s.bubbleView) }
             runCatching { s.controller.destroy() }
         }
+        unregisterConfigurationCallbackIfIdle(context)
         OeaHnsKeepAliveService.sync(context.applicationContext)
         OeaHnsFloatHostActivity.release()
     }
@@ -1062,12 +1154,24 @@ object OeaHnsFloatManager {
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val m = ctx.resources.displayMetrics
-                    val minW = dp(ctx, 220)
-                    val minH = dp(ctx, 240)
-                    val maxW = (m.widthPixels - session.windowParams.x).coerceAtLeast(minW)
-                    val maxH = (m.heightPixels - session.windowParams.y).coerceAtLeast(minH)
-                    session.windowParams.width = (origW + (ev.rawX - downX)).toInt().coerceIn(minW, maxW)
-                    session.windowParams.height = (origH + (ev.rawY - downY)).toInt().coerceIn(minH, maxH)
+                    val size = OeaHnsFloatWindowPolicy.clampSize(
+                        requestedWidth = (origW + (ev.rawX - downX)).toInt(),
+                        requestedHeight = (origH + (ev.rawY - downY)).toInt(),
+                        x = session.windowParams.x,
+                        y = session.windowParams.y,
+                        screenWidth = m.widthPixels,
+                        screenHeight = m.heightPixels,
+                        minWidth = dp(ctx, 220),
+                        minHeight = dp(ctx, 240)
+                    )
+                    val position = OeaHnsFloatWindowPolicy.clampPosition(
+                        session.windowParams.x, session.windowParams.y,
+                        size.width, size.height, m.widthPixels, m.heightPixels
+                    )
+                    session.windowParams.width = size.width
+                    session.windowParams.height = size.height
+                    session.windowParams.x = position.x
+                    session.windowParams.y = position.y
                     runCatching { session.wm.updateViewLayout(session.windowView, session.windowParams) }
                     true
                 }
