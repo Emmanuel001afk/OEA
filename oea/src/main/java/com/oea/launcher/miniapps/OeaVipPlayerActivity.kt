@@ -126,6 +126,9 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
      * player telling the user a lie by omission, so a changed stamp reloads them.
      */
     private var transcriptStamp = 0L
+    private var subtitleLoadInFlight = false
+    private var transcriptCheckInFlight = false
+    private var lastTranscriptCheckElapsed = 0L
 
     /* Audio-track tags, read once per clip from container metadata—not inferred
        from the sound—and the identity those tags belong to. */
@@ -165,6 +168,8 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
     private var subtitleTracks: List<OeaSubtitles.Track> = emptyList()
     /* The track waiting for Android's create-a-document sheet to come back. */
     private var exportTrack: OeaSubtitles.Track? = null
+    /* Re-open a job's verification sheet after a reference subtitle is picked. */
+    private var accuracyCheckJob: OeaCaptionQueue.Job? = null
 
     /**
      * The run that writes subtitles from the soundtrack, if one is going, and
@@ -1041,6 +1046,7 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
      * first complete named track, else anything.
      */
     private fun loadSubtitles() {
+        subtitleLoadInFlight = true
         base = null
         baseSecondary = null
         subtitleTrack = null
@@ -1048,7 +1054,10 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
         subtitleTracks = emptyList()
         subtitleView.visibility = View.GONE
         updateSubtitlePill()
-        val entry = current() ?: return
+        val entry = current() ?: run {
+            subtitleLoadInFlight = false
+            return
+        }
         val clip = localClipAt(index)
         val single = sidecar?.takeIf { index == 0 }
         val remembered = OeaVipStore.subtitleFor(this, entry.uri)
@@ -1057,6 +1066,9 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
         val sequence = ++subtitleSeq
         PROBE.execute {
             val app = applicationContext
+            // Capture the stamp before reading files: if the queue writes a track
+            // during this load, the next poll still sees the change and reloads it.
+            val stampAtStart = OeaCaptionQueue.stamp(app, entry.uri.toString(), clip?.absolutePath)
             // The folder walk runs here, on the probe thread, not on the tap that
             // started the film: a folder of a thousand files is a disk read.
             val files = ArrayList<File>(4)
@@ -1119,8 +1131,9 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
                 // slow card, a subtitle behind a content provider. Without this token
                 // the previous clip's cues were painted over the one now playing.
                 if (isDestroyed || sequence != subtitleSeq) return@post
+                subtitleLoadInFlight = false
                 subtitleTracks = loaded
-                transcriptStamp = OeaCaptionQueue.stamp(app, entry.uri.toString(), clip?.absolutePath)
+                transcriptStamp = stampAtStart
                 val rememberedTrack = remembered?.let { uri -> loaded.firstOrNull { it.origin == uri.toString() } }
                 val open = rememberedTrack
                     ?: loaded.firstOrNull {
@@ -1349,6 +1362,7 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
 
     private fun tick() {
         val mp = player ?: return
+        checkForBackgroundTranscript()
         if (!seeking && prepared) {
             val at = runCatching { mp.currentPosition.toLong() }.getOrDefault(positionMs)
             positionMs = at
@@ -1379,6 +1393,35 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
             } else {
                 sleepPill.text = "${(left / 60_000L) + 1}m"
                 if (sleepPill.visibility != View.VISIBLE) sleepPill.visibility = View.VISIBLE
+            }
+        }
+    }
+
+    /**
+     * A background queue can finish while this exact clip is still on screen.
+     * Watch the private transcript index off the UI thread and load the new track
+     * as soon as its verified SRT appears, rather than making the user reopen VIP.
+     */
+    private fun checkForBackgroundTranscript() {
+        if (!prepared || subtitleLoadInFlight || transcriptCheckInFlight) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastTranscriptCheckElapsed < 2_000L) return
+        lastTranscriptCheckElapsed = now
+        val entry = current() ?: return
+        val uri = entry.uri.toString()
+        val path = localClipAt(index)?.absolutePath
+        val knownStamp = transcriptStamp
+        transcriptCheckInFlight = true
+        PROBE.execute {
+            val fresh = runCatching {
+                OeaCaptionQueue.stamp(applicationContext, uri, path)
+            }.getOrDefault(knownStamp)
+            handler.post {
+                transcriptCheckInFlight = false
+                if (isDestroyed || current()?.uri?.toString() != uri || localClipAt(index)?.absolutePath != path) {
+                    return@post
+                }
+                if (!subtitleLoadInFlight && fresh != transcriptStamp) loadSubtitles()
             }
         }
     }
@@ -1946,10 +1989,11 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
 
     // -------------------------------------------------------------------- sheets
 
-    private fun sheet(title: String, subtitle: String? = null, build: (OeaVipSheet) -> Unit) {
+    private fun sheet(title: String, subtitle: String? = null, build: (OeaVipSheet) -> Unit): OeaVipSheet {
         val sheet = OeaVipSheet.build(this, OeaTheme.resolve(this), title, subtitle)
         build(sheet)
         sheet.show()
+        return sheet
     }
 
     private fun showSpeedSheet() {
@@ -3042,7 +3086,8 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
     private fun showCaptionQueue() {
         val jobs = OeaCaptionQueue.jobs(this)
         val running = OeaCaptionQueue.running(this)
-        sheet(
+        val rowViews = LinkedHashMap<String, View>()
+        val queueSheet = sheet(
             "Subtitle queue",
             when {
                 jobs.isEmpty() -> "Nothing waiting"
@@ -3058,7 +3103,7 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
             } else {
                 val group = panel.group()
                 jobs.forEach { job ->
-                    panel.row(
+                    val row = panel.row(
                         group,
                         R.drawable.oic_subtitles,
                         OeaCaptionQueue.titleOf(job),
@@ -3066,9 +3111,10 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
                         value = job.language.uppercase(Locale.getDefault()).ifBlank { "CC" },
                         onClick = {
                             panel.dismiss()
-                            captionJobActions(job)
+                            captionJobActions(OeaCaptionQueue.job(this, job.key) ?: job)
                         }
                     )
+                    rowViews[job.key] = row
                 }
                 panel.buttons(
                     "Write now" to {
@@ -3079,7 +3125,7 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
                     "Stop" to {
                         panel.dismiss()
                         OeaCaptionService.stop(this)
-                        toast("Stopping after this line")
+                        toast("Stopping now; verified checkpoints are kept")
                     },
                     "Clear finished" to {
                         panel.dismiss()
@@ -3102,9 +3148,24 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
             panel.note(
                 "The queue runs one film at a time — the phone's recognizer is a single shared engine, so two at once would " +
                     "make both slower and both wrong. It keeps going with the player closed, the screen off and the phone " +
-                    "locked: progress is in the shade, and stopping it keeps every line written so far, so the next run " +
-                    "carries on from there instead of starting the film again."
+                    "locked. Progress refreshes here; only verified checkpoint lines are promised after a stop, and the next " +
+                    "run carries on from those lines."
             )
+        }
+        if (rowViews.isNotEmpty()) {
+            val refreshRows = object : Runnable {
+                override fun run() {
+                    if (isDestroyed || !queueSheet.dialog.isShowing) return
+                    val latest = OeaCaptionQueue.jobs(applicationContext).associateBy { it.key }
+                    rowViews.forEach { (key, row) ->
+                        val detail = latest[key]?.let { OeaCaptionQueue.progressText(it) } ?: "Removed from the queue"
+                        queueSheet.updateRowDetail(row, detail)
+                    }
+                    handler.postDelayed(this, 1_000L)
+                }
+            }
+            queueSheet.dialog.setOnDismissListener { handler.removeCallbacks(refreshRows) }
+            handler.postDelayed(refreshRows, 1_000L)
         }
     }
 
@@ -3479,6 +3540,77 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
                 }
             }
             if (mine != null) {
+                val isCurrentClip = current()?.uri?.toString() == job.uri
+                panel.heading("Check that the subtitles work")
+                if (isCurrentClip) {
+                    panel.row(
+                        group, R.drawable.oic_subtitles, "Preview the first generated cue",
+                        "Seek to ${clock(mine.cues.first().startMs)} and draw it over this video",
+                        onClick = {
+                            panel.dismiss()
+                            if (!prepared) {
+                                toast("Wait for the video to finish opening, then run the preview again")
+                            } else {
+                                val first = OeaSubtitles.shifted(mine, subtitleOffset).cues.firstOrNull()
+                                if (first == null) {
+                                    toast("This transcript has no usable cue to preview")
+                                } else {
+                                    chooseSubtitle(mine)
+                                    val target = first.startMs.coerceAtLeast(0L)
+                                        .let { if (durationMs > 0L) it.coerceAtMost(durationMs) else it }
+                                    jumpTo(target)
+                                    paintSubtitle()
+                                    val expected = OeaSubtitles.together(subtitleTrack, secondaryTrack, positionMs)
+                                    val drawn = expected != null && subtitleView.visibility == View.VISIBLE &&
+                                        subtitleView.text == expected
+                                    toast(if (drawn) "Preview passed: a generated cue is drawing over the video" else "Preview failed: no generated cue was drawn at ${clock(target)}")
+                                }
+                            }
+                        }
+                    )
+
+                    val sourceTag = OeaCaptionLanguage.normalise(job.language)
+                    val references = subtitleTracks.filter { candidate ->
+                        sourceTag != null && candidate.name != mine.name && candidate.origin != mine.origin &&
+                            OeaCaptionLanguage.normalise(candidate.language?.tag) == sourceTag &&
+                            !candidate.name.contains("written from the sound", ignoreCase = true) &&
+                            !candidate.name.contains("translated (", ignoreCase = true)
+                    }
+                    panel.heading("Test transcript accuracy")
+                    if (references.isEmpty()) {
+                        panel.note(
+                            "Load a separate subtitle in ${spokenLabel(job)} as a reference. VIP will compare the generated words " +
+                                "and cue windows with it; the reference should be for this same clip and language."
+                        )
+                    } else {
+                        panel.note(
+                            "Compare against an independent ${spokenLabel(job)} track. This estimates agreement; it cannot prove the reference itself is correct. Prefer dialogue-only subtitles: SDH sound descriptions count as text differences."
+                        )
+                        references.forEach { reference ->
+                            panel.row(
+                                group, R.drawable.oic_check,
+                                "Compare with ${reference.name}",
+                                "${reference.count} reference cues • same language${if (reference.sdh) " • SDH" else ""}",
+                                onClick = {
+                                    panel.dismiss()
+                                    compareCaptionAccuracy(reference, mine)
+                                }
+                            )
+                        }
+                    }
+                    panel.row(
+                        group, R.drawable.oic_folder,
+                        "Load a reference subtitle file",
+                        "Pick a same-language .srt, .vtt, .ass or .ssa; VIP returns here after loading it",
+                        onClick = {
+                            accuracyCheckJob = job
+                            panel.dismiss()
+                            if (!pickSubtitleFile()) accuracyCheckJob = null
+                        }
+                    )
+                } else {
+                    panel.note("Open this film in VIP to preview a cue and compare its accuracy against a same-language reference subtitle.")
+                }
                 panel.row(
                     group, R.drawable.oic_play_arrow, "Open the film now",
                     "Subtitles switch on with it", onClick = {
@@ -3496,6 +3628,60 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
                         toast("Writing again")
                     }
                 )
+            }
+        }
+    }
+
+    /** Compares a generated transcript with a same-language reference off the UI thread. */
+    private fun compareCaptionAccuracy(
+        reference: OeaSubtitles.Track,
+        generated: OeaSubtitles.Track
+    ) {
+        val progress = OeaVipSheet.build(
+            this,
+            OeaTheme.resolve(this),
+            "Testing subtitle accuracy",
+            "Comparing the transcript with ${reference.name}"
+        )
+        progress.status("Measuring word/character errors and cue-window overlap…")
+        progress.show()
+        PROBE.execute {
+            val result = runCatching { OeaCaptionAccuracy.compare(reference, generated) }.getOrNull()
+            handler.post {
+                progress.dismiss()
+                if (isDestroyed) return@post
+                if (result == null) {
+                    toast("These tracks do not have matching language tags, so accuracy cannot be compared")
+                    return@post
+                }
+                sheet("Subtitle accuracy estimate", reference.name) { panel ->
+                    val group = panel.group()
+                    val error = result.errorPercent
+                    if (error == null) {
+                        panel.note("No reference words were found, so a text error rate cannot be calculated.")
+                    } else {
+                        panel.row(
+                            group, R.drawable.oic_check,
+                            "${result.unit.shortName}: ${"%.1f%%".format(Locale.ROOT, error)} error",
+                            "${result.edits} edits across ${result.referenceUnits} reference ${result.unit.plural} • lower is better"
+                        )
+                    }
+                    val timing = result.timingOverlapPercent
+                    if (timing == null) {
+                        panel.note("No valid cue time windows were available for a timing comparison.")
+                    } else {
+                        panel.row(
+                            group, R.drawable.oic_schedule,
+                            "Cue-window overlap: ${"%.1f%%".format(Locale.ROOT, timing)}",
+                            "${result.overlappingCueMs} ms shared out of ${result.unionCueMs} ms combined"
+                        )
+                    }
+                    panel.note(
+                        "This is a comparison, not proof of truth: use a trusted subtitle for the same clip and language. " +
+                            "WER/CER ignores case and punctuation; timing overlap compares when captions are on screen, " +
+                            "not exact word-level alignment."
+                    )
+                }
             }
         }
     }
@@ -3525,6 +3711,7 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
                 }
                 var written: OeaCaptionQueue.Written? = null
                 var copy: OeaCaptionQueue.Copy? = null
+                var partialSaved = false
                 if (kept != null) {
                     if (captionWholeFilm) {
                         // A whole-film source is only durable after it reads back
@@ -3542,10 +3729,15 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
                         }
                     } else {
                         // A bounded section is not a complete film subtitle: keep it
-                        // as resumable work and do not publish it under the normal
-                        // sidecar name where another player would treat it as whole.
-                        OeaCaptionQueue.savePartial(this, kept, speech, outcome.cues)
-                        toast("Kept ${outcome.cues.size} lines from this section — queue the film to continue")
+                        // as resumable work only if its partial SRT reads back cleanly.
+                        partialSaved = OeaCaptionQueue.savePartial(this, kept, speech, outcome.cues)
+                        toast(
+                            if (partialSaved) {
+                                "Verified ${outcome.cues.size} checkpoint lines saved — queue the film to continue"
+                            } else {
+                                "The section is visible now, but VIP could not verify a saved checkpoint file"
+                            }
+                        )
                     }
                 }
                 val displayed = written?.lines ?: outcome.cues
@@ -3557,10 +3749,10 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
                 )
                 applySubtitles(track)
                 OeaVipStore.setSubtitlesOn(this, true)
-                showCaptionResult(track, outcome, captionWholeFilm, written, copy)
+                showCaptionResult(track, outcome, captionWholeFilm, written, copy, partialSaved)
             }
             is OeaAutoCaption.Outcome.Failed -> toast(outcome.reason)
-            OeaAutoCaption.Outcome.Cancelled -> toast("Stopped — the lines written so far are kept")
+            OeaAutoCaption.Outcome.Cancelled -> toast("Stopped — any verified checkpoint lines are saved; queue this film to resume")
         }
     }
 
@@ -3569,7 +3761,8 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
         outcome: OeaAutoCaption.Outcome.Done,
         wholeFilm: Boolean,
         written: OeaCaptionQueue.Written?,
-        copy: OeaCaptionQueue.Copy?
+        copy: OeaCaptionQueue.Copy?,
+        partialSaved: Boolean
     ) {
         sheet(
             if (wholeFilm) "Written from the sound" else "Section written from the sound",
@@ -3579,8 +3772,13 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
             if (!wholeFilm) {
                 panel.heading("This is not a full-film subtitle")
                 panel.note(
-                    "These cues cover only the selected section. VIP kept them as resumable work and did not publish a normal " +
-                        "sidecar file, which another player could mistake for subtitles for the whole film. Queue the film to continue."
+                    if (partialSaved) {
+                        "These cues cover only the selected section. VIP verified and kept them as resumable work, but did not publish a normal " +
+                            "sidecar file that another player could mistake for subtitles for the whole film. Queue the film to continue."
+                    } else {
+                        "These cues cover only the selected section and are visible in VIP now, but the partial SRT could not be verified on disk. " +
+                            "They may be lost when this player closes; queue the film again to create a verified checkpoint."
+                    }
                 )
             } else {
                 if (written != null) {
@@ -4077,7 +4275,7 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
         }
     }
 
-    private fun pickSubtitleFile() {
+    private fun pickSubtitleFile(): Boolean {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "*/*"
@@ -4088,6 +4286,7 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
             true
         }.getOrDefault(false)
         if (!started) toast("Android would not open the file picker")
+        return started
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -4109,7 +4308,10 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
             }
             return
         }
-        if (requestCode != REQUEST_SUBTITLE || resultCode != RESULT_OK) return
+        if (requestCode != REQUEST_SUBTITLE) return
+        val accuracyJob = accuracyCheckJob
+        accuracyCheckJob = null
+        if (resultCode != RESULT_OK) return
         val uri = data?.data ?: return
         val name = uri.lastPathSegment ?: "subtitles"
         runCatching {
@@ -4130,6 +4332,13 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
                     if (language != null) "Subtitles loaded — ${track.count} cues in ${language.english}"
                     else "Subtitles loaded — ${track.count} cues"
                 )
+                if (accuracyJob != null) {
+                    if (current()?.uri?.toString() == accuracyJob.uri) {
+                        showTranscriptCheck(accuracyJob)
+                    } else {
+                        toast("Reference loaded; open the matching film to compare accuracy")
+                    }
+                }
             }
         }
     }

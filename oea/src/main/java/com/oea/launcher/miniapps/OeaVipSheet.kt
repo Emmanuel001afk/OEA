@@ -155,17 +155,16 @@ internal class OeaVipSheet private constructor(
                 maxLines = 2
             }
         )
-        if (!detail.isNullOrBlank()) {
-            texts.addView(
-                TextView(activity).apply {
-                    text = detail
-                    setTextColor(0x99FFFFFF.toInt())
-                    textSize = 12f
-                    setPadding(0, dp(2), 0, 0)
-                    maxLines = 2
-                }
-            )
-        }
+        texts.addView(
+            TextView(activity).apply {
+                text = detail.orEmpty()
+                setTextColor(0x99FFFFFF.toInt())
+                textSize = 12f
+                setPadding(0, dp(2), 0, 0)
+                maxLines = 2
+                visibility = if (detail.isNullOrBlank()) View.GONE else View.VISIBLE
+            }
+        )
         row.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
         if (!value.isNullOrBlank()) {
             row.addView(
@@ -198,6 +197,17 @@ internal class OeaVipSheet private constructor(
         }
         group.addView(row, LinearLayout.LayoutParams(-1, -2))
         return row
+    }
+
+    /** Updates a row's secondary line without rebuilding or dismissing the sheet. */
+    fun updateRowDetail(row: View, detail: String?) {
+        val container = row as? LinearLayout ?: return
+        val textColumnIndex = if (container.getChildAt(0) is ImageView) 1 else 0
+        val textColumn = container.getChildAt(textColumnIndex) as? LinearLayout ?: return
+        val detailView = textColumn.getChildAt(1) as? TextView ?: return
+        val value = detail.orEmpty()
+        detailView.text = value
+        detailView.visibility = if (value.isBlank()) View.GONE else View.VISIBLE
     }
 
     /** A row with a switch. Returns the switch so a caller can flip it later. */

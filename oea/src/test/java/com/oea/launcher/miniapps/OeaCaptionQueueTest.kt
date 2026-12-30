@@ -106,12 +106,24 @@ class OeaCaptionQueueTest {
         assertEquals("Waiting", OeaCaptionQueue.progressText(job()))
         assertTrue(OeaCaptionQueue.progressText(job(note = "Interrupted")).contains("Interrupted"))
         assertEquals(
-            "12 of 40 lines (30%)",
+            "Recognizing 12 of 40 speech sections (30%)",
             OeaCaptionQueue.progressText(job(state = OeaCaptionQueue.State.RUNNING, done = 12, total = 40))
         )
         assertEquals(
-            "Listening to the sound",
+            "Reading the soundtrack",
             OeaCaptionQueue.progressText(job(state = OeaCaptionQueue.State.RUNNING))
+        )
+        assertEquals(
+            "Recognizing 4 of 292 speech sections (1%) • 182 subtitle lines saved",
+            OeaCaptionQueue.progressText(
+                job(state = OeaCaptionQueue.State.RUNNING, done = 4, total = 292, cues = 182)
+            )
+        )
+        assertEquals(
+            "Reading the soundtrack • 1 subtitle line saved",
+            OeaCaptionQueue.progressText(
+                job(state = OeaCaptionQueue.State.RUNNING, cues = 1)
+            )
         )
         // The language is part of the claim: "written" is only useful if you know
         // in what, and a queue held several films in different ones.

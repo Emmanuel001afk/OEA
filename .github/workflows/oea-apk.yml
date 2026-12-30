@@ -603,6 +603,10 @@ jobs:
               --tests 'com.oea.launcher.miniapps.OeaMatroskaCuesTest' \
               --tests 'com.oea.launcher.miniapps.OeaMp4Test' \
               --tests 'com.oea.launcher.miniapps.OeaTranslateTest' \
+              --tests 'com.oea.launcher.miniapps.OeaCaptionAccuracyTest' \
+              --tests 'com.oea.launcher.miniapps.OeaCaptionGuardTest' \
+              --tests 'com.oea.launcher.miniapps.OeaCaptionLanguageTest' \
+              --tests 'com.oea.launcher.miniapps.OeaCaptionQueueTest' \
               --tests 'com.oea.launcher.miniapps.OeaVipFramesTest' \
               --tests 'com.oea.launcher.miniapps.OeaVipVideoGeometryTest' \
               --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle-vip.log"; then
@@ -765,12 +769,17 @@ jobs:
           grep -Fq 'fun tracksFor(context: Context, uri: String, path: String?): List<OeaSubtitles.Track>' "$QUEUE"
           grep -Fq 'fun stamp(context: Context, uri: String, path: String?): Long' "$QUEUE"
           grep -Fq 'fun storeVerified(' "$QUEUE"
+          grep -Fq 'fun savePartial(context: Context, key: String, language: String, cues: List<OeaSubtitles.Cue>): Boolean' "$QUEUE"
+          grep -Fq 'Recognizing ${job.done.coerceIn(0, job.total)} of ${job.total} speech sections' "$QUEUE"
           grep -Fq 'class Written(' "$QUEUE"
           grep -Fq 'val cues: Int' "$QUEUE"
           grep -Fq 'val lines: List<OeaSubtitles.Cue>' "$QUEUE"
           grep -Fq 'OeaCaptionQueue.tracksFor(app, entry.uri.toString(), clip?.absolutePath)' "$PLAYER"
           grep -Fq 'OeaCaptionQueue.storeVerified(' "$JOBSVC"
-          grep -Fq 'transcriptStamp = OeaCaptionQueue.stamp(app' "$PLAYER"
+          grep -Fq 'val stampAtStart = OeaCaptionQueue.stamp(app' "$PLAYER"
+          grep -Fq 'checkForBackgroundTranscript()' "$PLAYER"
+          grep -Fq 'postDelayed(refreshRows, 1_000L)' "$PLAYER"
+          grep -Fq 'fun updateRowDetail(row: View, detail: String?)' "$SRC/OeaVipSheet.kt"
           grep -Fq 'showTranscriptCheck' "$PLAYER"
           # A finished film is found again by its key: no second transcription.
           # The player asks for a clip's transcripts under every identity it may have,
@@ -784,6 +793,8 @@ jobs:
           # back to the online one once, and says so in the result.
           grep -Fq 'heard == 0 && onDevice' "$CAPTION"
           grep -Fq 'fellBack' "$CAPTION"
+          grep -Fq 'returned no text' "$CAPTION"
+          grep -Fq 'no words' "$SRC/OeaCaptionGuard.kt"
           # The translation is part of the background run, kept as its own file.
           TRANS=$SRC/OeaTranslate.kt
           grep -Fq 'fun canTranslate(fromTag: String?, toTag: String?)' "$TRANS"
@@ -903,6 +914,21 @@ jobs:
           grep -Fq 'fun captionLanguageTag(context: Context)' "$STORE"
           grep -Fq 'fun setCaptionLanguageTag(context: Context, tag: String)' "$STORE"
           grep -Fq 'OeaCaptions.provenance(outcome.onDevice)' "$PLAYER"
+          # A generated track can be compared with a same-language reference and
+          # previewed through the actual overlay; CI pins the WER/CER and timing math.
+          ACCURACY=$SRC/OeaCaptionAccuracy.kt
+          grep -Fq 'object OeaCaptionAccuracy' "$ACCURACY"
+          grep -Fq 'fun compare(' "$ACCURACY"
+          grep -Fq 'intersectionMs(referenceIntervals, generatedIntervals)' "$ACCURACY"
+          grep -Fq 'Preview the first generated cue' "$PLAYER"
+          grep -Fq 'subtitleView.visibility == View.VISIBLE' "$PLAYER"
+          grep -Fq 'Test transcript accuracy' "$PLAYER"
+          grep -Fq 'OeaCaptionAccuracy.compare(reference, generated)' "$PLAYER"
+          grep -Fq 'accuracyCheckJob = job' "$PLAYER"
+          grep -Fq 'showTranscriptCheck(accuracyJob)' "$PLAYER"
+          grep -Fq 'Cue-window overlap:' "$PLAYER"
+          grep -Fq 'class OeaCaptionAccuracyTest' \
+            oea/src/test/java/com/oea/launcher/miniapps/OeaCaptionAccuracyTest.kt
       - name: Clock formatting regression tests
         run: |
           set -o pipefail

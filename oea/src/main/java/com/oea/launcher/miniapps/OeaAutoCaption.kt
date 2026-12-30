@@ -271,13 +271,14 @@ class OeaAutoCaption(
                         when {
                             refusals.contains(ERROR_NO_PERMISSION) ->
                                 "The recognizer refused to run: it wants the microphone permission even though VIP hands it the clip's own audio. Grant it in OEA's app permissions and try again."
+                            (!onDevice || fellBack) && refusals.any { it in NETWORK_ERRORS } ->
+                                "The online speech recognizer could not reach its service (network/server error). No complete subtitle SRT was saved. Check the phone's connection, then choose Write now to retry."
                             fellBack ->
-                                "Neither the offline nor the online recognizer found words in this language. Install its offline language pack (Settings → System → Languages → Voice input) or check that the phone is online, then try again."
+                                "VIP decoded the film audio and found ${regions.size} speech-like sections, but neither the offline nor online recognizer returned no text for ${spokenLanguageName()}. No complete subtitle SRT was saved. Confirm Film audio / recognition language matches the dialogue—not the subtitle output language. For Japanese audio with English captions, choose Japanese as Film audio; choose English as Subtitle output in the queue or translate after a direct source transcription."
                             onDevice ->
-                                "The phone's offline recognizer found no words. Its language pack may not be installed for this language."
+                                "VIP decoded the film audio and found ${regions.size} speech-like sections, but the offline recognizer returned no text for ${spokenLanguageName()}. No complete subtitle SRT was saved. Confirm Film audio / recognition language matches the dialogue and install that language's speech pack if it is missing."
                             else ->
-                                "The recognizer heard no words it could transcribe — the stretch may be music, " +
-                                    "or dialogue in another language than the one it was told to listen for."
+                                "VIP decoded the film audio and found ${regions.size} speech-like sections, but the online recognizer returned no text for ${spokenLanguageName()}. No complete subtitle SRT was saved. Confirm Film audio / recognition language matches the dialogue and that the phone is online."
                         }
                     )
                 )
@@ -684,6 +685,9 @@ class OeaAutoCaption(
         main.post { runCatching { sink(progress) } }
     }
 
+    private fun spokenLanguageName(): String =
+        OeaSubtitleLanguages.resolve(languageTag)?.english ?: languageTag.ifBlank { "the selected language" }
+
     private fun finish(outcome: Outcome) {
         val sink = doneSink ?: return
         main.post {
@@ -708,6 +712,14 @@ class OeaAutoCaption(
 
         /** SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS. */
         private const val ERROR_NO_PERMISSION = 9
+
+        /** SpeechRecognizer errors that can clear without changing the film or language. */
+        private val NETWORK_ERRORS = setOf(
+            1, // ERROR_NETWORK_TIMEOUT
+            2, // ERROR_NETWORK
+            4, // ERROR_SERVER
+            11 // ERROR_SERVER_DISCONNECTED
+        )
 
         /** Below this a region is a syllable, not an utterance worth re-asking. */
         private const val MIN_RETRY_MS = 320L
