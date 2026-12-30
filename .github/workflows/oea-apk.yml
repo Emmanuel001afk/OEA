@@ -689,7 +689,7 @@ jobs:
           grep -Fq 'fun languageIn(fileName: String)' "$FILES"
           grep -Fq 'fun subtitleFilesFor(clip: File?' "$SRC/OeaMediaProbe.kt"
           grep -Fq 'OeaMediaProbe.subtitleFilesFor(clip, preferred)' "$PLAYER"
-          grep -Fq 'OeaSubtitles.together(subtitleTrack, secondaryTrack, positionMs)' "$PLAYER"
+          grep -Fq 'OeaSubtitles.together(top, bottom, positionMs)' "$PLAYER"
           grep -Fq 'fun preferredSubtitleLanguage(context: Context)' "$STORE"
           grep -Fq 'fun secondSubtitleLanguage(context: Context)' "$STORE"
           grep -Fq 'EXTRA_QUEUE_PATHS' "$PLAYER"

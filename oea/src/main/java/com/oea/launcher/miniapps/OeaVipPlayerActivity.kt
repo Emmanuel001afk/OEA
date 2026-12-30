@@ -127,6 +127,18 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
      */
     private var transcriptStamp = 0L
 
+    /* True while a subtitle (re)load is running on the probe thread, so the
+       ticker's change check never starts a second load over the first. */
+    private var subtitleLoading = false
+    /* When the ticker last checked whether a background run finished. */
+    private var lastStampCheckMs = 0L
+    /* Draw the second-language line above the first instead of under it. */
+    private var subtitleSecondOnTop = false
+    /* The subtitle-queue sheet's live rows and the loop refreshing them. */
+    private var captionQueueGroup: LinearLayout? = null
+    private var captionQueuePanel: OeaVipSheet? = null
+    private var captionQueueRefresh: Runnable? = null
+
     /* Audio-track tags, read once per clip from container metadata—not inferred
        from the sound—and the identity those tags belong to. */
     private var spokenCache: List<String>? = null
@@ -408,6 +420,7 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
         loop = OeaVipStore.loopOf(this)
         speed = OeaVipStore.speedOf(this)
         subtitlesOn = OeaVipStore.subtitlesOn(this)
+        subtitleSecondOnTop = OeaVipStore.secondSubtitleOnTop(this)
         subtitleOffset = OeaVipStore.subtitleOffset(this)
         subtitleScale = OeaVipStore.subtitleSize(this)
         sleepDeadline = 0L
@@ -1055,6 +1068,7 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
         val preferred = OeaVipStore.preferredSubtitleLanguage(this)
         val second = OeaVipStore.secondSubtitleLanguage(this)
         val sequence = ++subtitleSeq
+        subtitleLoading = true
         PROBE.execute {
             val app = applicationContext
             // The folder walk runs here, on the probe thread, not on the tap that
@@ -1103,6 +1117,35 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
                 loaded.removeAll { it.name == track.name }
                 loaded.add(track)
             }
+            // Files dropped into Downloads/VIP subtitles by hand — the folder
+            // VIP publishes written transcripts into. The same name rule as
+            // sidecars decides which film a file belongs to, so another film's
+            // subtitles sitting there are never attached to this one. A file
+            // VIP itself published is the same cues a second time; the
+            // fingerprint (language, cue count, first cue) keeps one copy.
+            if (clip != null) {
+                val placed = OeaCaptionQueue.publicFolderFiles(app, clip.name)
+                if (placed.isNotEmpty()) {
+                    OeaSubtitleFiles.candidates(clip.name, placed.map { it.name }).forEach { candidate ->
+                        val placedFile = placed.firstOrNull { it.name == candidate.name } ?: return@forEach
+                        val track = (
+                            placedFile.file?.let { runCatching { OeaSubtitles.loadFile(it) }.getOrNull() }
+                                ?: placedFile.uri?.let {
+                                    runCatching { OeaSubtitles.load(app, it, placedFile.name) }.getOrNull()
+                                }
+                            )?.takeIf { !it.isEmpty } ?: return@forEach
+                        loaded.removeAll { other ->
+                            other.name == track.name ||
+                                (
+                                    other.language == track.language &&
+                                        other.cues.size == track.cues.size &&
+                                        other.cues.firstOrNull()?.startMs == track.cues.firstOrNull()?.startMs
+                                    )
+                        }
+                        loaded.add(track)
+                    }
+                }
+            }
             remembered?.let { uri ->
                 // An embedded track has no file to reopen: it is found again by
                 // walking the container, which has just happened above.
@@ -1119,6 +1162,7 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
                 // slow card, a subtitle behind a content provider. Without this token
                 // the previous clip's cues were painted over the one now playing.
                 if (isDestroyed || sequence != subtitleSeq) return@post
+                subtitleLoading = false
                 subtitleTracks = loaded
                 transcriptStamp = OeaCaptionQueue.stamp(app, entry.uri.toString(), clip?.absolutePath)
                 val rememberedTrack = remembered?.let { uri -> loaded.firstOrNull { it.origin == uri.toString() } }
@@ -1371,6 +1415,22 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
             }
         }
         if (runCatching { mp.isPlaying }.getOrDefault(false) != playToggle.selected) onPlayStateChanged()
+        // A background run can finish while this player stays open. Without
+        // this, lines written minutes ago stayed invisible until the film was
+        // reopened — the queue said "written", the player showed nothing, and
+        // the queue pill kept showing the last percentage it had painted. The
+        // check is a stat and a small folder listing, throttled to a few
+        // seconds, and a reload only happens when something actually changed.
+        val stampNow = SystemClock.elapsedRealtime()
+        if (!subtitleLoading && stampNow - lastStampCheckMs >= 4_000L) {
+            lastStampCheckMs = stampNow
+            val entry = current()
+            if (entry != null) {
+                val fresh = OeaCaptionQueue.stamp(this, entry.uri.toString(), localClipAt(index)?.absolutePath)
+                if (fresh != transcriptStamp) loadSubtitles()
+            }
+            updateQueueUi()
+        }
         if (sleepDeadline > 0L) {
             val left = sleepDeadline - SystemClock.elapsedRealtime()
             if (left <= 0L) {
@@ -1416,7 +1476,12 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
             if (subtitleView.visibility != View.GONE) subtitleView.visibility = View.GONE
             return
         }
-        val line = OeaSubtitles.together(subtitleTrack, secondaryTrack, positionMs)
+        // Either line can be the top one. `together` draws its first
+        // argument above its second, so the on-top choice is only which track
+        // is handed first — one renderer, no second paint path to keep honest.
+        val top = if (subtitleSecondOnTop) secondaryTrack else subtitleTrack
+        val bottom = if (subtitleSecondOnTop) subtitleTrack else secondaryTrack
+        val line = OeaSubtitles.together(top, bottom, positionMs)
         if (line == null) {
             if (subtitleView.visibility != View.GONE) subtitleView.visibility = View.GONE
             return
@@ -2096,7 +2161,7 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
                         second,
                         if (chosen) R.drawable.oic_check else R.drawable.oic_subtitles,
                         track.language?.label ?: track.name,
-                        "Under the first line",
+                        if (subtitleSecondOnTop) "Above the first line" else "Under the first line",
                         value = track.language?.badge,
                         selected = chosen,
                         onClick = {
@@ -2104,6 +2169,14 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
                             panel.dismiss()
                         }
                     )
+                }
+                panel.switch(
+                    second, R.drawable.oic_subtitles, "Second language on top",
+                    "Read the second line above the first one", subtitleSecondOnTop
+                ) { value ->
+                    subtitleSecondOnTop = value
+                    OeaVipStore.setSecondSubtitleOnTop(this, value)
+                    paintSubtitle()
                 }
             }
 
@@ -2157,6 +2230,10 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
                     panel.dismiss()
                     pickSubtitleFile()
                 }
+            )
+            panel.note(
+                "No picking needed for the VIP subtitles folder: drop a file named like the film " +
+                    "(Moonlight.en.srt) into Downloads › VIP subtitles and it appears here by itself."
             )
             subtitleTrack?.let { current ->
                 panel.row(
@@ -3075,7 +3152,28 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
     }
 
     /** What is waiting, how far along it is, and the way to start or stop it. */
+    /** Rebuilds the subtitle queue's rows from the stored jobs, as they stand right now. */
+    private fun fillCaptionQueue(group: LinearLayout, panel: OeaVipSheet) {
+        OeaCaptionQueue.jobs(this).forEach { job ->
+            panel.row(
+                group,
+                R.drawable.oic_subtitles,
+                OeaCaptionQueue.titleOf(job),
+                OeaCaptionQueue.progressText(job),
+                value = job.language.uppercase(Locale.getDefault()).ifBlank { "CC" },
+                onClick = {
+                    panel.dismiss()
+                    captionJobActions(job)
+                }
+            )
+        }
+    }
+
     private fun showCaptionQueue() {
+        captionQueueRefresh?.let { handler.removeCallbacks(it) }
+        captionQueueRefresh = null
+        captionQueueGroup = null
+        captionQueuePanel = null
         val jobs = OeaCaptionQueue.jobs(this)
         val running = OeaCaptionQueue.running(this)
         sheet(
@@ -3093,19 +3191,9 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
                 )
             } else {
                 val group = panel.group()
-                jobs.forEach { job ->
-                    panel.row(
-                        group,
-                        R.drawable.oic_subtitles,
-                        OeaCaptionQueue.titleOf(job),
-                        OeaCaptionQueue.progressText(job),
-                        value = job.language.uppercase(Locale.getDefault()).ifBlank { "CC" },
-                        onClick = {
-                            panel.dismiss()
-                            captionJobActions(job)
-                        }
-                    )
-                }
+                captionQueueGroup = group
+                captionQueuePanel = panel
+                fillCaptionQueue(group, panel)
                 panel.buttons(
                     "Write now" to {
                         panel.dismiss()
@@ -3141,6 +3229,30 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
                     "locked: progress is in the shade, and stopping it keeps every line written so far, so the next run " +
                     "carries on from there instead of starting the film again."
             )
+        }
+        // These rows used to be a snapshot from the moment the sheet opened:
+        // the front queue line sat at "4 of 292 (1%)" while the run had
+        // written hundreds of lines, and only opening this sheet showed the
+        // truth. The rows now rebuild themselves while the sheet is on
+        // screen, and the loop stops itself when the sheet leaves the window.
+        if (captionQueueGroup != null && captionQueuePanel != null) {
+            val refresh = object : Runnable {
+                override fun run() {
+                    val group = captionQueueGroup ?: return
+                    val panel = captionQueuePanel ?: return
+                    if (!group.isAttachedToWindow) {
+                        captionQueueGroup = null
+                        captionQueuePanel = null
+                        captionQueueRefresh = null
+                        return
+                    }
+                    group.removeAllViews()
+                    fillCaptionQueue(group, panel)
+                    handler.postDelayed(this, 2_500L)
+                }
+            }
+            captionQueueRefresh = refresh
+            handler.postDelayed(refresh, 2_500L)
         }
     }
 
@@ -3465,7 +3577,9 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
             )
             // Query MediaStore as well as the legacy path: scoped-storage Android
             // does not expose Downloads as a normal filesystem directory.
-            val published = OeaCaptionQueue.findPublicCopy(this, OeaCaptionQueue.titleOf(job), job.language)
+            val published = OeaCaptionQueue.findPublicCopy(
+                this, OeaCaptionQueue.titleOf(job), job.language, written = true
+            )
             if (published?.isPublic == true) {
                 panel.row(
                     group, R.drawable.oic_file_download, published.name,
@@ -3479,7 +3593,9 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
                     onClick = {
                         panel.dismiss()
                         val cues = mine?.cues.orEmpty()
-                        val copy = OeaCaptionQueue.publishCopy(this, OeaCaptionQueue.titleOf(job), job.language, cues)
+                        val copy = OeaCaptionQueue.publishCopy(
+                            this, OeaCaptionQueue.titleOf(job), job.language, cues, written = true
+                        )
                         when {
                             copy?.isPublic == true -> {
                                 toast("Verified ${copy.name} in ${copy.described}")
@@ -3561,8 +3677,12 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
         when (outcome) {
             is OeaAutoCaption.Outcome.Done -> {
                 // The run's source language is fixed at start, not re-read from a
-                // global setting that may have changed while it was listening.
-                val speech = captionSpeechTag
+                // global setting that may have changed while it was listening —
+                // except that the run itself may have proven the planned
+                // language hears nothing here and switched to one that does.
+                // The cues are in the language that heard them, so they are
+                // stored, badged and later translated as that language.
+                val speech = outcome.language.takeIf { it.isNotBlank() } ?: captionSpeechTag
                 val language = OeaSubtitleLanguages.resolve(speech)
                 val kept = current()?.let { entry ->
                     OeaCaptionQueue.key(entry.uri.toString(), localClipAt(index)?.absolutePath)
@@ -3577,7 +3697,7 @@ class OeaVipPlayerActivity : Activity(), OeaVipAudioService.Control {
                             this, kept, speech, outcome.cues, title
                         )
                         copy = OeaCaptionQueue.publishCopy(
-                            this, title, speech, written?.lines ?: outcome.cues
+                            this, title, speech, written?.lines ?: outcome.cues, written = true
                         )
                         if (written != null) {
                             OeaCaptionQueue.clearPartial(this, kept, speech)

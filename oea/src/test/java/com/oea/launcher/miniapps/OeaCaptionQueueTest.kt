@@ -273,6 +273,24 @@ class OeaCaptionQueueTest {
         assertEquals("Film (2024).fr.srt", OeaCaptionQueue.publicName("Film (2024).mkv", "fr"))
     }
 
+    @Test fun aTranscriptWrittenFromTheSoundSaysSoInItsName() {
+        // The source VIP wrote carries its origin beside the film, still ending
+        // in .srt so every player matches it to the clip; a translation keeps
+        // the plain subtitle name.
+        assertEquals(
+            "Moonlight.ja.vip.src.srt",
+            OeaCaptionQueue.publicName("Moonlight.mkv", "ja", written = true)
+        )
+        assertEquals(
+            "Moonlight.en.srt",
+            OeaCaptionQueue.publicName("Moonlight.mkv", "en")
+        )
+        assertEquals(
+            "Moonlight.en.srt",
+            OeaCaptionQueue.publicName("Moonlight.mkv", "en", written = false)
+        )
+    }
+
     @Test fun aCopyKeepsATitleThatOnlyLooksLikeAnExtension() {
         // The film's media extension is dropped so a player matches the subtitle to
         // the clip; a title that merely contains a dot keeps every word of it.

@@ -200,7 +200,8 @@ object OeaCaptionQueue {
         done: Int? = null,
         total: Int? = null,
         cues: Int? = null,
-        note: String? = null
+        note: String? = null,
+        language: String? = null
     ) {
         val rows = jobs(context).toMutableList()
         val at = rows.indexOfFirst { it.key == key }
@@ -211,7 +212,8 @@ object OeaCaptionQueue {
             done = done ?: row.done,
             total = total ?: row.total,
             cues = cues ?: row.cues,
-            note = note ?: row.note
+            note = note ?: row.note,
+            language = language?.takeIf { it.isNotBlank() } ?: row.language
         )
         save(context, rows)
     }
@@ -440,8 +442,22 @@ object OeaCaptionQueue {
      * finished again looked unchanged; and a player that had looked before the
      * first file existed kept showing nothing after one appeared.
      */
-    fun stamp(context: Context, uri: String, path: String?): Long =
-        stampOf(keysFor(context, uri, path).flatMap { key -> transcripts(context, key) }.map { it.lastModified() })
+    fun stamp(context: Context, uri: String, path: String?): Long {
+        val own = stampOf(
+            keysFor(context, uri, path).flatMap { key -> transcripts(context, key) }.map { it.lastModified() }
+        )
+        val placed = publicStamp(context, clipNameOf(uri, path))
+        if (placed == 0L) return own
+        return if (own == 0L) placed else own * 31L + (placed % 997L)
+    }
+
+    /** The clip's file name, from whichever identity this caller happens to hold. */
+    private fun clipNameOf(uri: String, path: String?): String {
+        val fromPath = path?.substringAfterLast('/')?.substringAfterLast('\\')
+        if (!fromPath.isNullOrBlank()) return fromPath
+        val segment = runCatching { Uri.parse(uri).lastPathSegment }.getOrNull().orEmpty()
+        return segment.substringAfterLast('/').substringAfterLast(':').ifBlank { uri.substringAfterLast('/') }
+    }
 
     /** The token itself, so it can be pinned without a filesystem. */
     fun stampOf(modifiedTimes: List<Long>): Long {
@@ -546,10 +562,16 @@ object OeaCaptionQueue {
      * a convenience, and one already safe in the queue folder must not be called
      * broken because Downloads refused.
      */
-    fun publishCopy(context: Context, clipTitle: String, language: String, cues: List<OeaSubtitles.Cue>): Copy? {
+    fun publishCopy(
+        context: Context,
+        clipTitle: String,
+        language: String,
+        cues: List<OeaSubtitles.Cue>,
+        written: Boolean = false
+    ): Copy? {
         if (cues.isEmpty()) return null
         val title = OeaSubtitles.safeFileName(clipTitle.ifBlank { "subtitles" })
-        val name = publicName(clipTitle, language)
+        val name = publicName(clipTitle, language, written)
         val text = OeaSubtitles.toSrt(
             OeaSubtitles.Track(title, cues, OeaSubtitleLanguages.resolve(language))
         )
@@ -752,8 +774,13 @@ object OeaCaptionQueue {
     }
 
     /** Finds a non-empty, parseable copy; app-specific external files are not called public. */
-    fun findPublicCopy(context: Context, clipTitle: String, language: String): Copy? {
-        val name = publicName(clipTitle, language)
+    fun findPublicCopy(
+        context: Context,
+        clipTitle: String,
+        language: String,
+        written: Boolean = false
+    ): Copy? {
+        val name = publicName(clipTitle, language, written)
         if (android.os.Build.VERSION.SDK_INT >= 29) {
             val resolver = context.applicationContext.contentResolver
             val relativePath = "${android.os.Environment.DIRECTORY_DOWNLOADS}/$PUBLIC_FOLDER"
@@ -797,6 +824,123 @@ object OeaCaptionQueue {
         return Copy(name, external.parentFile?.absolutePath ?: "", external.length(), isPublic = false)
     }
 
+    /** A subtitle file in a folder the user can reach — by VIP's own publishing, or dropped in by hand. */
+    class PublicFile(val file: File?, val uri: Uri?, val name: String)
+
+    /**
+     * Every subtitle file for [clipName]'s film in the reachable copies of
+     * `Downloads/VIP subtitles` — the folder VIP publishes into, and the one a
+     * user can drop a file into and have the player find it like any sidecar.
+     *
+     * Three doors again, as publishing: the folder itself where the platform
+     * allows reading it, the app-specific external folder, and the Downloads
+     * media collection. Only a cheap stem prefilter happens here; matching a
+     * file to this film (language, forced, and so on) is the caller's job, so
+     * another film's subtitles in the same folder are never attached by guess.
+     */
+    fun publicFolderFiles(context: Context, clipName: String): List<PublicFile> {
+        val stem = clipName.substringAfterLast('/').substringAfterLast('\\')
+            .substringBeforeLast('.', "").lowercase(Locale.ROOT)
+        if (stem.length < 2) return emptyList()
+        val found = LinkedHashMap<String, PublicFile>()
+        fun consider(file: File?) {
+            if (file == null || !file.isFile || !OeaSubtitleFiles.isSubtitle(file.name)) return
+            if (!file.name.lowercase(Locale.ROOT).startsWith(stem)) return
+            found.putIfAbsent(file.name.lowercase(Locale.ROOT), PublicFile(file, null, file.name))
+        }
+        runCatching { publicFolder().listFiles()?.forEach(::consider) }
+        runCatching {
+            val dir = File(
+                context.applicationContext.getExternalFilesDir(null) ?: return@runCatching,
+                "subtitles"
+            )
+            dir.listFiles()?.forEach(::consider)
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            runCatching {
+                val resolver = context.applicationContext.contentResolver
+                val folder = "%${android.os.Environment.DIRECTORY_DOWNLOADS}/$PUBLIC_FOLDER%"
+                resolver.query(
+                    android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    arrayOf(
+                        android.provider.MediaStore.MediaColumns._ID,
+                        android.provider.MediaStore.MediaColumns.DISPLAY_NAME
+                    ),
+                    "${android.provider.MediaStore.MediaColumns.RELATIVE_PATH} LIKE ? AND " +
+                        "${android.provider.MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?",
+                    arrayOf(folder, "$stem%"),
+                    null
+                )?.use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val id = cursor.getLong(0)
+                        val name = cursor.getString(1).orEmpty()
+                        if (name.isBlank() || !OeaSubtitleFiles.isSubtitle(name)) continue
+                        val uri = android.content.ContentUris.withAppendedId(
+                            android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, id
+                        )
+                        found.putIfAbsent(name.lowercase(Locale.ROOT), PublicFile(null, uri, name))
+                    }
+                }
+            }
+        }
+        return found.values.toList()
+    }
+
+    /**
+     * A cheap token over the same folder [publicFolderFiles] reads, folded into
+     * [stamp] so a player left open notices a file dropped in by hand. Media
+     * collection rows have no file to stat, so name, size and date are folded.
+     */
+    private fun publicStamp(context: Context, clipName: String): Long {
+        val stem = clipName.substringBeforeLast('.', "").lowercase(Locale.ROOT)
+        if (stem.length < 2) return 0L
+        var acc = 0L
+        var seen = 0
+        fun fold(name: String, size: Long, modified: Long) {
+            acc = acc * 31L + name.hashCode() + size * 131L + modified
+            seen++
+        }
+        fun consider(file: File?) {
+            if (file == null || !file.isFile || !OeaSubtitleFiles.isSubtitle(file.name)) return
+            if (!file.name.lowercase(Locale.ROOT).startsWith(stem)) return
+            fold(file.name, file.length(), file.lastModified())
+        }
+        runCatching { publicFolder().listFiles()?.forEach(::consider) }
+        runCatching {
+            val dir = File(
+                context.applicationContext.getExternalFilesDir(null) ?: return@runCatching,
+                "subtitles"
+            )
+            dir.listFiles()?.forEach(::consider)
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            runCatching {
+                val resolver = context.applicationContext.contentResolver
+                val folder = "%${android.os.Environment.DIRECTORY_DOWNLOADS}/$PUBLIC_FOLDER%"
+                resolver.query(
+                    android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    arrayOf(
+                        android.provider.MediaStore.MediaColumns.DISPLAY_NAME,
+                        android.provider.MediaStore.MediaColumns.SIZE,
+                        android.provider.MediaStore.MediaColumns.DATE_MODIFIED
+                    ),
+                    "${android.provider.MediaStore.MediaColumns.RELATIVE_PATH} LIKE ? AND " +
+                        "${android.provider.MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?",
+                    arrayOf(folder, "$stem%"),
+                    null
+                )?.use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val name = cursor.getString(0).orEmpty()
+                        if (name.isBlank() || !OeaSubtitleFiles.isSubtitle(name)) continue
+                        // DATE_MODIFIED is in seconds; scale it beside file times.
+                        fold(name, cursor.getLong(1), cursor.getLong(2) * 1000L)
+                    }
+                }
+            }
+        }
+        return if (seen == 0) 0L else acc * 31L + seen
+    }
+
     /**
      * The file name a transcript gets when it is copied out for the user.
      *
@@ -805,11 +949,17 @@ object OeaCaptionQueue {
      * sit beside each other and the player matches them by the part they share.
      * Leaving the extension in — `Film (2024).mp4.fr.srt` — matches nothing.
      */
-    fun publicName(clipTitle: String, language: String): String {
+    fun publicName(clipTitle: String, language: String, written: Boolean = false): String {
         val media = clipTitle.takeIf { looksLikeAMediaPath(it) }
         val name = media?.substringAfterLast('/')?.substringAfterLast('\\') ?: clipTitle
         val stem = media?.let { name.substringBeforeLast('.', name) } ?: name
-        return "${OeaSubtitles.safeFileName(stem.ifBlank { "subtitles" })}.${safe(language)}.srt"
+        // A transcript written from the sound is marked as itself —
+        // `Moonlight.ja.vip.src.srt` beside the film, still ending in .srt so
+        // every player (VIP's own name matching included) treats it as the
+        // film's Japanese subtitle. The file in Downloads says where it came
+        // from instead of passing as somebody else's download.
+        val marker = if (written) ".vip.src" else ""
+        return "${OeaSubtitles.safeFileName(stem.ifBlank { "subtitles" })}.${safe(language)}$marker.srt"
     }
 
     /**
