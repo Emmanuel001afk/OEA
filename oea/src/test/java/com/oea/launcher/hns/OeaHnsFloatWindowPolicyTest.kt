@@ -77,8 +77,10 @@ class OeaHnsFloatWindowPolicyTest {
             minWidth = 220,
             minHeight = 240
         )
+        // A resize request never grows the window: 500x700 is capped only by
+        // the available 380x770 area.
         assertEquals(380, size.width)
-        assertEquals(770, size.height)
+        assertEquals(700, size.height)
         val position = OeaHnsFloatWindowPolicy.clampPosition(
             20, 30, size.width, size.height, 400, 800
         )

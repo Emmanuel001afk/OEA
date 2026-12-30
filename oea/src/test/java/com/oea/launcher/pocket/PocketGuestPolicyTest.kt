@@ -307,11 +307,16 @@ class PocketGuestPolicyTest {
         assertTrue(pocketIntentIsInternal(source, null, source, null))
         assertFalse(pocketIntentIsInternal(source, "com.android.chrome.MainActivity", null, null))
         assertFalse(pocketIntentIsInternal(source, null, "com.android.chrome", null))
-        assertTrue(
-            "a conflicting explicit Intent must not bypass the self-package guard",
+        assertFalse(
+            "a source package on either explicit field must fail closed",
             pocketIntentIsInternal(source, "com.android.chrome.MainActivity", source, null)
         )
-        assertTrue(pocketIntentIsInternal(source, "$source.MainActivity", "com.android.chrome", null))
+        assertFalse(
+            "a source component must fail closed even with another explicit package",
+            pocketIntentIsInternal(source, "$source.MainActivity", "com.android.chrome", null)
+        )
+        assertFalse(mayForwardExternalTarget(source, "com.android.chrome.MainActivity", source, null))
+        assertFalse(mayForwardExternalTarget(source, "$source.MainActivity", "com.android.chrome", null))
     }
 
     @Test
