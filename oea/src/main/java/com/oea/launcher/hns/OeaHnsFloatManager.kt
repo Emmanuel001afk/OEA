@@ -849,6 +849,12 @@ object OeaHnsFloatManager {
                 }
                 session.focusDeadline?.let(main::removeCallbacks)
                 session.focusDeadline = null
+                // Do not rely on windowRoot.onWindowFocusChanged having fired
+                // (or firing again): if Home's window was already focused, no
+                // new callback arrives, and the guest's embedded window may
+                // never have been granted focus. Re-assert it now that an
+                // editor is confirmed active; the mount re-grants in place.
+                runCatching { session.controller.onOverlayWindowFocus() }
                 scheduleFocusRevalidation(session)
             }
             OeaFloatFocusLease.State.PHONE -> {

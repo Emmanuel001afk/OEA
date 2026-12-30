@@ -821,7 +821,16 @@ internal class PocketIsolatedMount(
     /** SurfaceView.onFocusChanged is what calls grantEmbeddedWindowFocus for SCVH. */
     fun setEmbeddedInputFocus(focused: Boolean) {
         embeddedFocusRequested = focused
-        if (focused) syncEmbeddedFocus(regrant = false) else {
+        if (focused) {
+            // Force a fresh grant cycle: AOSP SurfaceView only calls
+            // grantEmbeddedWindowFocus on a focus *change*, so a SurfaceView that
+            // gained local focus while Home's overlay was still NOT_FOCUSABLE has
+            // already spent its one grant on a window WMS could not focus.
+            // Clear + request re-fires onFocusChanged now that the host window
+            // is focusable, instead of waiting for a window-focus callback that
+            // may never come again.
+            syncEmbeddedFocus(regrant = true)
+        } else {
             surfaceView.clearFocus()
             container.clearFocus()
         }
@@ -834,6 +843,18 @@ internal class PocketIsolatedMount(
         ) return
         if (regrant) surfaceView.clearFocus()
         if (!surfaceView.hasFocus()) surfaceView.requestFocus()
+        if (!surfaceView.hasFocus()) {
+            // requestFocus can be deferred until the window-focus traversal
+            // lands; retry once after it instead of silently dropping the grant.
+            surfaceView.postDelayed(
+                {
+                    if (embeddedFocusRequested && !closed && !surfaceView.hasFocus()) {
+                        surfaceView.requestFocus()
+                    }
+                },
+                EMBEDDED_FOCUS_RETRY_MS
+            )
+        }
         if (surfaceView.hasFocus() && !owner.embeddedFocusNoted) {
             owner.embeddedFocusNoted = true
             PocketMountDiagnostics.note(
@@ -886,6 +907,9 @@ internal class PocketIsolatedMount(
         if (!current.terminal) {
             runCatching { current.service?.releaseTextInput(current.sessionId) }
         }
+        // container.clearFocus() alone does not unfocus the descendant
+        // SurfaceView, so its last grantEmbeddedWindowFocus(true) would linger.
+        surfaceView.clearFocus()
         container.clearFocus()
     }
 
@@ -1260,6 +1284,7 @@ internal class PocketIsolatedMount(
         const val HEARTBEAT_INTERVAL_MS = 4_000L
         const val BACK_REPLY_TIMEOUT_MS = 1_000L
         const val TEXT_INPUT_REPLY_TIMEOUT_MS = 240L
+        const val EMBEDDED_FOCUS_RETRY_MS = 150L
         const val PROCESS_EXIT_TIMEOUT_MS = 1_300L
         const val GRACEFUL_CLOSE_MS = 650L
         /** How long a connected guest binder has to report its PID before it is dead. */

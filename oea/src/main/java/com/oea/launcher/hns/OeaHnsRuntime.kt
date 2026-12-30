@@ -102,6 +102,18 @@ object OeaHnsRuntime {
         if (!focused.hasFocus() || !focused.isEnabled) return false
         val imm = focused.context.getSystemService(InputMethodManager::class.java)
         if (runCatching { imm?.isActive(focused) == true }.getOrDefault(false)) return true
+        if (focused.onCheckIsTextEditor() && focused.hasWindowFocus()) {
+            // Same missed-start recovery as the isolated guest: an editor that
+            // gained focus before its window was focused is never promoted to
+            // IMM's served view. restartInput + showSoftInput start the
+            // connection now that window focus exists; both no-op in IMM until
+            // the view is served, and probes are cadence-bounded by Home.
+            runCatching {
+                imm?.restartInput(focused)
+                imm?.showSoftInput(focused, 0)
+            }
+            if (runCatching { imm?.isActive(focused) == true }.getOrDefault(false)) return true
+        }
         return focused is EditText && focused.onCheckIsTextEditor()
     }
 
