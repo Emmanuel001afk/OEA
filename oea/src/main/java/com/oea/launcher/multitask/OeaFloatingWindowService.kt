@@ -164,6 +164,10 @@ class OeaFloatingWindowService : AccessibilityService() {
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
+        // Pocket floats can be hosted here without OeaHnsFloatHostActivity
+        // (notably isolated API 33+ apps), so relay the change to every live
+        // float as well as to this service's own workspace.
+        OeaHnsFloatManager.onConfigurationChanged(newConfig)
         val wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return
         val metrics = resources.displayMetrics
         windowRoot?.let { root ->

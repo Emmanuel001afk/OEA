@@ -21,6 +21,7 @@ import android.widget.FrameLayout
 import androidx.annotation.RequiresApi
 import com.oea.launcher.R
 import com.oea.launcher.fault.OeaFaultShield
+import com.oea.launcher.multitask.OeaMultitaskMode
 import com.oea.launcher.pocket.CrashReport
 import com.oea.launcher.pocket.IPocketGuestCallback
 import com.oea.launcher.pocket.IPocketGuestService
@@ -50,6 +51,7 @@ import com.oea.launcher.pocket.PocketResultRouter
 import com.oea.launcher.pocket.PocketStore
 import com.oea.launcher.pocket.Stage
 import com.oea.launcher.pocket.mayForwardExternalIntent
+import com.oea.launcher.pocket.resolvePocketIntent
 import com.oea.launcher.pocket.pocketGuestExitDetail
 import com.oea.launcher.pocket.pocketGuestExitMessage
 import com.oea.launcher.pocket.pocketGuestProcessOrigin
@@ -78,7 +80,8 @@ internal class PocketIsolatedMount(
     private val hostActivity: Activity?,
     private val hostActivityProvider: (() -> Activity?)?,
     private val onRequestClose: () -> Unit,
-    private val onRequestBackground: () -> Unit
+    private val onRequestBackground: () -> Unit,
+    private val mode: OeaMultitaskMode = OeaMultitaskMode.FULLSCREEN
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val container = FrameLayout(themedCtx).apply {
@@ -795,7 +798,8 @@ internal class PocketIsolatedMount(
                 palette = palette,
                 report = failure.report,
                 onRetry = ::retry,
-                onClose = onRequestClose
+                onClose = onRequestClose,
+                mode = mode
             ),
             FrameLayout.LayoutParams(-1, -1)
         )
@@ -1135,7 +1139,11 @@ internal class PocketIsolatedMount(
         forResult: Boolean
     ) {
         try {
-            if (!mayForwardExternalIntent(record.sourcePackage, incoming)) {
+            if (!mayForwardExternalIntent(
+                record.sourcePackage,
+                incoming,
+                resolvePocketIntent(appCtx.packageManager, incoming)
+            )) {
                 externalFailure(owner, navigationId, "Containment refused a self-package Intent at the Home boundary")
                 return
             }

@@ -206,7 +206,22 @@ internal class PocketActivityStack(
         requestCode: Int,
         options: Bundle?
     ): Boolean {
-        when (pocketNavigationDisposition(closed, isInternal(intent))) {
+        val resolution = pocketResolution(intent)
+        val internal = isInternal(intent, resolution)
+        if (!internal && !mayForwardExternalIntent(environment.packageName, intent, resolution)) {
+            // A mixed implicit Intent can make Android choose the real installed
+            // app even when another app is also a candidate. Do not forward it:
+            // either keep the app alive with a contained navigation fault, or
+            // consume a late intent after this Pocket has closed.
+            if (!closed) {
+                reportFault(
+                    Stage.NAVIGATE,
+                    SecurityException("Pocket refused an ambiguous Intent involving ${environment.packageName}")
+                )
+            }
+            return true
+        }
+        when (pocketNavigationDisposition(closed, internal)) {
             PocketNavigationDisposition.FORWARD_EXTERNAL -> return false
             // Lifecycle teardown may still call startActivity. Never let that
             // intent escape into the phone's original app after this Pocket closed.
@@ -261,9 +276,25 @@ internal class PocketActivityStack(
         drainPendingLaunches()
     }
 
-    private fun isInternal(intent: Intent): Boolean =
-        intent.component?.packageName == environment.packageName ||
-            (intent.component == null && intent.`package` == environment.packageName)
+    private fun pocketResolution(intent: Intent): PocketIntentResolution? {
+        // Explicit targets are already known. An implicit Intent needs the
+        // source package's own resolution table: without it, a same-app action
+        // such as an internal VIEW/MAIN navigation is incorrectly sent to the
+        // real installed app under OEA's UID.
+        return if (intent.component == null && intent.`package` == null) {
+            resolvePocketIntent(environment.sourceContext.packageManager, intent)
+        } else null
+    }
+
+    private fun isInternal(intent: Intent): Boolean = isInternal(intent, pocketResolution(intent))
+
+    private fun isInternal(intent: Intent, resolution: PocketIntentResolution?): Boolean =
+        pocketIntentIsInternal(
+            environment.packageName,
+            intent.component?.packageName,
+            intent.`package`,
+            resolution
+        )
 
     private fun openInternal(
         intent: Intent,
@@ -844,12 +875,35 @@ internal class PocketActivityStack(
     }
 
     private fun resolveComponent(intent: Intent): ComponentName {
-        intent.component?.let { return it }
+        intent.component?.let { component ->
+            if (component.packageName != environment.packageName ||
+                (intent.`package` != null && intent.`package` != environment.packageName)
+            ) {
+                throw PocketStepException(
+                    Stage.RESOLVE,
+                    IllegalArgumentException("Explicit Intent target is outside ${environment.packageName}")
+                )
+            }
+            return component
+        }
         val resolved = environment.sourceContext.packageManager.resolveActivity(intent, 0)
             ?: throw PocketStepException(
                 Stage.RESOLVE, IllegalArgumentException("No Activity resolves ${intent.action}")
             )
-        return ComponentName(resolved.activityInfo.packageName, resolved.activityInfo.name)
+        val info = resolved.activityInfo
+            ?: throw PocketStepException(
+                Stage.RESOLVE, IllegalArgumentException("The resolved Activity has no component info")
+            )
+        // Routing and construction are separate PM calls. Never instantiate an
+        // external Activity in the guest if the installed package table changed
+        // between those calls.
+        if (info.packageName != environment.packageName) {
+            throw PocketStepException(
+                Stage.RESOLVE,
+                IllegalArgumentException("Implicit Intent resolved outside ${environment.packageName}")
+            )
+        }
+        return ComponentName(info.packageName, info.name)
     }
 
     private fun attach(

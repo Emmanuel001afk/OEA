@@ -318,10 +318,15 @@ internal class PocketContext(
             val router = routing?.route
             if (router != null) {
                 if (router(intent, options)) return
-            } else if (!mayForwardExternalIntent(environment.packageName, intent)) {
+            } else if (!mayForwardExternalIntent(
+                environment.packageName,
+                intent,
+                resolvePocketIntent(environment.sourceContext.packageManager, intent)
+            )) {
                 // A surviving Application thread after the last window closed
                 // has no owner stack. Absence of a router is never permission
-                // to launch the original package under OEA's UID.
+                // to launch the original package under OEA's UID. This includes
+                // source-only, mixed, and failed implicit Intent resolutions.
                 android.util.Log.w("PocketContext", "Consumed unrouted Pocket self-intent after teardown")
                 return
             }

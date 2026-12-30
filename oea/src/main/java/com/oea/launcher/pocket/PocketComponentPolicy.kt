@@ -144,4 +144,40 @@ internal object PocketGuestFailureGuidance {
         "$displayLabel's own code throws before its window is created; that happens inside the app " +
             "and cannot be fixed from OEA. It starts normally as the installed app. " +
             "(This is a $packageName bug, not a Pocket startup fault.)"
+
+    /**
+     * Android identity failures have a different workaround from an app bug.
+     * Keep these signatures narrow: a generic AssertionError or SecurityException
+     * must still be retried/diagnosed normally.
+     */
+    fun isProcessNameRejection(errorClass: String, message: String): Boolean =
+        errorClass.endsWith("AssertionError") &&
+            Regex("The process name\\s+\\S+\\s+is not allowed to start").containsMatchIn(message)
+
+    fun isPendingIntentUidRejection(errorClass: String, message: String, packageName: String): Boolean =
+        errorClass.endsWith("SecurityException") &&
+            message.contains("getIntentSender()") &&
+            message.contains("is not allowed to send as package $packageName")
+
+    fun isIdentityBoundaryFailure(errorClass: String, message: String, packageName: String): Boolean =
+        isProcessNameRejection(errorClass, message) ||
+            isPendingIntentUidRejection(errorClass, message, packageName)
+
+    /** Explain why retrying the same Pocket process cannot fix these two faults. */
+    fun identityBoundarySentence(
+        displayLabel: String,
+        packageName: String,
+        errorClass: String,
+        message: String
+    ): String? =
+        when {
+            isProcessNameRejection(errorClass, message) ->
+                "$displayLabel rejected OEA's Android process name. Pocket runs in OEA's process and UID, " +
+                    "so OEA cannot satisfy that process-identity check without impersonating $packageName. " +
+                    "Use the installed app for its own Android identity; the Pocket data was kept."
+            isPendingIntentUidRejection(errorClass, message, packageName) ->
+                "Android rejected a broadcast PendingIntent because Pocket runs under OEA's UID, not $packageName's UID. " +
+                    "Use the installed $displayLabel for the app's own identity; the Pocket data was kept."
+            else -> null
+        }
 }

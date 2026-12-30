@@ -2,7 +2,6 @@ package com.oea.launcher.hns
 
 import android.app.Activity
 import android.content.Context
-import android.content.Intent
 import android.content.res.Configuration
 import android.os.Handler
 import android.os.Looper
@@ -18,6 +17,8 @@ import android.widget.Toast
 import com.oea.launcher.R
 import com.oea.launcher.fault.OeaFaultShield
 import com.oea.launcher.miniapps.OeaMiniApps
+import com.oea.launcher.multitask.OeaInstalledAppWindowLauncher
+import com.oea.launcher.multitask.OeaMultitaskMode
 import com.oea.launcher.multitask.OeaMultitaskTarget
 import com.oea.launcher.pocket.CrashReport
 import com.oea.launcher.pocket.PocketBackCompletion
@@ -173,7 +174,8 @@ object OeaHnsRuntime {
         hostActivity: Activity? = null,
         hostActivityProvider: (() -> Activity?)? = null,
         onRequestClose: () -> Unit = {},
-        onRequestBackground: () -> Unit = onRequestClose
+        onRequestBackground: () -> Unit = onRequestClose,
+        mode: OeaMultitaskMode = OeaMultitaskMode.FULLSCREEN
     ): SessionController {
         val appCtx = baseContext.applicationContext
         val themedCtx = ContextThemeWrapper(baseContext, R.style.OeaTheme)
@@ -199,12 +201,12 @@ object OeaHnsRuntime {
                     if (supportsIsolatedPocketSurface()) {
                         mountPocketIsolated(
                             themedCtx, appCtx, record, palette, hostActivity, hostActivityProvider,
-                            onRequestClose, onRequestBackground
+                            onRequestClose, onRequestBackground, mode
                         )
                     } else {
                         mountPocketAsync(
                             themedCtx, appCtx, record, palette, hostActivity, hostActivityProvider,
-                            onRequestClose, onRequestBackground
+                            onRequestClose, onRequestBackground, mode
                         )
                     }
                 }
@@ -247,11 +249,12 @@ object OeaHnsRuntime {
         hostActivity: Activity?,
         hostActivityProvider: (() -> Activity?)?,
         onRequestClose: () -> Unit,
-        onRequestBackground: () -> Unit
+        onRequestBackground: () -> Unit,
+        mode: OeaMultitaskMode
     ): InnerMount {
         val guest = PocketIsolatedMount(
             themedCtx, appCtx, record, palette, hostActivity, hostActivityProvider,
-            onRequestClose, onRequestBackground
+            onRequestClose, onRequestBackground, mode
         )
         return object : InnerMount {
             override val view: View get() = guest.view
@@ -314,7 +317,8 @@ object OeaHnsRuntime {
         hostActivity: Activity?,
         hostActivityProvider: (() -> Activity?)?,
         onRequestClose: () -> Unit,
-        onRequestBackground: () -> Unit
+        onRequestBackground: () -> Unit,
+        mode: OeaMultitaskMode
     ): InnerMount {
         val container = FrameLayout(themedCtx).apply {
             setBackgroundColor(palette.background)
@@ -371,7 +375,8 @@ object OeaHnsRuntime {
                                 themedCtx, appCtx, record, palette, outcome.report,
                                 onRetry = { if (!closed && myGeneration == generation) startOpen() },
                                 onClose = onRequestClose,
-                                isolated = false
+                                isolated = false,
+                                mode = mode
                             ),
                             FrameLayout.LayoutParams(-1, -1)
                         )
@@ -439,7 +444,8 @@ internal fun buildPocketFailure(
     report: CrashReport,
     onRetry: () -> Unit,
     onClose: () -> Unit,
-    isolated: Boolean = true
+    isolated: Boolean = true,
+    mode: OeaMultitaskMode = OeaMultitaskMode.FULLSCREEN
 ): View {
     val kit = OeaKit(themedCtx, palette)
     val root = LinearLayout(themedCtx).apply {
@@ -470,9 +476,16 @@ internal fun buildPocketFailure(
         report.message,
         report.frames.map { it.substringBefore('(') }
     )
-    val reason = if (appInternal) {
-        PocketGuestFailureGuidance.sentence(record.displayLabel, record.sourcePackage)
-    } else rawReason
+    val identityBoundary = PocketGuestFailureGuidance.isIdentityBoundaryFailure(
+        report.errorClass, report.message, record.sourcePackage
+    )
+    val reason = when {
+        appInternal -> PocketGuestFailureGuidance.sentence(record.displayLabel, record.sourcePackage)
+        identityBoundary -> PocketGuestFailureGuidance.identityBoundarySentence(
+            record.displayLabel, record.sourcePackage, report.errorClass, report.message
+        ).orEmpty()
+        else -> rawReason
+    }
     val assurance = if (isolated) {
         "The isolated guest window was stopped without closing OEA Home. Your Pocket data was kept."
     } else {
@@ -497,18 +510,24 @@ internal fun buildPocketFailure(
             LinearLayout.LayoutParams(-1, -2)
         )
     }
-    val retryIsPrimary = PocketGuestCompatibility.retryIsPrimary(compatibility)
-    // Explicit user choice, never an automatic stand-in for Pocket.
+    val retryIsPrimary = !identityBoundary && PocketGuestCompatibility.retryIsPrimary(compatibility)
+    // Explicit user choice, never an automatic stand-in for Pocket. The real
+    // installed package keeps its own Android UID and process identity.
     val openInstalled = {
-        val launch = runCatching {
-            appCtx.packageManager.getLaunchIntentForPackage(record.sourcePackage)
-        }.getOrNull()
-        val opened = launch != null && runCatching {
-            appCtx.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        }.isSuccess
-        if (!opened) {
-            Toast.makeText(appCtx, "Android could not open the installed ${record.displayLabel}.", Toast.LENGTH_LONG).show()
-        }
+        val result = OeaInstalledAppWindowLauncher.open(
+            appCtx, record.sourcePackage, record.displayLabel, mode
+        )
+        Toast.makeText(appCtx, result.message, Toast.LENGTH_LONG).show()
+    }
+    if (mode != OeaMultitaskMode.FULLSCREEN) {
+        content.addView(
+            kit.text(
+                "The installed-app action requests ${mode.name.lowercase()} placement. " +
+                    "Android may ignore window bounds and show the app full screen.",
+                11.5f, palette.textSecondary
+            ),
+            LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = kit.dp(8) }
+        )
     }
     content.addView(
         // The one action that works once Pocket is known not to run this app, so
