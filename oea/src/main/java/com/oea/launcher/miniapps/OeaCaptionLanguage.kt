@@ -175,7 +175,11 @@ object OeaCaptionLanguage {
         // Speech recognition accepts the base Portuguese tag, not the subtitle
         // catalogue's regional `pt-BR` variant. Keep Chinese script variants,
         // which identify distinct recognizer locales, but drop ordinary regions.
-        return if (language.tag.startsWith("zh-")) language.tag else language.primary
+        return if (language.tag.startsWith("zh-", ignoreCase = true)) {
+            language.tag.lowercase(Locale.ROOT)
+        } else {
+            language.primary.lowercase(Locale.ROOT)
+        }
     }
 
     /**
