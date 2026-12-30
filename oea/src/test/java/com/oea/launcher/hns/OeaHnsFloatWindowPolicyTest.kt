@@ -32,6 +32,61 @@ class OeaHnsFloatWindowPolicyTest {
     }
 
     @Test
+    fun initialPositionStaysValidWhenAvailableSpaceIsShorterThanTheTopInset() {
+        val position = OeaHnsFloatWindowPolicy.clampPosition(
+            x = 20,
+            y = -40,
+            width = 300,
+            height = 380,
+            screenWidth = 320,
+            screenHeight = 400,
+            topInset = 48
+        )
+        assertEquals(20, position.x)
+        assertEquals(20, position.y)
+        assertTrue(position.y + 380 <= 400)
+    }
+
+    @Test
+    fun resizeNeverRequestsAnInvalidRangeOnASmallScreen() {
+        val size = OeaHnsFloatWindowPolicy.clampSize(
+            requestedWidth = 900,
+            requestedHeight = 900,
+            x = 250,
+            y = 300,
+            screenWidth = 320,
+            screenHeight = 400,
+            minWidth = 220,
+            minHeight = 240
+        )
+        // Only 70x100 pixels remain. The old coerceIn(min, max) threw here;
+        // the window must instead use the available bounds safely.
+        assertEquals(70, size.width)
+        assertEquals(100, size.height)
+    }
+
+    @Test
+    fun resizeKeepsANormalWindowInsideTheDisplay() {
+        val size = OeaHnsFloatWindowPolicy.clampSize(
+            requestedWidth = 500,
+            requestedHeight = 700,
+            x = 20,
+            y = 30,
+            screenWidth = 400,
+            screenHeight = 800,
+            minWidth = 220,
+            minHeight = 240
+        )
+        assertEquals(380, size.width)
+        assertEquals(770, size.height)
+        val position = OeaHnsFloatWindowPolicy.clampPosition(
+            20, 30, size.width, size.height, 400, 800
+        )
+        assertEquals(20, position.x)
+        assertEquals(30, position.y)
+    }
+
+    @Test
     fun outsideTouchesRemainNonModalWhenKeyboardFocusIsTakenAndReleased() {
         val initial = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
             WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or

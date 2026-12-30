@@ -263,7 +263,55 @@ class PocketGuestPolicyTest {
         assertFalse(mayForwardExternalTarget("com.whatsapp", "com.whatsapp", null))
         assertFalse(mayForwardExternalTarget("com.whatsapp", null, "com.whatsapp"))
         assertTrue(mayForwardExternalTarget("com.whatsapp", "com.android.chrome", null))
-        assertTrue(mayForwardExternalTarget("com.whatsapp", null, null))
+        // No resolution means an implicit target is unknown, not external.
+        assertFalse(mayForwardExternalTarget("com.whatsapp", null, null))
+    }
+
+    @Test
+    fun implicitIntentsStayInsidePocketOnlyForAnUnambiguousSourceResolution() {
+        val source = "com.whatsapp"
+        val ownOnly = PocketIntentResolution(
+            resolvedPackage = source,
+            candidatePackages = listOf(source, source)
+        )
+        assertTrue(pocketIntentIsInternal(source, null, null, ownOnly))
+
+        val external = PocketIntentResolution("com.android.chrome", listOf("com.android.chrome"))
+        assertFalse(pocketIntentIsInternal(source, null, null, external))
+
+        val mixed = PocketIntentResolution(source, listOf(source, "com.android.chrome"))
+        assertFalse(
+            "a mixed source/external match is not a source-only Pocket route",
+            pocketIntentIsInternal(source, null, null, mixed)
+        )
+        assertFalse(pocketIntentIsInternal(source, null, null, null))
+        assertFalse(pocketIntentIsInternal(source, null, null, PocketIntentResolution(source, emptyList())))
+        assertFalse(pocketIntentIsInternal(source, null, null, PocketIntentResolution(source, listOf(null))))
+
+        assertFalse(mayForwardExternalTarget(source, null, null, ownOnly))
+        assertTrue(mayForwardExternalTarget(source, null, null, external))
+        assertFalse(
+            "mixed source/external matches must not be forwarded to a real app launch",
+            mayForwardExternalTarget(source, null, null, mixed)
+        )
+        assertFalse(mayForwardExternalTarget(source, null, null))
+        val failedLookup = PocketIntentResolution(null, emptyList(), complete = false)
+        assertFalse(pocketIntentIsInternal(source, null, null, failedLookup))
+        assertFalse(mayForwardExternalTarget(source, null, null, failedLookup))
+    }
+
+    @Test
+    fun explicitIntentTargetsDoNotNeedPackageManagerResolution() {
+        val source = "com.whatsapp"
+        assertTrue(pocketIntentIsInternal(source, "$source.MainActivity", null, null))
+        assertTrue(pocketIntentIsInternal(source, null, source, null))
+        assertFalse(pocketIntentIsInternal(source, "com.android.chrome.MainActivity", null, null))
+        assertFalse(pocketIntentIsInternal(source, null, "com.android.chrome", null))
+        assertTrue(
+            "a conflicting explicit Intent must not bypass the self-package guard",
+            pocketIntentIsInternal(source, "com.android.chrome.MainActivity", source, null)
+        )
+        assertTrue(pocketIntentIsInternal(source, "$source.MainActivity", "com.android.chrome", null))
     }
 
     @Test

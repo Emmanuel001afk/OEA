@@ -1,6 +1,7 @@
 package com.oea.launcher.pocket
 
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Build
 import androidx.annotation.ChecksSdkIntAtLeast
@@ -474,15 +475,94 @@ internal fun pocketNavigationDisposition(closed: Boolean, internal: Boolean): Po
     else -> PocketNavigationDisposition.ROUTE_INTERNAL
 }
 
+/**
+ * The PackageManager answer for an implicit Intent. `resolvedPackage` is the
+ * activity Android would choose; `candidatePackages` is the complete matching
+ * set. Keeping both matters: a single preferred activity must not hide another
+ * app that would also participate in the same Intent resolution.
+ */
+internal data class PocketIntentResolution(
+    val resolvedPackage: String?,
+    val candidatePackages: List<String?>,
+    /** False when PackageManager could not provide a trustworthy answer. */
+    val complete: Boolean = true
+)
+
+/** Resolve only implicit Intents; explicit component/package decisions are local and need no IPC. */
+internal fun resolvePocketIntent(
+    packageManager: PackageManager,
+    intent: Intent
+): PocketIntentResolution? {
+    if (intent.component != null || intent.`package` != null) return null
+    return runCatching {
+        val resolvedPackage = packageManager.resolveActivity(intent, 0)?.activityInfo?.packageName
+        val candidatePackages = packageManager.queryIntentActivities(intent, 0)
+            .map { it.activityInfo?.packageName }
+        PocketIntentResolution(resolvedPackage, candidatePackages)
+    }.getOrElse {
+        // Do not turn a PackageManager/SecurityException into permission to
+        // launch an unknown implicit Intent in the real installed app.
+        PocketIntentResolution(null, emptyList(), complete = false)
+    }
+}
+
+/**
+ * Whether an Intent belongs to the app being emulated. Explicit targets are
+ * decided locally; if either explicit surface names the source package, fail
+ * closed instead of forwarding a contradictory Intent. For an implicit Intent,
+ * require one complete, unambiguous, source-only resolution. A mixed or failed
+ * resolution is not a safe Pocket route and must not be forwarded as though it
+ * were a genuinely external Intent.
+ */
+internal fun pocketIntentIsInternal(
+    sourcePackage: String,
+    componentPackage: String?,
+    intentPackage: String?,
+    resolution: PocketIntentResolution?
+): Boolean {
+    if (componentPackage != null || intentPackage != null) {
+        return componentPackage == sourcePackage || intentPackage == sourcePackage
+    }
+    if (resolution == null || !resolution.complete) return false
+    return resolution.resolvedPackage == sourcePackage &&
+        resolution.candidatePackages.isNotEmpty() &&
+        resolution.candidatePackages.all { it == sourcePackage }
+}
+
 internal fun mayForwardExternalTarget(
     sourcePackage: String,
     componentPackage: String?,
-    intentPackage: String?
-): Boolean = componentPackage != sourcePackage && intentPackage != sourcePackage
+    intentPackage: String?,
+    resolution: PocketIntentResolution? = null
+): Boolean {
+    val internal = pocketIntentIsInternal(sourcePackage, componentPackage, intentPackage, resolution)
+    if (internal) return false
+    // Explicit external targets need no PackageManager lookup. An implicit
+    // target without a resolution is unknown, not permission to launch.
+    if (componentPackage != null || intentPackage != null) return true
+    if (resolution == null || !resolution.complete) return false
+    // A mixed resolution is not safe to forward either: Android may select the
+    // real source app automatically instead of showing its chooser. Only an
+    // implicit resolution with no source-app match is genuinely external.
+    return resolution.resolvedPackage != sourcePackage &&
+        resolution.candidatePackages.none { it == sourcePackage }
+}
 
-/** Host-side last line of defence: a self-package Intent never crosses to ATMS. */
-internal fun mayForwardExternalIntent(sourcePackage: String, intent: Intent): Boolean =
-    mayForwardExternalTarget(sourcePackage, intent.component?.packageName, intent.`package`)
+/**
+ * Host-side last line of defence: a self-package Intent never crosses to ATMS.
+ * Explicit targets use their local component/package fields. Implicit targets
+ * require a resolution; an omitted or failed resolution is refused.
+ */
+internal fun mayForwardExternalIntent(
+    sourcePackage: String,
+    intent: Intent,
+    resolution: PocketIntentResolution? = null
+): Boolean = mayForwardExternalTarget(
+    sourcePackage,
+    intent.component?.packageName,
+    intent.`package`,
+    resolution
+)
 
 internal object PocketGuestSizePolicy {
     const val MAX_DIMENSION = 8_192

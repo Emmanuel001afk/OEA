@@ -5,6 +5,59 @@ import android.view.WindowManager
 /** Pure layout/input policy for OEA's overlay-hosted floating windows. */
 internal object OeaHnsFloatWindowPolicy {
     data class DefaultSize(val widthFraction: Float, val heightFraction: Float)
+    data class Position(val x: Int, val y: Int)
+    data class Size(val width: Int, val height: Int)
+
+    /**
+     * Clamps an overlay to the display without asking [Int.coerceIn] for an
+     * invalid range on a small/rotated screen. The top inset is a preference,
+     * not a reason to throw when the available window is shorter than it.
+     */
+    fun clampPosition(
+        x: Int,
+        y: Int,
+        width: Int,
+        height: Int,
+        screenWidth: Int,
+        screenHeight: Int,
+        topInset: Int = 0,
+        bottomInset: Int = 0
+    ): Position {
+        val safeWidth = width.coerceAtLeast(1)
+        val safeHeight = height.coerceAtLeast(1)
+        val maxX = (screenWidth - safeWidth).coerceAtLeast(0)
+        val maxY = (screenHeight - safeHeight - bottomInset).coerceAtLeast(0)
+        val minY = topInset.coerceAtLeast(0).coerceAtMost(maxY)
+        return Position(x.coerceIn(0, maxX), y.coerceIn(minY, maxY))
+    }
+
+    /**
+     * Sizes a bottom/right resize gesture without allowing the minimum size to
+     * exceed the space left by the window's current top/left position.
+     */
+    fun clampSize(
+        requestedWidth: Int,
+        requestedHeight: Int,
+        x: Int,
+        y: Int,
+        screenWidth: Int,
+        screenHeight: Int,
+        minWidth: Int,
+        minHeight: Int
+    ): Size {
+        val safeX = x.coerceAtLeast(0)
+        val safeY = y.coerceAtLeast(0)
+        val maxWidth = (screenWidth - safeX).coerceAtLeast(1)
+        val maxHeight = (screenHeight - safeY).coerceAtLeast(1)
+        return Size(
+            width = requestedWidth.coerceIn(
+                minWidth.coerceAtLeast(1).coerceAtMost(maxWidth), maxWidth
+            ),
+            height = requestedHeight.coerceIn(
+                minHeight.coerceAtLeast(1).coerceAtMost(maxHeight), maxHeight
+            )
+        )
+    }
 
     /**
      * Pocket apps used to open at 88% of the screen width, leaving only 6% on
